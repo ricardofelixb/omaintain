@@ -23,10 +23,15 @@ Panel {
 
   // The plugin loader assigns bar before it shows the widget; the first listing waits for it.
   onBarChanged: if (bar) Qt.callLater(function() { forks.initialize() })
+  function browse(url) {
+    var safe = Model.safeUrl(url)
+    if (safe !== "") Qt.openUrlExternally(safe)
+  }
+
   onOpenedChanged: {
     forks.runStarted = false
     if (!opened) return
-    forks.refresh()
+    forks.refresh(true)
     if (panelFlick) panelFlick.contentY = 0
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
@@ -40,7 +45,7 @@ Panel {
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
-    function refresh(): string { forks.refresh(); return "ok" }
+    function refresh(): string { forks.refresh(true); return "ok" }
     function status(): string { return Model.summary(forks.status, forks.forks) }
   }
 
@@ -50,12 +55,13 @@ Panel {
     bar: root.bar
     labelVisible: false
     hasVisualContent: true
-    active: forks.enabledCount > 0
+    active: forks.badgeCount > 0
     dimmed: forks.enabledCount === 0
     fixedWidth: vertical ? -1 : Math.ceil(buttonContent.implicitWidth + scaledHorizontalMargin * 2)
     tooltipText: "Fork maintenance: " + Model.summary(forks.status, forks.forks)
+      + (forks.badgeCount > 0 ? " · " + forks.badgeCount + " need you" : "")
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton || buttonCode === Qt.MiddleButton) forks.refresh()
+      if (buttonCode === Qt.RightButton || buttonCode === Qt.MiddleButton) forks.refresh(true)
       else root.toggle()
     }
 
@@ -77,7 +83,7 @@ Panel {
         textFormat: Text.PlainText
         visible: forks.enabledCount > 0
         anchors.verticalCenter: parent.verticalCenter
-        text: String(forks.enabledCount)
+        text: String(forks.badgeCount > 0 ? forks.badgeCount : forks.enabledCount)
         color: button.active ? button.activeColor : button.foreground
         font.family: button.fontFamily
         font.pixelSize: Style.font.caption
@@ -101,7 +107,7 @@ Panel {
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      onTextKey: function(text) { if (text === "r" || text === "R") forks.refresh() }
+      onTextKey: function(text) { if (text === "r" || text === "R") forks.refresh(true) }
 
       Flickable {
         id: panelFlick
@@ -129,7 +135,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: root.forkGlyph
-                color: forks.enabledCount > 0 ? root.urgent : root.foreground
+                color: forks.badgeCount > 0 ? root.urgent : root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.display
                 horizontalAlignment: Text.AlignHCenter
@@ -172,7 +178,38 @@ Panel {
           }
 
           Repeater {
-            model: forks.status === "ok" ? forks.forks : []
+            model: forks.status === "ok" ? Model.needsRows(forks.forks) : []
+
+            RowLayout {
+              id: needRow
+              required property var modelData
+              width: content.width
+              spacing: Style.space(8)
+
+              Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: needRow.modelData.text
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.WordWrap
+              }
+
+              Button {
+                text: "Open"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: needRow.modelData.url !== ""
+                tooltipText: "Opens it on GitHub"
+                onClicked: root.browse(needRow.modelData.url)
+              }
+            }
+          }
+
+          Repeater {
+            model: forks.status === "ok" ? Model.ordered(forks.forks) : []
 
             RowLayout {
               id: forkRow
@@ -204,6 +241,40 @@ Panel {
                   font.pixelSize: Style.font.caption
                   elide: Text.ElideRight
                 }
+
+                Text {
+                  textFormat: Text.PlainText
+                  visible: forkRow.modelData.enabled && forkRow.modelData.needsYou !== undefined
+                  Layout.fillWidth: true
+                  text: forkRow.modelData.enabled ? Model.behindText(forkRow.modelData) + " · " + Model.lastRunText(forkRow.modelData.lastRun, Date.now()) : ""
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+
+                Button {
+                  visible: forkRow.modelData.enabled && forkRow.modelData.needsYou !== undefined
+                  text: forkRow.modelData.enabled ? Model.prText(forkRow.modelData.pr) : ""
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  enabled: !!forkRow.modelData.pr && Model.safeUrl(forkRow.modelData.pr.url) !== ""
+                  tooltipText: "Opens the sync PR on GitHub"
+                  onClicked: root.browse(forkRow.modelData.pr.url)
+                }
+              }
+
+              Button {
+                visible: forkRow.modelData.enabled
+                text: forks.syncingSlug === forkRow.modelData.slug ? "Syncing…" : "Sync now"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: forks.syncingSlug === ""
+                tooltipText: "Merge upstream's news into the sync PR now, without waiting for the week"
+                Layout.alignment: Qt.AlignVCenter
+                onClicked: forks.syncNow(forkRow.modelData.slug)
               }
 
               ToggleSwitch {

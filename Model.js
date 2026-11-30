@@ -36,3 +36,82 @@ function emptyText(state, loading) {
   if (loading) return "Reading your forks…"
   return state === "ok" ? "You have no forks on GitHub yet." : ""
 }
+
+// Engine text is untrusted: a link opens only when it is on github.com and holds nothing a shell or a browser
+// could take for more than a path.
+function safeUrl(url) {
+  var text = String(url || "")
+  return /^https:\/\/github\.com\/[A-Za-z0-9_.\/#?=&%-]*$/.test(text) ? text : ""
+}
+
+function forkUrl(slug) {
+  return safeUrl("https://github.com/" + slug)
+}
+
+// A switched-on fork first, as the engine listed them otherwise.
+function ordered(forks) {
+  var on = [], off = []
+  for (var i = 0; i < forks.length; i++) (forks[i].enabled ? on : off).push(forks[i])
+  return on.concat(off)
+}
+
+// "up to date" or "N behind upstream"; the engine can't always say.
+function behindText(fork) {
+  if (fork.behind === null || fork.behind === undefined) return "behind: unknown"
+  return fork.behind === 0 ? "up to date" : fork.behind + " behind upstream"
+}
+
+// "#4 checks failing", or what is missing.
+function prText(pr) {
+  if (!pr) return "no open sync PR"
+  var checks = { passed: "passing", failed: "failing", pending: "running", none: "none" }
+  return "#" + pr.number + " checks " + (checks[pr.checks] || "unknown")
+}
+
+function lastRunText(lastRun, nowMs) {
+  var at = lastRun ? Date.parse(lastRun.at) : NaN
+  if (!isFinite(at)) return "not run yet"
+  var minutes = Math.max(0, Math.floor((nowMs - at) / 60000))
+  if (minutes < 1) return "last run just now"
+  if (minutes < 60) return "last run " + minutes + " min ago"
+  var hours = Math.floor(minutes / 60)
+  return "last run " + (hours < 48 ? hours + " h" : Math.floor(hours / 24) + " d") + " ago"
+}
+
+// The rows of what needs the user, each naming its fork and opening the PR, or the fork when there is none.
+function needsRows(forks) {
+  var rows = []
+  for (var i = 0; i < forks.length; i++) {
+    var fork = forks[i], needs = fork.enabled && fork.needsYou ? fork.needsYou : []
+    for (var j = 0; j < needs.length; j++)
+      rows.push({
+        slug: fork.slug,
+        kind: needs[j].kind,
+        text: fork.slug + ": " + needs[j].text,
+        url: (fork.pr && safeUrl(fork.pr.url)) || forkUrl(fork.slug)
+      })
+  }
+  return rows
+}
+
+// The badge: what the last run's report warned of, for the forks that are switched on.
+function badgeTotal(report, forks) {
+  if (!report || typeof report.forks !== "object" || report.forks === null || report.version !== 1) return 0
+  var total = 0
+  for (var i = 0; i < forks.length; i++) {
+    var entry = forks[i].enabled ? report.forks[forks[i].slug] : null
+    if (entry && Array.isArray(entry.warnings)) total += entry.warnings.length
+  }
+  return total
+}
+
+// A fork list that came without the state of its forks (the switches' answer) keeps the state it had.
+function keepState(old, forks) {
+  var known = {}
+  for (var i = 0; i < old.length; i++) if (old[i].needsYou !== undefined) known[old[i].slug] = old[i]
+  return forks.map(function(fork) {
+    var before = known[fork.slug]
+    if (fork.needsYou !== undefined || !fork.enabled || !before) return fork
+    return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, needsYou: before.needsYou })
+  })
+}

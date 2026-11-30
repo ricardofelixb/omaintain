@@ -17,8 +17,17 @@ Item {
     property var forks: []
     property string error: ""
     property string busySlug: ""
+    property string syncingSlug: ""
+    // The last run's report, which the file watcher keeps current: the bar badge comes from it.
+    property var report: null
+    readonly property int badgeCount: Model.badgeTotal(report, forks)
     property bool runStarted: false
     readonly property int enabledCount: Model.enabledCount(forks)
+
+    function reportPath() {
+        var state = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state");
+        return state + "/omarchy-fork-maintenance/status.json";
+    }
 
     function helperPath() {
         return decodeURIComponent(Qt.resolvedUrl("omarchy-fork-maintenance").toString().replace(/^file:\/\//, ""));
@@ -31,12 +40,13 @@ Item {
         refresh();
     }
 
-    // A listing in flight is already on its way to a fresh answer, so asking again waits for it.
-    function refresh() {
+    // A listing in flight is already on its way to a fresh answer, so asking again waits for it. The bar's first
+    // listing is light; the panel asks for the state of each fork, which reads GitHub.
+    function refresh(detailed) {
         if (!ready || listProcess.running || switchProcess.running)
             return ;
         loading = true;
-        listProcess.command = [helperPath(), "forks", "--json"];
+        listProcess.command = [helperPath(), detailed ? "status" : "forks", "--json"];
         listProcess.running = true;
     }
 
@@ -48,7 +58,7 @@ Item {
             status = data.state;
             message = String(data.message || "");
             login = String(data.login || "");
-            forks = data.forks;
+            forks = Model.keepState(forks, data.forks);
             error = "";
         } catch (failure) {
             error = String(listErrors.text || "").trim() || "Could not read the list of forks.";
@@ -65,6 +75,15 @@ Item {
         switchProcess.running = true;
     }
 
+    // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
+    function syncNow(slug) {
+        if (!ready || syncProcess.running)
+            return ;
+        syncingSlug = slug;
+        syncProcess.command = ["setsid", "-w", helperPath(), "run", "--fork", slug, "--now"];
+        syncProcess.running = true;
+    }
+
     function runNow() {
         Quickshell.execDetached([helperPath(), "run"]);
         runStarted = true;
@@ -75,6 +94,32 @@ Item {
     }
 
     visible: false
+
+    FileView {
+        path: root.reportPath()
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                root.report = JSON.parse(text());
+            } catch (failure) {
+                root.report = null;
+            }
+        }
+        onLoadFailed: root.report = null
+    }
+
+    Process {
+        id: syncProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            root.syncingSlug = "";
+            root.refresh(true);
+        }
+    }
 
     Process {
         id: listProcess
@@ -108,6 +153,8 @@ Item {
             root.busySlug = "";
             if (exitCode !== 0)
                 root.error = String(switchErrors.text || "").trim() || "Could not change the switch.";
+            else
+                Qt.callLater(function() { root.refresh(true) });
         }
 
         stdout: StdioCollector {

@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Fork maintenance",
-    "description": "A fork icon with the number of forks switched on. The panel lists every fork on your GitHub account with a switch, and a Run now button that opens the sync PRs.",
+    "description": "A fork icon with the number of forks switched on, lit with a count when a fork needs you. The panel shows each fork's distance from upstream, its sync PR and checks and what needs you, with a switch and a Sync now button.",
     "category": "Development",
     "aliases": ["forks", "upstream", "sync", "git"],
     "allowMultiple": false,
