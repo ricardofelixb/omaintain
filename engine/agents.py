@@ -122,9 +122,26 @@ SHELL_WORDS = frozenset(
     "while { }".split()
 )
 TEXT_BUILTINS = frozenset({"cd", "echo", "printf"})
-EXPANDS = re.compile(r"[$`{}*?\[\]]")  # a program's name that braces, a glob or a parameter could make a builtin's
 LEADING = frozenset({"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "exec", "command"})
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[|\+?=)")
+WORD_PART = re.compile(r"'([^']*)'|\"((?:[^\"\\$`]|\\.)*)\"|\\(.)|([^'\"\\$`{}*?\[\]~]+)", re.S)
+
+
+def literal(raw: str) -> Optional[str]:
+    """The word Bash makes of raw after quote removal, or None when it could expand: a parameter, a substitution,
+    braces, a glob or a tilde outside quotes, so a name like {l,}et or l?t can't become a builtin's."""
+    out, at = [], 0
+    while at < len(raw):
+        part = WORD_PART.match(raw, at)
+        if not part:
+            return None
+        single, double, escaped, bare = part.groups()
+        if double is not None:
+            out.append(re.sub(r'\\([$`"\\\n])', r"\1", double))
+        else:
+            out.append(next(x for x in (single, escaped, bare) if x is not None))
+        at = part.end()
+    return "".join(out)
 
 
 class Frame:
@@ -152,15 +169,15 @@ class Frame:
             self.redirect = False
         elif self.program is not None:
             self.arguments += 1
-            if self.name == "printf" and self.arguments == 1 and (raw.startswith("-") or EXPANDS.search(raw)):
-                self.program = False  # an option, or a format that isn't literal
+            if self.name == "printf" and self.arguments == 1 and (literal(raw) or "-").startswith("-"):
+                self.program = False  # an option such as -v, or a format that isn't literal
         elif self.program is None:
-            plain = re.sub(r"[\\'\"]", "", raw)
+            plain = literal(raw)
             if raw in LEADING:
                 self.options = raw in ("time", "exec", "command")
             elif not (self.options and raw.startswith("-")) and not ASSIGNMENT.match(raw):
-                self.program = not EXPANDS.search(raw) and (plain not in SHELL_WORDS or plain in TEXT_BUILTINS)
-                self.name, self.arguments = plain, 0
+                self.program = plain is not None and (plain not in SHELL_WORDS or plain in TEXT_BUILTINS)
+                self.name, self.arguments = plain or "", 0
                 self.sticky = self.sticky or plain == "case"  # its patterns' ) can't be told from a subshell's
 
     def end_command(self, text: str, at: int) -> None:

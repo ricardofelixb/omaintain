@@ -42,6 +42,7 @@ ACCEPTED = (
     "my-job <(cat {prompt}) {files}",
     "printf '%s\\n' {prompt} {files} {pr}; my-job {prompt}",
     "printf '%d %b %q\\n' {files} {files} {files} >/dev/null; my-job {prompt}",
+    "printf '%s [%s]\\n' {prompt} {files}; printf \"<%s>\\n\" {files}; p\"rin\"tf %s {prompt}",
 )
 
 
@@ -367,6 +368,14 @@ class Choice(SyncCase):
             "printf {files}; my-job {prompt}",
             "printf -v x {files}; my-job {prompt}",
             "printf -- {files}; my-job {prompt}",
+            "printf '-v' {files} {prompt}",
+            "printf \"-v\" {files} {prompt}",
+            "printf \\-v {files} {prompt}",
+            "printf ''-v {files} {prompt}",
+            "printf $'-v' {files} {prompt}",
+            "printf \"$x\" {files}; my-job {prompt}",
+            "printf %s[ab] {files}; my-job {prompt}",
+            "'l'et {files}; my-job {prompt}",
             "printf \"$(cat {prompt})\" {files}",
         ):
             self.assertEqual(self.main("set-agent", "--custom", command), 2, command)

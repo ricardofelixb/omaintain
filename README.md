@@ -77,9 +77,10 @@ Any other `{name}` is refused; `${NAME}` is the shell's. Write each placeholder 
 of a redirection, at the top or inside `$( )`, `<( )` or a subshell; its value is already quoted. Anywhere the shell
 would read a value as code or as a number it is refused: in quotes, backticks, `${...}`, `$(( ))`, `(( ))`, `[[ ]]`,
 an assignment, a command's name, or the arguments of a shell builtin other than `cd`, `echo` and `printf` after a
-literal format (`let`, `declare`, `printf -v`, `test -v` and `eval` evaluate theirs, so a file named `x[$(cmd)]` would
-run `cmd`). A program's name holding braces, a glob or `$` is no program name: `{l,}et` is `let`. What a program you hand a value to does with it is up to that program. The values come from
-repos you don't control (upstream picks the file names), so they are quoted and never run by the command line,
+literal format that is no option, quoted or not (`let`, `declare`, `printf -v`, `test -v` and `eval` evaluate theirs,
+so a file named `x[$(cmd)]` would run `cmd`). A program's name or a `printf` format holding braces, a glob, `~` or `$`
+outside quotes takes no placeholders after it: `{l,}et` is `let`. What a program you hand a value to does with it is
+up to that program. The values come from repos you don't control (upstream picks the file names), so they are quoted and never run by the command line,
 whatever they hold. The command itself is yours and runs as you,
 like a cron line you wrote; it is only ever read from your config.
 
