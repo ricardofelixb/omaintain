@@ -7,12 +7,13 @@ counts, so the panel and the merge agree. The pure parts take plain data, so tha
 
 from __future__ import annotations
 
+import contextlib
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from engine import github, sync
+from engine import github, seen, sync
 
 PARALLEL = 6
 CONFLICT = "upstream conflicts with the fork in"  # how a run words a conflict, see sync.Job.merge_in
@@ -40,6 +41,9 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     if not prs:
         return None
     pr = prs[0]
+    if seen.since(job.fork.slug, pr.head) is None:  # as a run does at its first sight: the grace period runs from here
+        with contextlib.suppress(OSError):
+            seen.note(job.fork.slug, pr.head, sync.now())
     try:
         runs = job.relevant(pr.head)
         state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give

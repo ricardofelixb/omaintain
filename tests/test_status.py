@@ -96,6 +96,15 @@ class PullRequest(StatusCase):
         self.gh.runs[head] = []
         self.assertEqual(self.fork()["pr"]["checks"], "pending")
 
+    def test_a_head_this_machine_never_saw_gets_its_grace_period_from_the_first_status_read(self):
+        head = self.open_sync_pr()
+        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+        self.clock += datetime.timedelta(hours=1)
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+
     def test_a_pr_whose_checks_cannot_be_read_stays_with_its_checks_unknown_and_needs_nothing(self):
         self.open_sync_pr()
         self.gh.checks_down = True
