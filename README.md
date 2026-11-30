@@ -11,6 +11,8 @@ commits as a merge commit. You never clone or list anything yourself.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is left open for you to merge. An open sync PR is never touched again, and a new one is opened only when
   the last merged sync is at least 7 days old (UTC dates).
+- If another machine opens the sync PR in the instant between the engine's last check and its push, that PR can receive
+  the newer upstream commits; it is the same sync content and nothing is lost or overwritten.
 - A merge that conflicts is reported as a `WARN` line naming the files, and nothing is pushed.
 - The engine never force-pushes, never touches a branch other than `sync/upstream`, and never stores a token.
 

@@ -22,6 +22,9 @@ Accepted limits:
 - The panel shows only the fork list, the switches, a sign-in button and "Run now". Fork state is e01s03.
 - Only the active gh login's own forks are listed; organization forks are left out.
 - Every switched-on fork gets the sync; the per fork settings are e01s04.
+- A sync PR that another machine opens in the instant between the engine's last open-PR check and its push can receive
+  the newer upstream commits: GitHub has no atomic "push unless a PR is open", and the engine never force-pushes. It is
+  the same sync content, nothing is lost, and it needs two machines running at the same moment (e01s07 makes that rare).
 
 ## 3. Context
 
