@@ -174,9 +174,11 @@ function customCommand(agent) {
   return typeof chosen.custom === "string" ? chosen.custom : ""
 }
 
-// Said when nothing can take a conflict.
+// Said when nothing can take a conflict: no preset installed and no custom command, whatever preset was chosen.
 function noAgent(agent) {
-  return !!agent && !agent.chosen
+  if (!agent) return false
+  var found = Array.isArray(agent.installed) ? agent.installed : []
+  return found.length === 0 && customCommand(agent) === ""
 }
 
 function instructionsText(agent) {
