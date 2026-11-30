@@ -46,10 +46,33 @@ ShellRoot {
       shown = []
     },
     function() {
-      expect(calls(), ["set sync off", "set merge off", "status --json"], "both switches")
+      expect(calls(), ["set sync off", "set merge off", "merge saved", "status --json"], "both settings")
       expect(shown.filter(function(settings) { return settings.merge !== false }), [],
         "a switch still to save stays flipped when the one before it is saved")
       expect(forks.settings, { sync: false, merge: false }, "both saved")
+      reset()
+      forks.refresh(true)
+      forks.setSetting("merge", false)  // queued behind the listing
+      forks.setEnabled("owner/fork", true)
+    },
+    function() {
+      expect(calls(), ["status --json", "set merge off", "merge saved", "enable owner/fork", "status --json"],
+        "the fork waits for a setting queued behind the listing")
+      reset()
+      forks.setSetting("merge", false)  // starts before the fork is switched on
+      forks.setEnabled("owner/fork", true)
+    },
+    function() {
+      expect(calls(), ["set merge off", "merge saved", "enable owner/fork", "status --json"],
+        "the fork waits for a setting in flight")
+      reset()
+      forks.setEnabled("owner/first", true)
+      forks.setSetting("merge", false)
+      forks.setEnabled("owner/second", true)
+    },
+    function() {
+      expect(calls(), ["enable owner/first", "set merge off", "merge saved", "enable owner/second", "status --json"],
+        "a queued setting can run between fork switches")
     },
   ]
   property int step: 0
