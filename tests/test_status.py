@@ -1,0 +1,169 @@
+"""`status --json`: per switched-on fork, how far behind upstream it is, its sync PR and checks, the last run and
+what needs the user."""
+
+# pyright: basic
+
+import io
+import json
+import sys
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import config, status
+from support import load_entry
+from support import listed as repo_entry
+from test_sync import SyncCase
+
+
+class StatusCase(SyncCase):
+    def open_sync_pr(self):
+        """The sync PR with upstream's first news in it; returns its head."""
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        return self.tip("sync/upstream")
+
+    def answer(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        return json.loads(out.getvalue())
+
+    def fork(self, slug="me/app"):
+        return next(f for f in self.answer()["forks"] if f["slug"] == slug)
+
+    def write_report(self, **fork):
+        entry = {"at": "2026-01-05T09:00:00+00:00", "lines": [], "warnings": [], **fork}
+        self.report_path().parent.mkdir(parents=True, exist_ok=True)
+        self.report_path().write_text(json.dumps({"version": 1, "forks": {"me/app": entry}}))
+
+
+class Behind(StatusCase):
+    def test_it_is_what_the_compare_of_the_forks_branch_with_upstreams_says(self):
+        self.gh.behind = 12
+        self.assertEqual(self.fork()["behind"], 12)
+        compares = [c for c in self.gh.calls if c[0] == "api" and "/compare/" in c[1]]
+        self.assertEqual(compares[0][1], "repos/me/app/compare/main...up:main")
+
+    def test_it_is_null_when_the_compare_fails(self):
+        self.gh.behind = None
+        self.assertIsNone(self.fork()["behind"])
+
+    def test_a_switched_off_fork_is_listed_as_it_is_without_asking_github_about_it(self):
+        config.set_enabled("me/off", True)
+        config.set_enabled("me/off", False)
+        self.listing.append(repo_entry("me/off", "up/off"))
+        off = self.fork("me/off")
+        self.assertEqual((off["enabled"], "behind" in off, "pr" in off), (False, False, False))
+        self.assertFalse([c for c in self.gh.calls if "me/off" in " ".join(c)])
+
+
+class PullRequest(StatusCase):
+    def test_no_open_sync_pr_is_null(self):
+        self.assertIsNone(self.fork()["pr"])
+
+    def test_checks_that_passed(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI", "completed skipped Docs"]
+        self.assertEqual(
+            self.fork()["pr"],
+            {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "checks": "passed", "failed": []},
+        )
+
+    def test_checks_that_failed_name_the_failed_ones(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI", "completed failure lint", "completed cancelled test"]
+        pr = self.fork()["pr"]
+        self.assertEqual((pr["checks"], pr["failed"]), ("failed", ["lint", "test"]))
+
+    def test_checks_still_running_are_pending(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI", "in_progress null Slow"]
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+
+    def test_a_commit_without_check_runs_has_none(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = []
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+
+    def test_only_the_required_checks_count_when_the_branch_requires_some(self):
+        head = self.open_sync_pr()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = ["completed success CI", "completed failure Slow"]
+        self.assertEqual(self.fork()["pr"]["checks"], "passed")
+
+    def test_a_draft_says_so(self):
+        self.open_sync_pr()
+        self.gh.prs[0]["draft"] = True
+        self.assertTrue(self.fork()["pr"]["draft"])
+
+    def test_asking_github_does_not_note_when_the_branch_was_pushed(self):
+        self.open_sync_pr()
+        notes = self.base / "state/omarchy-fork-maintenance/sync-branches.json"
+        before = notes.read_text()
+        self.clock = self.clock.replace(year=2030)
+        self.fork()
+        self.assertEqual(notes.read_text(), before)
+
+
+class NeedsYou(StatusCase):
+    def test_failed_checks_of_the_sync_pr(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed failure lint"]
+        answer = self.answer()
+        self.assertEqual(
+            self.fork()["needsYou"], [{"kind": "checks-failed", "text": "sync PR #1 checks failed: lint"}]
+        )
+        self.assertEqual(answer["needsYouTotal"], 1)
+
+    def test_a_conflict_and_any_other_warning_from_the_last_run(self):
+        self.write_report(warnings=["upstream conflicts with the fork in README", "reading the workflows failed"])
+        self.assertEqual(
+            self.fork()["needsYou"],
+            [
+                {"kind": "conflict", "text": "upstream conflicts with the fork in README"},
+                {"kind": "warning", "text": "reading the workflows failed"},
+            ],
+        )
+
+    def test_the_runs_warning_of_failed_checks_is_not_said_twice_nor_after_they_pass(self):
+        head = self.open_sync_pr()
+        self.write_report(warnings=["sync PR #1 checks failed: lint"])
+        self.gh.runs[head] = ["completed failure lint"]
+        self.assertEqual([n["kind"] for n in self.fork()["needsYou"]], ["checks-failed"])
+        self.gh.runs[head] = ["completed success lint"]
+        self.assertEqual(self.fork()["needsYou"], [])
+
+    def test_nothing_needs_the_user_by_default_and_the_total_sums_over_forks(self):
+        self.assertEqual((self.fork()["needsYou"], self.answer()["needsYouTotal"]), ([], 0))
+        self.write_report(warnings=["a", "b"])
+        self.assertEqual(self.answer()["needsYouTotal"], 2)
+
+
+class LastRun(StatusCase):
+    def test_it_is_the_reports_entry_for_the_fork_or_null(self):
+        self.assertIsNone(self.fork()["lastRun"])
+        self.write_report(lines=["nothing to sync"])
+        self.assertEqual(
+            self.fork()["lastRun"],
+            {"at": "2026-01-05T09:00:00+00:00", "lines": ["nothing to sync"], "warnings": []},
+        )
+
+    def test_a_report_of_another_version_or_a_corrupt_one_is_ignored(self):
+        self.report_path().parent.mkdir(parents=True)
+        for text in ('{"version": 2, "forks": {"me/app": {"warnings": ["x"]}}}', "{no"):
+            self.report_path().write_text(text)
+            self.assertEqual((self.fork()["lastRun"], self.fork()["needsYou"]), (None, []))
+
+
+class Pure(unittest.TestCase):
+    def test_needs_you_from_a_pr_and_a_last_run(self):
+        pr = {"number": 4, "checks": "failed", "failed": ["lint"]}
+        last = {"warnings": ["x"]}
+        self.assertEqual([n["kind"] for n in status.needs_you(pr, last)], ["checks-failed", "warning"])
+
+
+if __name__ == "__main__":
+    unittest.main()
