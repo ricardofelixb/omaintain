@@ -30,6 +30,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -38,7 +39,7 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, config, copies, github, review, seen, tags
+from engine import agents, config, copies, github, review, runner, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
@@ -925,16 +926,37 @@ def copies_path() -> str:
     return os.path.join(config.state_dir(), "copies.json")
 
 
+def log_path() -> str:
+    return os.path.join(config.state_dir(), "updates.log")
+
+
 def load_copies() -> Dict[str, Any]:
-    """What the last update step did with each fork's copies on this machine; empty when it can't be read."""
+    """What the last update step did with each fork's copies on this machine and on the machines listed, and the
+    head each fork was brought to: {"heads", "forks", "machines"}; empty when it can't be read."""
+    data: Dict[str, Any] = {}
     try:
         with open(copies_path()) as f:
             data = json.load(f)
-        if data["version"] == copies.VERSION and isinstance(data["forks"], dict):
-            return data  # type: ignore[no-any-return]
+        if data["version"] != copies.VERSION or not isinstance(data["forks"], dict):
+            data = {}
     except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return {"version": copies.VERSION, "forks": {}}
+        data = {}
+    for key in ("heads", "forks", "machines"):
+        data[key] = data.get(key) if isinstance(data.get(key), dict) else {}
+    return {**data, "version": copies.VERSION}
+
+
+def change_copies(change: Callable[[Dict[str, Any]], None]) -> None:
+    """copies.json read, changed and written whole, one writer at a time."""
+    with config.locked("copies.lock"):
+        data = load_copies()
+        change(data)
+        os.makedirs(config.state_dir(), exist_ok=True)
+        fd, temp = tempfile.mkstemp(prefix=".copies-", dir=config.state_dir())
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(temp, copies_path())
 
 
 def folders() -> List[str]:
@@ -974,10 +996,48 @@ def heads(slugs: List[str], answer: Dict[str, Any], warn: Callable[[str], None])
     return found
 
 
+def job() -> Dict[str, Any]:
+    """What a machine gets to bring its copies to the forks' heads: the switched-on forks' heads the run last read
+    and their update commands, and the folders searched. Reads no GitHub."""
+    held, on = load_copies()["heads"], set(config.enabled_slugs())
+    tasks = [{"kind": "fork", "slug": slug, "branch": head["branch"], "head": head["head"], "command": config.update_command(slug)}
+             for slug, head in sorted(held.items()) if slug in on and isinstance(head, dict)]  # fmt: skip
+    return {"version": copies.VERSION, "folders": folders(), "tasks": tasks}
+
+
+def counted(forks: Dict[str, Any]) -> str:
+    """The copies of a result in a few words: "1 copy updated", "2 copies current, 1 left alone"."""
+    states: Dict[str, int] = {}
+    for result in forks.values():
+        for copy in result.get("copies") or []:
+            states[copy["state"]] = states.get(copy["state"], 0) + 1
+    parts = [(states[state], state.replace("-", " ")) for state in COPY_STATES if state in states]
+    if not parts:
+        return "no copies of the forks"
+    first = f"{parts[0][0]} {'copy' if parts[0][0] == 1 else 'copies'} {parts[0][1]}"
+    return ", ".join([first] + [f"{count} {state}" for count, state in parts[1:]])
+
+
+def tell_copies(results: Dict[str, Any], say: Callable[[str], object], warn: Callable[[str], None], where: str = "") -> None:
+    """One line said for each copy that changed or was left alone, a warning for each that failed; `where` names
+    another machine."""
+    for slug, result in results["forks"].items():
+        for copy in result["copies"]:
+            at = f"{where}:{copy['path']}" if where else shown(copy["path"])
+            if copy["state"] == "updated":
+                say(github.redact(f"{slug}: updated {at}"))
+            elif copy["state"] == "left-alone":
+                say(github.redact(f"{slug}: left alone {at}: {copy['reason']}"))
+            elif copy["state"] == "failed":
+                warn(f"{slug}: failed {at}: {copy['reason']}")
+            if copy["command"] not in (None, "ok"):
+                warn(f"{slug}: {at}: {copy['command']}")
+
+
 def update_copies(slugs: List[str], say: Callable[[str], object], answer: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The run's last step: this machine's copies of the forks named brought to their heads, one line said for each
-    that changed or was left alone, a warning for each that failed. GitHub is read only for a fork with a copy here.
-    Never raises."""
+    """The run's last step: the heads of the forks named read and recorded, this machine's copies brought to them,
+    then the machines listed pushed to. One line said for each copy that changed or was left alone, a warning for each
+    that failed. Never raises."""
     warnings: List[str] = []
 
     def warn(line: str) -> None:
@@ -989,32 +1049,148 @@ def update_copies(slugs: List[str], say: Callable[[str], object], answer: Option
         if not slugs or not config.updates()["enabled"]:
             return warnings
         found = copies.find(folders(), slugs)
-        branches = heads(sorted({c["fork"] for c in found}), answer or github.fork_list(()), warn) if found else {}
+        needed = {c["fork"] for c in found} | (set(slugs) if config.updates()["machines"] else set())
+
+        def warn_needed(line: str) -> None:  # a head nothing here or listed waits on is read for plugin machines quietly
+            if any(line.startswith(f"{slug}: ") for slug in needed) or (line.startswith("updates: ") and needed):
+                warn(line)
+
+        branches = heads(slugs, answer or github.fork_list(()), warn_needed)
+        found = [c for c in found if c["fork"] in branches]
         tasks = [{"kind": "fork", "slug": slug, "branch": branch, "head": head, "command": config.update_command(slug)}
                  for slug, (branch, head) in branches.items()]  # fmt: skip
         os.makedirs(config.state_dir(), exist_ok=True)
-        job = {"version": copies.VERSION, "folders": folders(), "tasks": tasks}
-        results = copies.run(job, os.path.join(config.state_dir(), "updates.log"), [c for c in found if c["fork"] in branches])
-        for slug, result in results["forks"].items():
-            for copy in result["copies"]:
-                where = shown(copy["path"])
-                if copy["state"] == "updated":
-                    say(github.redact(f"{slug}: updated {where}"))
-                elif copy["state"] == "left-alone":
-                    say(github.redact(f"{slug}: left alone {where}: {copy['reason']}"))
-                elif copy["state"] == "failed":
-                    warn(f"{slug}: failed {where}: {copy['reason']}")
-                if copy["command"] not in (None, "ok"):
-                    warn(f"{slug}: {where}: {copy['command']}")
-        data = load_copies()
-        for slug in slugs:
-            data["forks"].pop(slug, None)  # a fork without a copy here any more shows none
-        data["forks"].update(results["forks"])
-        fd, temp = tempfile.mkstemp(prefix=".copies-", dir=config.state_dir())
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
-        os.replace(temp, copies_path())
+        results = copies.run({"version": copies.VERSION, "folders": folders(), "tasks": tasks}, log_path(), found)
+        tell_copies(results, say, warn)
+        on = set(config.enabled_slugs())
+
+        def record(data: Dict[str, Any]) -> None:
+            for slug in slugs:
+                data["forks"].pop(slug, None)  # a fork without a copy here any more shows none
+            data["forks"].update(results["forks"])
+            data["heads"].update({slug: {"branch": branch, "head": head} for slug, (branch, head) in branches.items()})
+            data["heads"] = {slug: head for slug, head in data["heads"].items() if slug in on}
+
+        change_copies(record)
+        push(say, warn)
     except Exception as error:  # noqa: BLE001 -- the copies going wrong never stops the run
         warn(f"updates: {type(error).__name__}: {error}")
     return warnings
+
+
+PUSH_TIMEOUT = 20 * 60  # seconds a listed machine has to update its copies
+
+
+def due(listed: List[str], heads_: Dict[str, Any], records: Dict[str, Any]) -> List[str]:
+    """The machines listed that a run pushes to: none while no head is known; else each never reached, unreachable
+    or failed the last time, a copy there included, or whose last push brought a fork to another head than its head
+    now. A copy left alone waits for the fork's next head. A record of another shape is a failed push."""
+    if not heads_:
+        return []
+    found = []
+    for target in listed:
+        record = records.get(target)
+        if not isinstance(record, dict) or not well_formed(record.get("forks")):
+            found.append(target)
+            continue
+        got = record["forks"]
+        moved = any(slug not in got or got[slug]["head"] != head.get("head") for slug, head in heads_.items())
+        failed = any(copy["state"] == "failed" for fork in got.values() for copy in fork["copies"])
+        if record.get("reached") is not True or record.get("error") or moved or failed:
+            found.append(target)
+    return found
+
+
+COPY_STATES = ("updated", "current", "left-alone", "failed")
+
+
+def well_formed(forks: Any) -> bool:
+    """Whether forks another machine answered have the shape `engine/copies.py` prints, so reading them can't fail."""
+    def copy_ok(copy: Any) -> bool:
+        return (isinstance(copy, dict) and copy.get("state") in COPY_STATES
+                and all(isinstance(copy.get(key), str) for key in ("path", "kind", "reason"))
+                and "command" in copy and (copy["command"] is None or isinstance(copy["command"], str)))  # fmt: skip
+
+    return isinstance(forks, dict) and all(
+        isinstance(slug, str) and isinstance(fork, dict) and isinstance(fork.get("head"), str)
+        and isinstance(fork.get("copies"), list) and all(copy_ok(copy) for copy in fork["copies"])
+        for slug, fork in forks.items())  # fmt: skip
+
+
+def push(say: Callable[[str], object], warn: Callable[[str], None]) -> None:
+    """The job pushed to each listed machine that is due, one at a time."""
+    work = job()
+    if not work["tasks"]:
+        return
+    listed = [m["target"] for m in config.updates()["machines"] if runner.valid(m["target"])]
+    heads_ = {task["slug"]: task for task in work["tasks"]}
+    for target in due(listed, heads_, load_copies()["machines"]):
+        push_to(target, work, say, warn)
+
+
+def push_to(target: str, work: Dict[str, Any], say: Callable[[str], object], warn: Callable[[str], None]) -> None:
+    """`engine/copies.py` run there on stdin with the job as its one argument, what it did recorded and said."""
+    with open(copies.__file__, "rb") as f:
+        script = f.read()
+    code, out = runner.ssh(target, f"python3 - {shlex.quote(json.dumps(work))}", script, timeout=PUSH_TIMEOUT)
+    at = now().isoformat(timespec="seconds")
+    results = None
+    if code == 0:
+        lines = [line for line in out.splitlines() if line.startswith("{")]
+        try:
+            results = json.loads(lines[0]) if lines else None
+        except ValueError:
+            pass
+    error = "" if isinstance(results, dict) and well_formed(results.get("forks")) else (
+        f"{github.last(out.strip())[:300] or 'no answer'}" if code else "its answer can't be read")
+    reached = code != runner.UNREACHABLE
+
+    def record(data: Dict[str, Any]) -> None:
+        before = data["machines"].get(target)
+        before = before if isinstance(before, dict) else {}
+        held = {"at": at, "reached": reached, "error": "" if not reached else error,
+                "forks": results["forks"] if not error else before["forks"] if well_formed(before.get("forks")) else {},
+                "lastReached": at if reached else before.get("lastReached")}
+        if not reached:
+            held["unreachableSince"] = before.get("unreachableSince") if before.get("reached") is False else at
+        data["machines"][target] = held
+
+    change_copies(record)
+    if not reached:
+        warn(f"{target} unreachable, retried next run")
+    elif error:
+        warn(f"{target}: {error}")
+    else:
+        said = results.get("log") if isinstance(results, dict) else ""
+        if isinstance(said, str) and said:
+            with open(log_path(), "a") as f:
+                f.write(f"==== {target}\n{said}")
+        say(github.redact(f"{target}: {counted(results['forks'])}"))
+        tell_copies(results, lambda line: None, warn, target)
+
+
+def pull(target: str, say: Callable[[str], object]) -> None:
+    """On a machine whose runner is another one: the runner's job, as `updates show --json` says it there, done with
+    this machine's copies and recorded here. Raises runner.Error when the runner can't say it, changing nothing."""
+    code, out = runner.call(target, ["updates", "show", "--json"])
+    try:
+        work = json.loads(out) if not code else None
+        tasks = [task for task in work["tasks"] if isinstance(task, dict) and task.get("kind") == "fork"
+                 and isinstance(task.get("slug"), str) and isinstance(task.get("branch"), str)
+                 and isinstance(task.get("command", ""), str) and SHA.fullmatch(str(task.get("head")))]  # fmt: skip
+        chosen = [folder for folder in work["folders"] if isinstance(folder, str) and not config.folder_problem(folder)]
+        enabled = work["enabled"] is True
+    except (ValueError, KeyError, TypeError):
+        raise runner.Error(f"{target}: {github.redact(github.last(out.strip()))[:300] or 'no job'}") from None
+    if not enabled:
+        say(f"updates are off on {target}")
+        return
+    os.makedirs(config.state_dir(), exist_ok=True)
+    results = copies.run({"version": copies.VERSION, "folders": chosen, "tasks": tasks}, log_path())
+
+    def record(data: Dict[str, Any]) -> None:
+        data["forks"] = results["forks"]  # the runner's switched-on forks, as it said them
+
+    change_copies(record)
+    tell_copies(results, say, lambda line: say(f"WARN {github.redact(line)}"))
+    say(counted(results["forks"]))

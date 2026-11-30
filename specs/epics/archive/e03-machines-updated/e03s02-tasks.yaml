@@ -10,14 +10,14 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_machines_update.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: critical, categories: [engine, machines] }
   - id: 2
     description: The job, pull on plugin machines, push to listed machines with records and retry, updates add|remove|pull|show, machines --any-os
     verify: python3 -I -m unittest discover -s tests -p 'test_machines_update.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: critical, categories: [engine, machines] }
   - id: 3
     description: engine/copies.py stays free of engine imports and parses as Python 3.9, so it runs as one stream
@@ -25,14 +25,14 @@ tasks:
       ! grep -En '^\s*(from|import) engine' engine/copies.py && python3 -I -c "import ast; ast.parse(open('engine/copies.py').read(), feature_version=(3, 9))"
     risk: P1
     security: low
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine] }
   - id: 4
     description: Panel Other machines (empty and folded by default), add, records and remove; README
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: The job and the machine list answer here
@@ -40,5 +40,5 @@ tasks:
       ./omarchy-fork-maintenance updates show --json | jq -e 'has("enabled") and (.tasks | type == "array") and (.machines | type == "array")' && ./omarchy-fork-maintenance machines --json --any-os | jq -e '.[0].self == true and all(.[]; has("os"))'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }

@@ -70,12 +70,15 @@ function prText(pr) {
 
 function lastRunText(lastRun, nowMs) {
   var at = lastRun ? Date.parse(lastRun.at) : NaN
-  if (!isFinite(at)) return "not run yet"
-  var minutes = Math.max(0, Math.floor((nowMs - at) / 60000))
-  if (minutes < 1) return "last run just now"
-  if (minutes < 60) return "last run " + minutes + " min ago"
+  return isFinite(at) ? "last run " + agoText(at, nowMs) : "not run yet"
+}
+
+function agoText(atMs, nowMs) {
+  var minutes = Math.max(0, Math.floor((nowMs - atMs) / 60000))
+  if (minutes < 1) return "just now"
+  if (minutes < 60) return minutes + " min ago"
   var hours = Math.floor(minutes / 60)
-  return "last run " + (hours < 48 ? hours + " h" : Math.floor(hours / 24) + " d") + " ago"
+  return (hours < 48 ? hours + " h" : Math.floor(hours / 24) + " d") + " ago"
 }
 
 // Where a fork's review loop is: the resolver's round, the review's, clean, or why it needs the user. Empty without one.
@@ -328,20 +331,21 @@ function savedText(answer) {
   return "Saved: " + SETTINGS.map(function(row) { return row.name + " " + (chosen[row.name] ? "on" : "off") }).join(", ")
 }
 
-// "Update my machines after a merge": what became of a fork's copies on the machine that runs the maintenance, at its
-// last update step. A copy left alone or a failed update command shows here, but needs no one: the fork is fine.
+// "Update my machines after a merge": what became of a fork's copies at the last update, on the machine that runs the
+// maintenance, or with `local` (copies.json's forks) on this one. A copy left alone or a failed update command shows
+// here, but needs no one: the fork is fine.
 var COPY_STATES = [["updated", "updated"], ["left-alone", "left alone"], ["failed", "failed"], ["current", "up to date"]]
 
-function copyList(fork) {
-  var held = fork && fork.enabled ? fork.copies : null
+function copyList(fork, local) {
+  var held = fork && fork.enabled ? (local && typeof local === "object" ? local[fork.slug] : fork.copies) : null
   return held && Array.isArray(held.copies) ? held.copies.filter(function(copy) {
     return copy && typeof copy.path === "string" && typeof copy.state === "string"
   }) : []
 }
 
 // The card's line: "2 copies updated", "1 copy updated, 1 left alone"; empty for a fork with no copy.
-function copiesText(fork) {
-  var list = copyList(fork), parts = []
+function copiesText(fork, local) {
+  var list = copyList(fork, local), parts = []
   COPY_STATES.forEach(function(pair) {
     var count = list.filter(function(copy) { return copy.state === pair[0] }).length
     if (count === 0) return
@@ -355,10 +359,10 @@ function homePath(path, home) {
 }
 
 // Each copy's path, kind, state and reason, and how its update command went.
-function copyRows(fork, home) {
+function copyRows(fork, home, local) {
   var words = {}
   COPY_STATES.forEach(function(pair) { words[pair[0]] = pair[1] })
-  return copyList(fork).map(function(copy) {
+  return copyList(fork, local).map(function(copy) {
     var state = (words[copy.state] || copy.state) + (copy.reason ? ": " + String(copy.reason) : "")
     var ran = copy.command === "ok" ? " · update command ran" : copy.command ? " · " + String(copy.command) : ""
     return { text: homePath(copy.path, home) + " · " + (copy.kind === "plugin" ? "Omarchy plugin" : "clone") + " · " + state + ran }
@@ -468,4 +472,48 @@ function isUnreachable(err) {
 function lastLine(text) {
   var lines = String(text || "").trim().split("\n")
   return lines[lines.length - 1].trim()
+}
+
+// "Other machines": those kept updated over ssh, as status listed them, each with what its last push did: when it was
+// last reached, its copies per fork as on the cards, or since when it can't be reached. Its words are only text.
+function otherMachineRows(updates, nowMs) {
+  var listed = updates && Array.isArray(updates.machines) ? updates.machines : []
+  return listed.filter(function(machine) { return machine && validTarget(machine.target) }).map(function(machine) {
+    var record = machine.record && typeof machine.record === "object" ? machine.record : null
+    var reached = record ? Date.parse(record.lastReached) : NaN
+    var since = record ? Date.parse(record.unreachableSince) : NaN
+    var line = !record ? "not reached yet" : isFinite(reached) ? "last reached " + agoText(reached, nowMs) : "never reached"
+    if (record && record.reached === false)
+      line = "unreachable since " + (isFinite(since) ? whenText(since, nowMs) : "the last run") + " · " + line
+    else if (record && record.error)
+      line += " · failed: " + String(record.error)
+    var forks = record && record.forks && typeof record.forks === "object" ? record.forks : {}
+    var rows = []
+    Object.keys(forks).sort().forEach(function(slug) {
+      var fork = { enabled: true, copies: forks[slug] }
+      rows.push({ text: slug + ": " + (copiesText(fork) || "no copy found") })
+      copyRows(fork, "").forEach(function(row) { rows.push({ text: "    " + row.text }) })
+    })
+    return { target: String(machine.target), line: line, rows: rows }
+  })
+}
+
+// A time: its hour today, else its day too.
+function whenText(atMs, nowMs) {
+  var at = new Date(atMs), now = new Date(nowMs)
+  var pad = function(n) { return (n < 10 ? "0" : "") + n }
+  var hour = pad(at.getHours()) + ":" + pad(at.getMinutes())
+  return at.toDateString() === now.toDateString() ? hour : at.getFullYear() + "-" + pad(at.getMonth() + 1) + "-" + pad(at.getDate()) + " " + hour
+}
+
+// The machines "Add a machine" offers: `machines --json --any-os` peers but this machine, the runner and those listed.
+function peerChoices(machines, runner, updates) {
+  var listed = (updates && Array.isArray(updates.machines) ? updates.machines : []).map(function(m) { return m && m.target })
+  return (Array.isArray(machines) ? machines : []).filter(function(machine) {
+    return machine && machine.self !== true && typeof machine.name === "string" && validTarget(machine.target)
+      && machine.target !== LOCAL && machine.target !== runner && listed.indexOf(machine.target) < 0
+  }).map(function(machine) {
+    return { name: machine.name, target: String(machine.target), online: machine.online === true,
+             os: machine.os === "macos" ? "macOS" : "Linux" }
+  })
 }

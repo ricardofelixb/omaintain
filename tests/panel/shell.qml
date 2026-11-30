@@ -25,6 +25,19 @@ ShellRoot {
       expect([forks.agentFailed, forks.agentNote],
         [true, "model name is longer than 200 characters (the changes after it were not made)"], "the refusal")
       expect(forks.settingFailed, false, "the other control's change")
+      reset()
+      forks.changeMachine("add", "vps")  // checked and updated at once, with a progress line until it answers
+      forks.changeMachine("add", "other")  // while one is going, another is not started
+      expect(forks.otherNote, "Checking vps and updating its copies…", "the progress line")
+    },
+    function() {
+      expect(calls(), ["updates add vps", "status --json"], "adding a machine")
+      expect([forks.otherFailed, forks.otherNote], [false, "vps added; vps: 1 copy updated"], "its answer")
+      reset()
+      forks.changeMachine("add", "nogit")
+    },
+    function() {
+      expect([forks.otherFailed, forks.otherNote], [true, "nogit: git is missing"], "a machine without git")
     },
   ]
   property int step: 0

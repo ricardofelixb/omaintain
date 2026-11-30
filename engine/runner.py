@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tarfile
@@ -27,6 +28,7 @@ from engine import agents, config, github, schedule, tailnet
 # The keepalive ends a connection that went silent, so a save under way can't hold back a switch for long.
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5"]
 UNREACHABLE = 255  # what ssh exits with when it can't connect
+TIMED_OUT = 124
 STALE = 97  # what a forwarded call exits with when the runner's engine is not this one's version
 MIN_PYTHON = (3, 9)
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -56,9 +58,9 @@ class Unreachable(Error):
     """ssh can't connect to the runner."""
 
 
-def run(argv: List[str], data: Optional[bytes] = None, stream: bool = False) -> Tuple[int, str]:
+def run(argv: List[str], data: Optional[bytes] = None, stream: bool = False, timeout: Optional[float] = None) -> Tuple[int, str]:
     """ssh, the one way to the runner; tests replace it. With `stream` its stdout is this process's and what it
-    returns is its stderr; otherwise both come back together."""
+    returns is its stderr; otherwise both come back together. Past `timeout` seconds ssh is killed: exit 124."""
     try:
         done = subprocess.run(
             argv,
@@ -67,21 +69,34 @@ def run(argv: List[str], data: Optional[bytes] = None, stream: bool = False) -> 
             stdout=None if stream else subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired:
+        return TIMED_OUT, f"timed out after {round((timeout or 0) / 60)} minutes"
     except OSError as error:
         return 127, str(error)
     out = b"" if stream else done.stdout
     return done.returncode, (out + done.stderr).decode("utf-8", "replace")
 
 
-def ssh(target: str, script: str, data: Optional[bytes] = None, stream: bool = False) -> Tuple[int, str]:
+def ssh(target: str, script: str, data: Optional[bytes] = None, stream: bool = False,
+        timeout: Optional[float] = None) -> Tuple[int, str]:
     """A POSIX shell script run there: given to `sh -c`, so that the user's login shell there, whatever it is, only
     unquotes it."""
-    return run([*SSH, "--", target, f"sh -c {shlex.quote(script)}"], data, stream)
+    argv = [*SSH, "--", target, f"sh -c {shlex.quote(script)}"]
+    return run(argv, data, stream, timeout) if timeout else run(argv, data, stream)
 
 
 def valid(target: str) -> bool:
     return bool(TARGET.match(target)) and target != tailnet.LOCAL
+
+
+def names_here(target: str) -> bool:
+    """Whether an ssh target names this machine by its hostname or its tailnet name, with or without a user."""
+    host = target.rsplit("@", 1)[-1].lower()
+    names = {"localhost", "127.0.0.1", "::1", socket.gethostname().lower(), socket.gethostname().split(".")[0].lower()}
+    found = tailnet.self_name(tailnet.tailscale_status()) if host not in names else None
+    return host in names or host.split(".")[0] == found
 
 
 def version() -> str:
@@ -204,8 +219,9 @@ def unsent(old: str, kept: str) -> str:
     return f"; {old} did not get your edit of its instructions, kept in {kept}" if kept else ""
 
 
-def check(target: str) -> str:
-    """What the target lacks to be a runner, in one line naming the target; '' when it has it all."""
+def check(target: str, runs: bool = True) -> str:
+    """What the target lacks to be a runner, or with `runs` False to have its copies kept updated (python3 and git),
+    in one line naming the target; '' when it has it all."""
     code, out = ssh(target, CHECK)
     if code == UNREACHABLE:
         return f"{target} is unreachable over ssh"
@@ -218,11 +234,11 @@ def check(target: str) -> str:
         problems.append(f"python3 is {found[0]}.{found[1]}, {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or later is needed")
     if "git" not in facts:
         problems.append("git is missing")
-    if "gh" not in facts:
+    if runs and "gh" not in facts:
         problems.append("gh is missing")
-    elif "auth" not in facts:
+    elif runs and "auth" not in facts:
         problems.append("gh is not logged in, run gh auth login there")
-    if "systemd" not in facts:
+    if runs and "systemd" not in facts:
         problems.append("there is no systemd user session (systemctl --user)")
     return f"{target}: {'; '.join(problems)}" if problems else ""
 

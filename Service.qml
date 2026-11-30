@@ -38,6 +38,15 @@ Item {
     property var updates: null
     property string updatesNote: ""
     property bool updatesFailed: false
+    // "Other machines", kept updated over ssh: the tailnet's peers "Add a machine" offers (`machines --json --any-os`),
+    // the machine being added or removed, and the one-line answer.
+    property var peers: []
+    property string otherBusy: ""
+    property string otherNote: ""
+    property bool otherFailed: false
+    // On a machine whose runner is another one, this machine's own copies (its copies.json forks), which it updates
+    // itself with `updates pull` each time it reads the runner's status; null on the runner.
+    property var localCopies: null
     // The review of the agent's merge, for all forks: {enabled, rounds, agent, instructions}, as status said.
     property var review: null
     // The models and levels of each role's harness, by preset id ("listing" while asked), as `models --json` answered.
@@ -138,6 +147,8 @@ Item {
     function refresh(detailed) {
         if (!ready)
             return ;
+        if (detailed)
+            pull();
         if (listProcess.running || switchProcess.running || settingProcess.running) {
             if (detailed)
                 detailedQueued = true;
@@ -419,6 +430,37 @@ Item {
             Quickshell.execDetached(["omarchy-launch-editor", path]);
     }
 
+    // The runner's job done with this machine's copies, as its status is read: at start, on opening, once per interval.
+    function pull() {
+        if (!remote || pullProcess.running)
+            return ;
+        pullProcess.command = [helperPath(), "updates", "pull"];
+        pullProcess.running = true;
+    }
+
+    function copiesPath() {
+        var state = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state");
+        return state + "/omarchy-fork-maintenance/copies.json";
+    }
+
+    function loadPeers() {
+        if (!ready || peersProcess.running)
+            return ;
+        peersProcess.command = [helperPath(), "machines", "--json", "--any-os"];
+        peersProcess.running = true;
+    }
+
+    // `updates add` checks the machine over ssh and updates its copies at once; `updates remove` takes it out.
+    function changeMachine(action, target) {
+        if (!ready || otherProcess.running || !Model.validTarget(target))
+            return ;
+        otherBusy = target;
+        otherFailed = false;
+        otherNote = action === "add" ? "Checking " + target + " and updating its copies…" : "Removing " + target + "…";
+        otherProcess.command = [helperPath(), "updates", action, target];
+        otherProcess.running = true;
+    }
+
     function loadMachines() {
         if (!ready || machinesProcess.running)
             return ;
@@ -466,6 +508,75 @@ Item {
             root.runner = Model.LOCAL;
             root.editing = "";
             root.editingReview = "";
+        }
+    }
+
+    FileView {
+        path: root.remote ? root.copiesPath() : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                var held = JSON.parse(text());
+                root.localCopies = held && typeof held.forks === "object" && held.forks !== null ? held.forks : ({});
+            } catch (failure) {
+                root.localCopies = ({});
+            }
+        }
+        onLoadFailed: root.localCopies = root.remote ? ({}) : null
+        onPathChanged: if (path === "") root.localCopies = null
+    }
+
+    Process {
+        id: pullProcess
+
+        running: false
+        command: []
+    }
+
+    Process {
+        id: peersProcess
+
+        running: false
+        command: []
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                try {
+                    let found = JSON.parse(text);
+                    if (Array.isArray(found))
+                        root.peers = found;
+                } catch (failure) {
+                }
+            }
+        }
+    }
+
+    Process {
+        id: otherProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            root.otherFailed = exitCode !== 0;
+            root.otherNote = Model.lastLine(exitCode === 0 ? otherOut.text : otherErrors.text)
+                || (exitCode === 0 ? "" : "Could not change " + root.otherBusy + ".");
+            root.otherBusy = "";
+            Qt.callLater(function() { root.refresh(true) });
+        }
+
+        stdout: StdioCollector {
+            id: otherOut
+
+            waitForEnd: true
+        }
+
+        stderr: StdioCollector {
+            id: otherErrors
+
+            waitForEnd: true
         }
     }
 

@@ -263,6 +263,29 @@ omarchy-fork-maintenance set owner/fork update-command none
 A copy left alone or a failed update command shows on the fork's card, but doesn't count as needing you: the fork
 itself is fine. A merge made outside the plugin reaches your copies at the next run.
 
+### Your other machines
+
+Another Omarchy machine with the plugin, whose runner is the machine that runs the maintenance, updates its own copies
+by itself: each time its panel reads the runner's status (when the shell starts, when the panel opens and once per
+run interval) it asks the runner for the forks' heads (`updates pull`) and updates its copies as above, in the same
+folders, with `~` as its own home. Its cards show its own copies. The runner never reaches into it, so it needs no SSH
+server; an unreachable runner changes nothing there.
+
+A machine without Omarchy, a server or a Mac, can be listed instead (the panel's "Other machines", "Add a machine").
+It needs `python3` 3.9 or later, `git` and an SSH server that accepts `ssh -o BatchMode=yes` from the runner with
+your own keys and ssh config; the plugin sets up no keys and installs nothing there. After each run that moved a
+fork, the runner streams its updater over ssh (`python3 -` with the script on stdin), which updates the copies there
+by the same rules and leaves nothing behind; the output of the update commands goes to the runner's `updates.log`,
+under the machine's name. A machine that was unreachable, or whose last update failed, is tried again at the next
+run; one at the fork's head is not reached again until the fork moves.
+
+```sh
+omarchy-fork-maintenance updates add vps          # check it has python3 and git, add it and update it now
+omarchy-fork-maintenance updates remove vps       # stop keeping it updated; its copies stay as they are
+omarchy-fork-maintenance updates show --json      # the job a machine gets: folders, forks' heads, update commands
+omarchy-fork-maintenance machines --json --any-os # the tailnet's Linux and macOS machines the panel offers
+```
+
 ## Needs
 
 - [`gh`](https://cli.github.com/) 2.81 or newer (older ones can't print `gh auth status --json`; the engine pushes through `gh auth git-credential`), signed in to
