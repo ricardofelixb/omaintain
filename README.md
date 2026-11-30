@@ -219,6 +219,50 @@ agent gets the conventions through its prompt; that machine's everyday agents do
 Omarchy plugins have no uninstall hook, so removing the plugin with the switch on leaves the copies: turn the switch
 off first (or run `skills remove`).
 
+## Your machines stay updated
+
+After each run, the copies of each switched-on fork on the machine that runs the maintenance are brought to the
+fork's default branch on GitHub. There is nothing to set up: the switch "Update my machines after a merge" is on by
+default, and copies are found by their remote URL, not from a list.
+
+A copy is:
+
+- an Omarchy plugin installed from the fork: a folder in `~/.config/omarchy/plugins` whose `origin` is the fork. It
+  updates with Omarchy's own `omarchy plugin update <id> --yes`, which checks the new version and reloads the shell's
+  plugins.
+- a clone: a git repository with a remote that is the fork, in `~/Work`, `~/Projects`, `~/projects`, `~/Code`,
+  `~/code`, `~/src`, `~/dev`, `~/git` or `~/repos` (up to three levels down), or directly in your home folder. Hidden
+  folders, `node_modules`, symlinks and linked worktrees are not looked in. A clean clone on its default branch
+  fast-forwards.
+
+If you keep clones elsewhere, change the list (the panel's "Change" under Updates, comma separated):
+
+```sh
+omarchy-fork-maintenance updates folders ~/Work /srv/code   # look only here
+omarchy-fork-maintenance updates folders default            # back to the usual places
+omarchy-fork-maintenance updates off                        # leave every copy alone
+omarchy-fork-maintenance updates now --fork owner/fork      # update the copies now, without a run
+omarchy-fork-maintenance copies --json                      # the copies found, changing nothing
+```
+
+Your work comes first, so a clone is only ever fast-forwarded: nothing is reset, stashed or rebased. It is left alone,
+with the reason on the fork's card, when it is on another branch, when its branch tracks another remote, when tracked
+files have changes, when a merge, rebase, cherry-pick or revert is in progress, when it has commits the fork lacks, or
+when an untracked file is in the way. It is updated at a later run once it is clean again. A fetch that fails (no
+network, a key that needs a passphrase) is tried again at the next run; git never prompts.
+
+Some forks need a step after their code changes, a rebuild or a reinstall. Give the fork an update command (the
+fork's settings, "After an update, run"); it runs in each copy that updated, in that copy's folder, through your
+login shell, and its output goes to `$XDG_STATE_HOME/omarchy-fork-maintenance/updates.log`:
+
+```sh
+omarchy-fork-maintenance set owner/fork update-command "make install"
+omarchy-fork-maintenance set owner/fork update-command none
+```
+
+A copy left alone or a failed update command shows on the fork's card, but doesn't count as needing you: the fork
+itself is fine. A merge made outside the plugin reaches your copies at the next run.
+
 ## Needs
 
 - [`gh`](https://cli.github.com/) 2.81 or newer (older ones can't print `gh auth status --json`; the engine pushes through `gh auth git-credential`), signed in to

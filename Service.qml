@@ -33,6 +33,11 @@ Item {
     // whose fork-maintenance skill each holds, as `skills` answered (null until it has).
     property bool conventions: false
     property var skills: null
+    // "Update my machines after a merge", for all forks: {enabled, folders (null for the usual places), searched}, as
+    // status said (null until it has).
+    property var updates: null
+    property string updatesNote: ""
+    property bool updatesFailed: false
     // The review of the agent's merge, for all forks: {enabled, rounds, agent, instructions}, as status said.
     property var review: null
     // The models and levels of each role's harness, by preset id ("listing" while asked), as `models --json` answered.
@@ -177,6 +182,8 @@ Item {
                 agent = data.agent;
             if (data.review !== undefined)
                 review = data.review;
+            if (data.updates !== undefined)
+                updates = data.updates;
             if (typeof data.conventions === "boolean") {
                 conventions = data.conventions;
                 if (skillsDue) {
@@ -262,6 +269,9 @@ Item {
         if (target === "cadence") {
             cadenceNote = answer.note;
             cadenceFailed = answer.failed;
+        } else if (target === "updates") {
+            updatesNote = answer.note;
+            updatesFailed = answer.failed;
         } else if (target === "agent") {
             agentNote = answer.note;
             agentFailed = answer.failed;
@@ -273,6 +283,20 @@ Item {
 
     function setSetting(slug, name, on) {
         change(["set", slug, name, on ? "on" : "off"], "setting");
+    }
+
+    // An empty command runs nothing after an update.
+    function setUpdateCommand(slug, command) {
+        change(["set", slug, "update-command", command.trim() === "" ? "none" : command.trim()], "setting");
+    }
+
+    function setUpdates(on) {
+        change(["updates", on ? "on" : "off"], "updates");
+    }
+
+    // Empty restores the usual places.
+    function setFolders(text) {
+        change(["updates", "folders"].concat(Model.foldersOf(text)), "updates");
     }
 
     function setCadence(days, hours) {

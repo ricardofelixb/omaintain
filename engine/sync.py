@@ -942,6 +942,12 @@ def folders() -> List[str]:
     return config.updates()["folders"] or copies.DEFAULT_FOLDERS
 
 
+def searched() -> List[str]:
+    """The folders named as searched: the user's list as they gave it, else the usual places that exist here."""
+    chosen = config.updates()["folders"]
+    return chosen or [folder for folder in copies.DEFAULT_FOLDERS if os.path.isdir(os.path.expanduser(folder))]
+
+
 def shown(path: str) -> str:
     """A path as the user would write it, ~ for the home folder."""
     home = os.path.expanduser("~")

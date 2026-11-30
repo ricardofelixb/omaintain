@@ -159,7 +159,7 @@ def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     forks = [{"review": None, **fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
     total = sum(len(state["needsYou"]) for state in states.values())
     cadence = {"cadence": config.cadence()} if answer["state"] == "ok" else {}
-    updates = {**config.updates(), "searched": sync.folders()} if answer["state"] == "ok" else {}
+    updates = {**config.updates(), "searched": sync.searched()} if answer["state"] == "ok" else {}
     return {**answer, "forks": forks, "needsYouTotal": total, **cadence, **({"updates": updates} if updates else {})}
 
 
