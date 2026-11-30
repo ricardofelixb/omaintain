@@ -19,7 +19,8 @@ commits as a merge commit. You never clone or list anything yourself.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
   branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
-  A new PR opens if the fork hasn't synced since the latest scheduled slot.
+  The runner opens a new PR if it hasn't synced the fork or found it current since the latest slot. Merging a PR
+  does not by itself count as servicing a slot.
 - A push restarts a PR's checks, so an open PR takes new upstream commits at the first scheduled slot after its push.
   The fork's own new commits go on at once.
 - A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.

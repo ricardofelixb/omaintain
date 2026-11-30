@@ -110,13 +110,18 @@ class Due(SyncCase):
         self.assertEqual(self.run_forks(), [])
         return self.has_branch("sync/upstream")
 
+    def service_slot(self, at):
+        self.assertTrue(self.synced_at(at))
+        self.assertEqual(self.gh("me/app", "pr", "merge", "1", "--delete-branch")[0], 0)
+        self.commit_to(self.upstream, "b.txt", "2")
+
     def test_a_fork_syncs_at_the_slot_however_lately_it_last_synced(self):
-        self.gh.merged.append("2026-01-02T12:00:00Z")
+        self.service_slot("2026-01-02 12:00")
         self.assertFalse(self.synced_at("2026-01-05 09:59"))
         self.assertTrue(self.synced_at("2026-01-05 10:00"))
 
     def test_a_slot_missed_while_the_machine_was_off_is_caught_up_at_the_next_run(self):
-        self.gh.merged.append("2025-12-30T12:00:00Z")
+        self.service_slot("2025-12-30 12:00")
         self.assertTrue(self.synced_at("2026-01-07 22:10"))
 
     def test_an_older_pr_merging_after_a_missed_slot_does_not_service_it(self):
@@ -130,7 +135,7 @@ class Due(SyncCase):
         self.assertIn(news, self.merge_parents("sync/upstream"))
 
     def test_a_fork_synced_since_the_slot_waits_for_the_next_one(self):
-        self.gh.merged.append("2026-01-05T10:20:00Z")
+        self.service_slot("2026-01-05 10:20")
         self.assertFalse(self.synced_at("2026-01-08 10:00"))
         self.assertFalse(self.synced_at("2026-01-12 09:59"))
         self.assertTrue(self.synced_at("2026-01-12 10:00"))
@@ -152,12 +157,12 @@ class Due(SyncCase):
 
     def test_a_daily_schedule_syncs_at_its_hour_every_day(self):
         config.set_schedule(every="day")
-        self.gh.merged.append("2026-01-05T10:20:00Z")
+        self.service_slot("2026-01-05 10:20")
         self.assertFalse(self.synced_at("2026-01-06 09:59"))
         self.assertTrue(self.synced_at("2026-01-06 10:00"))
 
     def test_sync_now_does_not_wait_for_the_slot(self):
-        self.gh.merged.append("2026-01-05T10:20:00Z")
+        self.service_slot("2026-01-05 10:20")
         self.clock = utc("2026-01-06 12:00")
         self.assertEqual(self.run_forks(now=True), [])
         self.assertTrue(self.has_branch("sync/upstream"))

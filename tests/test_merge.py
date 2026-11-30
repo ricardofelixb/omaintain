@@ -344,8 +344,9 @@ class Merge(SyncCase):
         self.assertEqual(self.tip("sync/upstream"), head)
         self.assertFalse(self.has_commit(self.tip("sync/upstream"), news))
 
-    def test_a_branch_a_closed_pr_left_gets_upstreams_news_before_its_new_pr(self):
+    def test_a_branch_a_closed_pr_left_gets_upstreams_news_at_the_next_slot(self):
         self.open_sync_pr()
+        self.advance(8)
         self.gh.prs.clear()  # the user closed the PR and left its branch
         news = self.commit_to(self.upstream, "b.txt", "2")
         self.assertEqual(self.run_forks(), [])

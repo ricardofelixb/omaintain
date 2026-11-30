@@ -6,8 +6,8 @@ a push older than that, or unreadable, the engine notes the commit it pushed or 
 that long without a push for as long as it is still at that commit. Per machine and only a note: with none, the
 branch counts as pushed at the first sighting, which makes upstream's news wait, never hurries them.
 
-Beside it, when a run last found the fork with nothing to sync: GitHub has no word for that either, and what upstream
-brings later waits for the next slot of the schedule like every other fork's."""
+Beside it, when this machine last synced a fork with upstream or found nothing to sync. The time a PR merged
+cannot tell us whether it carried the upstream work due at that slot."""
 
 from __future__ import annotations
 
@@ -66,18 +66,18 @@ def note(slug: str, sha: str, when: datetime.datetime) -> None:
     put(slug, sha=sha, at=when.isoformat())
 
 
-def current(slug: str) -> Optional[datetime.datetime]:
-    """When a run last found the fork with nothing to sync from upstream; None when none did."""
+def serviced(slug: str) -> Optional[datetime.datetime]:
+    """When this machine last synced the fork or found it current."""
     try:
-        found = datetime.datetime.fromisoformat(load().get(slug, {})["current"])
+        found = datetime.datetime.fromisoformat(load().get(slug, {})["serviced"])
     except (KeyError, ValueError, TypeError):
         return None
     return found if found.tzinfo else None
 
 
-def note_current(slug: str, when: datetime.datetime) -> None:
-    """Remember that the fork had nothing to sync as of `when`. Raises OSError when it can't be written."""
-    put(slug, current=when.isoformat())
+def note_serviced(slug: str, when: datetime.datetime) -> None:
+    """Remember that the fork was synced or already current at `when`."""
+    put(slug, serviced=when.isoformat())
 
 
 def put(slug: str, **said: str) -> None:

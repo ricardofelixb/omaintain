@@ -141,8 +141,11 @@ class Claim(ClaimCase):
             self.assertEqual(status.agent_of(self.report(), "me/app"), {"waiting": True})
             with mock.patch.object(github, "fork_list", return_value={"state": "error", "forks": [], "message": "listing failed"}):
                 self.assertEqual(self.run_forks(), ["me/app: listing failed"])
+            self.assertEqual(status.agent_of(self.report(), "me/app"), {"waiting": True})
             child.terminate()
             child.wait()
+            with mock.patch.object(sync.Job, "prepare", side_effect=sync.Failed("fetch failed")):
+                self.assertEqual(self.run_forks(), ["me/app: fetch failed"])
             self.assertEqual(self.run_forks(), [])
             self.assertEqual(spawn.call_count, 2)
             self.assertTrue(self.has_branch("sync/upstream"))
