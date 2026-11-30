@@ -39,6 +39,7 @@ class FakeGh:
         self.required = None  # the checks main's protection requires; None when it has no protection
         self.workflows = 0  # how many workflows the repo has
         self.workflow_states = []  # "state name" per workflow
+        self.pushes = []  # when GitHub's events say the sync branch was pushed, as it prints them
         self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
         self.races = False  # another machine opens the PR first
         self.down = False
@@ -111,6 +112,8 @@ class FakeGh:
             if args[args.index("--jq") + 1] == ".total_count":
                 return 0, str(self.workflows)
             return 0, "\n".join(self.workflow_states)
+        if "/events" in endpoint:
+            return 0, "\n".join(self.pushes)
         if endpoint.endswith("/protection/required_status_checks"):
             if self.required is None:
                 return 1, "gh: Branch not protected (HTTP 404)"

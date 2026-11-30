@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import github, sync
+from engine import github, seen, sync
 from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
@@ -314,6 +314,23 @@ class Merge(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), head))
+
+    def test_a_pr_pushed_before_this_machine_saw_it_is_as_old_as_github_says(self):
+        head = self.open_sync_pr()
+        self.gh.pushes = [(self.clock - datetime.timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")]
+        os.remove(seen.path())  # a machine that never saw this branch
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
+        self.assertTrue(self.has_commit(self.tip("sync/upstream"), head))
+
+    def test_a_branch_a_closed_pr_left_gets_upstreams_news_before_its_new_pr(self):
+        self.open_sync_pr()
+        self.gh.prs.clear()  # the user closed the PR and left its branch
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
+        self.assertEqual(len(self.creates()), 2)
 
     def test_the_week_is_a_week_of_elapsed_time_not_of_utc_dates(self):
         self.clock = datetime.datetime(2031, 1, 1, 23, 59, tzinfo=UTC)
