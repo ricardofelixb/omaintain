@@ -1,7 +1,15 @@
 #!/bin/bash
 # Stands in for the engine in tests/panel/shell.qml: notes each command and answers it, refusing a model named "too-long".
+listing() {
+  if grep -qx 'enable saved' "$PANEL_TEST_CALLS"; then
+    echo '{"state":"ok","forks":[{"slug":"owner/pending","enabled":true}]}'
+  else
+    echo '{"state":"ok","forks":[]}'
+  fi
+}
+
 echo "$*" >> "$PANEL_TEST_CALLS"
-case "$1 $2 $3" in
+case "$*" in
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   set-agent*) sleep 0.5; echo '{"chosen": {"preset": "claude"}}' ;;
   "updates add vps") sleep 0.3; echo "vps added; vps: 1 copy updated" ;;
@@ -14,7 +22,9 @@ case "$1 $2 $3" in
     ;;
   "set tags off") sleep 0.3; echo "the runner vps is unreachable" >&2; exit 1 ;;
   "enable owner/first") sleep 0.3; echo '{}' ;;
-  status*) sleep 0.3; echo '{"state": "ok", "forks": []}' ;;
+  "enable owner/pending") sleep 0.3; echo "enable saved" >> "$PANEL_TEST_CALLS"; listing ;;
+  "run --fork owner/pending --now") grep -qx 'enable saved' "$PANEL_TEST_CALLS" || { echo "not switched on" >&2; exit 1; } ;;
+  status*) sleep 0.3; listing ;;
   forks*) echo '{"state": "ok", "forks": []}' ;;
   *) echo '{}' ;;
 esac

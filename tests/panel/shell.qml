@@ -88,6 +88,18 @@ ShellRoot {
       }), true, "roll back the optimistic enables before the next listing")
       expect([forks.settingFailed, forks.settingNote],
         [true, "the runner vps is unreachable\nQueued forks were not switched on."], "explain why the enables were canceled")
+      reset()
+      forks.apply('{"state":"ok","forks":[{"slug":"owner/pending","enabled":false}]}', "")
+      forks.setEnabled("owner/pending", true)
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls(), ["enable owner/pending", "enable saved", "status --json"], "no sync before the enable is saved")
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls(), ["enable owner/pending", "enable saved", "status --json", "run --fork owner/pending --now", "status --json"],
+        "sync now works after the enable is saved")
     },
   ]
   property int step: 0
