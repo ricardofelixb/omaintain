@@ -12,9 +12,13 @@ import datetime
 import json
 import os
 import tempfile
+import threading
 from typing import Dict, Optional
 
 from engine import config
+
+
+LOCK = threading.Lock()  # forks are tended in parallel, and a note is read, changed and written back
 
 
 def path() -> str:
@@ -41,10 +45,11 @@ def since(slug: str, sha: str) -> Optional[datetime.datetime]:
 
 def note(slug: str, sha: str, when: datetime.datetime) -> None:
     """Remember that the fork's branch is at sha as of `when`. Raises OSError when it can't be written."""
-    notes = load()
-    notes[slug] = {"sha": sha, "at": when.isoformat()}
-    os.makedirs(config.state_dir(), exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix=".seen-", dir=config.state_dir())
-    with os.fdopen(fd, "w") as f:
-        json.dump(notes, f)
-    os.replace(temp, path())
+    with LOCK:
+        notes = load()
+        notes[slug] = {"sha": sha, "at": when.isoformat()}
+        os.makedirs(config.state_dir(), exist_ok=True)
+        fd, temp = tempfile.mkstemp(prefix=".seen-", dir=config.state_dir())
+        with os.fdopen(fd, "w") as f:
+            json.dump(notes, f)
+        os.replace(temp, path())
