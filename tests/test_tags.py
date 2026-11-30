@@ -132,6 +132,28 @@ class Tags(SyncCase):
         self.assertIn("latest tag v2027.101.1 is dated after today", warnings[0])
         self.assertEqual(self.tags(), ["v2027.101.1"])
 
+    def test_a_future_dated_latest_tag_on_the_head_is_still_a_warning(self):
+        self.ready()
+        self.git("tag", "v2027.101.1", self.seed, cwd=self.origin)
+        warnings = self.run_forks()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("latest tag v2027.101.1 is dated after today", warnings[0])
+
+    def test_a_head_that_moves_while_its_checks_are_read_is_not_tagged_at_the_old_commit(self):
+        self.ready()
+        real = sync.Job.checks
+
+        def moving(job, sha):
+            answer = real(job, sha)
+            if sha == self.seed:
+                self.commit_to(self.origin, "late.txt", "pushed during the read")
+            return answer
+
+        with mock.patch.object(sync.Job, "checks", moving):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tags(), [])
+        self.assertIn("me/app: main moved while its checks were read; tagging waits for the next run", self.said)
+
     def test_the_tag_goes_on_the_head_a_merge_in_the_same_run_made(self):
         head = self.open_sync_pr()
         self.gh.runs[self.seed] = ["completed success"]

@@ -23,6 +23,10 @@ Item {
     property var cadence: Model.cadenceOf(null)
     property string settingNote: ""
     property bool settingFailed: false
+    property string cadenceNote: ""
+    property bool cadenceFailed: false
+    // Which control the change in flight came from, so that its answer shows beside that control.
+    property bool cadenceChange: false
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -99,21 +103,27 @@ Item {
     }
 
     // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
-    function change(command) {
+    function change(command, forCadence) {
         if (!ready || settingProcess.running || switchProcess.running || listProcess.running)
             return ;
-        settingNote = "";
-        settingFailed = false;
+        cadenceChange = forCadence;
+        if (forCadence) {
+            cadenceNote = "";
+            cadenceFailed = false;
+        } else {
+            settingNote = "";
+            settingFailed = false;
+        }
         settingProcess.command = [helperPath()].concat(command);
         settingProcess.running = true;
     }
 
     function setSetting(slug, name, on) {
-        change(["set", slug, name, on ? "on" : "off"]);
+        change(["set", slug, name, on ? "on" : "off"], false);
     }
 
     function setCadence(days, hours) {
-        change(["set-cadence", "--sync-days", String(days), "--run-hours", String(hours)]);
+        change(["set-cadence", "--sync-days", String(days), "--run-hours", String(hours)], true);
     }
 
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
@@ -233,9 +243,16 @@ Item {
         running: false
         command: []
         onExited: function(exitCode) {
-            root.settingFailed = exitCode !== 0 && String(settingErrors.text || "").trim() !== "";
-            if (root.settingFailed)
-                root.settingNote = String(settingErrors.text).trim();
+            const failed = exitCode !== 0 && String(settingErrors.text || "").trim() !== "";
+            if (root.cadenceChange) {
+                root.cadenceFailed = failed;
+                if (failed)
+                    root.cadenceNote = String(settingErrors.text).trim();
+            } else {
+                root.settingFailed = failed;
+                if (failed)
+                    root.settingNote = String(settingErrors.text).trim();
+            }
             Qt.callLater(function() { root.refresh(true) });
         }
 
@@ -247,7 +264,7 @@ Item {
                     if (answer.settings)
                         root.settingNote = Model.savedText(answer);
                     else if (answer.syncEveryDays !== undefined)
-                        root.settingNote = "Saved: sync every " + Model.plural(answer.syncEveryDays, "day") + ", run every " + Model.plural(answer.runEveryHours, "hour");
+                        root.cadenceNote = "Saved: sync every " + Model.plural(answer.syncEveryDays, "day") + ", run every " + Model.plural(answer.runEveryHours, "hour");
                 } catch (failure) {
                 }
             }

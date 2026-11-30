@@ -145,6 +145,18 @@ def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
     return 0
 
 
+UPGRADES = ("forks", "status", "set", "set-cadence", "schedule")  # what the panel runs, from its own checkout
+
+
+def upgrade() -> None:
+    """The panel runs the checkout, the timer runs the installed copy: an upgraded checkout brings the copy and the
+    units up to date the first time the panel asks it anything, so that scheduled runs follow."""
+    try:
+        schedule.refresh()
+    except schedule.Error as error:  # what was asked still gets its answer
+        print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+
+
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
     try:
         slugs = config.enabled_slugs()
@@ -236,6 +248,8 @@ def main(argv: List[str]) -> int:
     args = top.parse_args(argv)  # an unknown argument is refused here, before anything runs
     if args.command == "run" and args.now and not args.fork:
         top.error("--now needs --fork")
+    if args.command in UPGRADES:
+        upgrade()
     if args.command == "forks":
         refresh_schedule()
         return list_forks(args.json)

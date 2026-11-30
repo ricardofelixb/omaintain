@@ -371,12 +371,12 @@ class Job:
         if found:
             latest = tags.name(found[-1])
             self.must("fetch", "-q", "--no-tags", "origin", f"+refs/tags/{latest}:refs/tags/{latest}")
+            if day < found[-1][:2]:
+                raise Failed(f"latest tag {latest} is dated after today (UTC); not tagging")
             if self.rev(f"refs/tags/{latest}") == head:
                 return
             if not self.is_ancestor(f"refs/tags/{latest}", head):
                 return self.warn(f"latest tag {latest} isn't on {self.base}; not tagging")
-            if day < found[-1][:2]:
-                raise Failed(f"latest tag {latest} is dated after today (UTC); not tagging")
         new = tags.next_after(found, day)
         state, _ = self.checks(head)
         if state == "pending":
@@ -387,6 +387,8 @@ class Job:
             self.warn(f"required checks didn't run on {self.base} {head[:7]}, not tagging")
         elif self.dry:
             self.log(f"would push tag {new} on {head[:7]}")
+        elif self.fetch_head() != head:  # the checks are of the commit read before them
+            self.log(f"{self.base} moved while its checks were read; tagging waits for the next run")
         else:
             self.push_tag(new, head)
 

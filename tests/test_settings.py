@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import config, schedule, sync
-from support import load_entry
+from support import ROOT, load_entry
 from test_sync import JAN_5, SyncCase
 
 TIMER = "omarchy-fork-maintenance.timer"
@@ -145,6 +145,30 @@ class Settings(SettingsCase):
         self.assertTrue(self.has_branch("sync/upstream"))
 
 
+class Upgrade(SettingsCase):
+    def test_the_version_is_past_the_one_that_ignores_settings_and_cadence(self):
+        self.assertNotEqual((ROOT / "VERSION").read_text().strip(), "0.1.0")
+        self.assertEqual((ROOT / "VERSION").read_text().strip(), json.loads((ROOT / "manifest.json").read_text())["version"])
+
+    def test_the_panels_own_commands_bring_an_older_installed_engine_up_to_date(self):
+        copy = self.base / ".local/share/omarchy-fork-maintenance"
+        self.main("enable", "me/app")
+        (copy / "VERSION").write_text("0.1.0\n")
+        for argv in (("status", "--json"), ("forks", "--json"), ("set", "me/app", "tags", "on")):
+            (copy / "VERSION").write_text("0.1.0\n")
+            self.assertEqual(self.main(*argv), 0, argv)
+            self.assertEqual((copy / "VERSION").read_text(), (ROOT / "VERSION").read_text(), argv)
+
+    def test_a_failing_systemctl_during_the_upgrade_does_not_spoil_the_answer(self):
+        copy = self.base / ".local/share/omarchy-fork-maintenance"
+        self.main("enable", "me/app")
+        (copy / "VERSION").write_text("0.1.0\n")
+        with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom")):
+            self.assertEqual(self.main("forks", "--json"), 0)
+        self.assertEqual(json.loads(self.out.getvalue())["state"], "ok")
+        self.assertIn("WARN schedule", self.err.getvalue())
+
+
 class Cadence(SettingsCase):
     def setUp(self):
         super().setUp()
@@ -193,6 +217,23 @@ class Cadence(SettingsCase):
             self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
         self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
         self.assertEqual(self.calls, [])
+
+    def test_a_failed_restart_is_tried_again_by_the_same_cadence(self):
+        with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom") if args[0] == "restart" else (0, "")):
+            self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 1)
+        self.calls.clear()
+        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 0)
+        self.assertEqual(self.calls, [("daemon-reload",), ("restart", TIMER)])
+        self.calls.clear()
+        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 0)
+        self.assertEqual(self.calls, [])
+
+    def test_a_failed_reload_is_tried_again_by_the_next_cadence_change(self):
+        with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom")):
+            self.assertEqual(self.main("set-cadence", "--run-hours", "3"), 1)
+        self.calls.clear()
+        self.assertEqual(self.main("set-cadence", "--sync-days", "10"), 0)
+        self.assertEqual(self.calls, [("daemon-reload",), ("restart", TIMER)])
 
     def test_the_bounds_themselves_are_accepted(self):
         for argv in (("--sync-days", "1"), ("--sync-days", "30"), ("--run-hours", "1"), ("--run-hours", "24")):

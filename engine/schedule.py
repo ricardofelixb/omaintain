@@ -158,17 +158,52 @@ def keep(slugs: List[str]) -> None:
         call("daemon-reload")
 
 
+def unapplied_path() -> str:
+    return os.path.join(config.state_dir(), "timer-unapplied")
+
+
+def unapplied() -> bool:
+    return os.path.exists(unapplied_path())
+
+
+def mark_unapplied() -> None:
+    """A unit was written that systemd hasn't loaded yet: kept on disk, so that a failed reload or restart is tried
+    again by the next call instead of looking done."""
+    try:
+        os.makedirs(config.state_dir(), exist_ok=True)
+        open(unapplied_path(), "a").close()
+    except OSError as error:
+        raise Error(f"can't write {unapplied_path()}: {error}") from None
+
+
+def apply_units() -> None:
+    """Load the written units and restart the timer, which then runs at the written hours."""
+    call("daemon-reload")
+    call("restart", TIMER)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(unapplied_path())
+
+
 def retime() -> None:
-    """The installed timer runs at the hours the config says now: rewritten, and restarted when it changed."""
-    if installed() and write_units():
-        call("daemon-reload")
-        call("restart", TIMER)
+    """The installed timer runs at the hours the config says now: rewritten, and restarted when it changed or an
+    earlier change didn't take."""
+    if installed():
+        if write_units():
+            mark_unapplied()
+        if unapplied():
+            apply_units()
 
 
 def refresh() -> None:
-    """A run from a newer engine than the installed copy brings the copy and the units up to date."""
-    if installed() and (install_copy() | write_units()):
-        call("daemon-reload")
+    """A newer engine than the installed copy brings the copy and the units up to date."""
+    if installed():
+        copied = install_copy()
+        if write_units():
+            mark_unapplied()
+        if unapplied():
+            apply_units()
+        elif copied:
+            call("daemon-reload")
 
 
 def show() -> Dict[str, Any]:

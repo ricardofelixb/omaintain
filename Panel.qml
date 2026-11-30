@@ -445,10 +445,10 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              visible: forks.settingsSlug === "" && forks.settingNote !== ""
+              visible: forks.cadenceNote !== ""
               width: cadenceSection.width
-              text: forks.settingNote
-              color: forks.settingFailed ? root.urgent : root.dim
+              text: forks.cadenceNote
+              color: forks.cadenceFailed ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
