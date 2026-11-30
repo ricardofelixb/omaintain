@@ -33,6 +33,10 @@ Item {
     property string changeTarget: ""
     property var pending: ({ exit: null, out: null, err: null })
     property var listing: ({ exit: null, out: null, err: null })
+    // The runner the listing and the switch in flight were asked of: an answer that arrives after another machine was
+    // chosen is not that machine's, and is dropped.
+    property string listedRunner: ""
+    property string switchedRunner: ""
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -86,9 +90,14 @@ Item {
         refresh(remote);
     }
 
+    // What is on show is the machine before's: it goes, so that a runner that can't be reached shows nothing of it.
     onRunnerChanged: {
         unreachable = false;
         remoteBadge = 0;
+        forks = [];
+        status = "";
+        message = "";
+        error = "";
         refresh(true);
     }
 
@@ -106,6 +115,7 @@ Item {
         detailedQueued = false;
         loading = true;
         listing = ({ exit: null, out: null, err: null });
+        listedRunner = runner;
         listProcess.command = [helperPath(), detailed ? "status" : "forks", "--json"];
         listProcess.running = true;
     }
@@ -119,7 +129,8 @@ Item {
         const answer = listing;
         listing = ({ exit: null, out: null, err: null });
         loading = false;
-        apply(answer.out, answer.err);
+        if (listedRunner === runner)
+            apply(answer.out, answer.err);
         if (detailedQueued)
             Qt.callLater(function() { root.refresh(true) });
     }
@@ -160,6 +171,7 @@ Item {
             return ;
         busySlug = slug;
         error = "";
+        switchedRunner = runner;
         switchProcess.command = [helperPath(), on ? "enable" : "disable", slug];
         switchProcess.running = true;
     }
@@ -471,7 +483,7 @@ Item {
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: if (text.trim() !== "") root.apply(text, "")
+            onStreamFinished: if (text.trim() !== "" && root.switchedRunner === root.runner) root.apply(text, "")
         }
 
         stderr: StdioCollector {
