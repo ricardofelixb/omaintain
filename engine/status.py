@@ -1,16 +1,19 @@
 """`status --json`: for each fork how far behind upstream it is; for each switched-on fork also its open sync PR and
 the state of its checks, what its last run said, and what needs the user.
 
-GitHub is read when asked, one compare, one PR list and one checks read per fork, up to PARALLEL forks at a time. A
-read that fails leaves its field null: the panel says it is unknown. The checks that count are the ones a sync run
+GitHub is read when asked: one read of every fork's tips, then one PR list and one checks read per switched-on fork,
+up to PARALLEL forks at a time. How far behind a fork is gets counted by a compare only when its tip or upstream's
+moved since the last count, which `Behind` keeps. A read that fails leaves its field null. The checks that count are the ones a sync run
 counts, so the panel and the merge agree. The pure parts take plain data, so that tests feed them JSON."""
 
 from __future__ import annotations
 
 import datetime
+import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from engine import config, github, review, seen, sync
@@ -23,15 +26,69 @@ CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning th
 REVIEW_WARNING = re.compile(r"^the review of the agent's merge needs you")  # a run's warning the loop says better
 
 
-def behind(slug: str, branch: str, parent: str) -> Optional[int]:
-    """How many commits upstream's default branch has that the fork's lacks; None when GitHub can't say, as when a
-    compare across a large gap times out."""
-    code, theirs = github.gh(parent, "api", f"repos/{parent}", "--jq", ".default_branch")
-    if code or not theirs.strip():
-        return None
-    head = quote(f"{parent.split('/')[0]}:{theirs.strip()}", safe="/:")
+def behind(slug: str, branch: str, parent: str, theirs: Optional[str] = None) -> Optional[int]:
+    """How many commits upstream's default branch (theirs, read when not given) has that the fork's lacks; None when
+    GitHub can't say, as when a compare across a large gap times out."""
+    if theirs is None:
+        code, out = github.gh(parent, "api", f"repos/{parent}", "--jq", ".default_branch")
+        if code or not out.strip():
+            return None
+        theirs = out.strip()
+    head = quote(f"{parent.split('/')[0]}:{theirs}", safe="/:")
     code, out = github.gh(slug, "api", f"repos/{slug}/compare/{quote(branch, safe='/')}...{head}", "--jq", ".ahead_by")
     return int(out) if code == 0 and out.strip().isdigit() else None
+
+
+def behind_path() -> str:
+    return os.path.join(config.state_dir(), "behind.json")
+
+
+class Behind:
+    """How far behind each fork is, counted again only when its tip or upstream's moved: a count is kept with the two
+    tips it was made at. Without tips, as when their read fails, every fork is compared."""
+
+    def __init__(self, tips: Dict[str, Tuple[str, str, str]]) -> None:
+        self.tips = tips
+        try:
+            with open(behind_path()) as f:
+                held = json.load(f)
+            self.held: Dict[str, Any] = held if isinstance(held, dict) else {}
+        except (OSError, ValueError):
+            self.held = {}
+        self.counted: Dict[str, Dict[str, Any]] = {}
+
+    def of(self, fork: Dict[str, Any]) -> Optional[int]:
+        slug, parent, branch = str(fork["slug"]), str(fork["parent"]), str(fork["defaultBranch"])
+        if not parent or not branch or fork["archived"]:
+            return None
+        if slug not in self.tips:
+            return behind(slug, branch, parent)
+        ours, theirs, upstream = self.tips[slug]
+        held = self.held.get(slug)
+        if isinstance(held, dict) and (held.get("ours"), held.get("upstream")) == (ours, upstream):
+            count = held.get("behind")
+            if isinstance(count, int) and not isinstance(count, bool):
+                return count
+        count = behind(slug, branch, parent, theirs)
+        if count is not None:
+            self.counted[slug] = {"ours": ours, "upstream": upstream, "behind": count}
+        return count
+
+    def save(self) -> None:
+        """Keep the new counts; a count that can't be kept is only made again next time."""
+        if not self.counted:
+            return
+        try:
+            with seen.locked(behind_path()):
+                try:
+                    with open(behind_path()) as f:
+                        held = json.load(f)
+                except (OSError, ValueError):
+                    held = {}
+                kept = {slug: count for slug, count in held.items() if slug in self.tips} if isinstance(held, dict) else {}
+                seen.write(behind_path(), {**kept, **self.counted})
+        except OSError:
+            pass
 
 
 def observe(slug: str, sha: str) -> datetime.datetime:
@@ -135,12 +192,12 @@ def needs_you(
     return found
 
 
-def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Dict[str, Any]] = None,
+               counts: Optional[Behind] = None) -> Dict[str, Any]:
     """What GitHub and the last run say of one switched-on fork, and what became of its copies on this machine."""
     slug, parent, branch = str(fork["slug"]), str(fork["parent"]), str(fork["defaultBranch"])
-    away, pr = None, None
+    away, pr = (counts or Behind({})).of(fork), None
     if parent and branch and not fork["archived"]:
-        away = behind(slug, branch, parent)
         job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None, settings=config.settings())
         job.base = branch
         job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
@@ -153,22 +210,23 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Di
     }  # fmt: skip
 
 
-def off_state(fork: Dict[str, Any]) -> Dict[str, Any]:
+def off_state(fork: Dict[str, Any], counts: Optional[Behind] = None) -> Dict[str, Any]:
     """A switched-off fork: only how far behind upstream it is, so the list shows which ones are worth switching on."""
-    parent, branch = str(fork["parent"]), str(fork["defaultBranch"])
-    return {"behind": behind(str(fork["slug"]), branch, parent) if parent and branch and not fork["archived"] else None}
+    return {"behind": (counts or Behind({})).of(fork)}
 
 
 def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     """`forks --json` with the state of each switched-on fork and how far behind each other fork is, how many things
     need the user, and what is chosen for all forks."""
     held = sync.load_copies()["forks"]
+    counts = Behind(github.heads([str(fork["slug"]) for fork in answer["forks"] if fork["parent"] and not fork["archived"]]))
 
     def state(fork: Dict[str, Any]) -> Dict[str, Any]:
-        return fork_state(fork, report, held) if fork["enabled"] else off_state(fork)
+        return fork_state(fork, report, held, counts) if fork["enabled"] else off_state(fork, counts)
 
     with ThreadPoolExecutor(PARALLEL) as pool:
         states = dict(zip((str(fork["slug"]) for fork in answer["forks"]), pool.map(state, answer["forks"])))
+    counts.save()
     forks = [{"review": None, **fork, **states[str(fork["slug"])]} for fork in answer["forks"]]
     total = sum(len(state.get("needsYou", [])) for state in states.values())
     chosen = {"schedule": config.schedule(), "settings": config.settings()} if answer["state"] == "ok" else {}

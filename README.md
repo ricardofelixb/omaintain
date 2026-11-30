@@ -11,11 +11,12 @@ commits as a merge commit. You never clone or list anything yourself.
   (failed checks, an agent that got stuck, any other warning) it lights up with that number instead; it follows the last run's
   report, so it changes when a run ends, not when GitHub does.
 - The panel lists what needs you first, each with a button that opens the PR or the fork on GitHub. Each switched-on
-  fork shows "up to date" or "N behind upstream", the state of its sync PR's checks and the time of the last run. A
+  fork shows "up to date" or "N commits behind", the state of its sync PR's checks and the time of the last run. A
   click on its row opens a strip under it, and another closes it: its sync PR (it opens in the browser), a "Sync now"
   button, its copies and the command to run after an update. Switched-off forks are listed below with their switch
   and how far behind upstream each is.
-  GitHub is read when the panel opens or after an action, not on a timer.
+  GitHub is read when the panel opens or after an action, not on a timer. One read gets every fork's tip and its
+  upstream's, and a fork is compared again only when one of the two moved since its last count.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
   branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.

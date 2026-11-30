@@ -6,6 +6,7 @@ import datetime
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -177,6 +178,7 @@ class SyncCase(unittest.TestCase):
         self.cloned = []  # the slugs a remote was asked for
         self.listing = [repo_entry("me/app", "up/app")]
         self.account_calls = []
+        self.heads_down = False  # GitHub's read of the forks' tips fails
         self.gh = FakeGh(self)
         for patch in (
             mock.patch.dict(os.environ, self.env),
@@ -223,7 +225,26 @@ class SyncCase(unittest.TestCase):
             return 0, json.dumps({"hosts": {"github.com": [host]}})
         if args[:2] == ("repo", "list"):
             return 0, json.dumps(self.listing)
+        if args[:2] == ("api", "graphql"):
+            return self.heads(args[args.index("-f") + 1])
         return 1, f"unexpected gh {' '.join(args)}"
+
+    def heads(self, query):
+        """The tips of me/app's default branch and its upstream's, as GitHub's GraphQL answers them; other forks have no
+        repo here, so GitHub answers null for them."""
+        if self.heads_down:
+            return 1, "gh: Something went wrong while executing your query."
+        repos, missing = {}, []
+        for alias, owner, name in re.findall(r'(r\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\)', query):
+            if f"{owner}/{name}" != "me/app":
+                repos[alias] = None
+                missing.append(f"gh: Could not resolve to a Repository with the name '{owner}/{name}'.")
+                continue
+            tip = lambda bare: {"target": {"oid": self.git("rev-parse", "HEAD", cwd=bare)}}
+            theirs = {"name": self.git("symbolic-ref", "--short", "HEAD", cwd=self.upstream), **tip(self.upstream)}
+            repos[alias] = {"defaultBranchRef": tip(self.origin), "parent": {"defaultBranchRef": theirs}}
+        # gh exits 1 when any repo can't be resolved, after printing the answer for the others
+        return (1 if missing else 0), json.dumps({"data": repos}) + "\n".join(missing)
 
     def remote_url(self, slug):
         self.cloned.append(slug)
