@@ -29,8 +29,7 @@ TOKEN = "ghp_" + "a1B2c3D4" * 5
 class FakeGh:
     """GitHub as the engine meets it: the sync pull requests of one repo, backed by its bare origin."""
 
-    def __init__(self, git, origin_of):
-        self.git, self.origin_of = git, origin_of
+    def __init__(self):
         self.prs = []  # the open ones
         self.merged = []  # when each merged one was, as GitHub prints it
         self.races = False  # another machine opens the PR first
@@ -84,7 +83,7 @@ class SyncCase(unittest.TestCase):
         self.cloned = []  # the slugs a remote was asked for
         self.listing = [repo_entry("me/app", "up/app")]
         self.account_calls = []
-        self.gh = FakeGh(self.git, lambda: self.origin)
+        self.gh = FakeGh()
         for patch in (
             mock.patch.dict(os.environ, self.env),
             mock.patch.object(github, "gh", self.gh),
