@@ -230,9 +230,10 @@ def choose_review(value: Optional[str], rounds: Optional[str], preset: Optional[
 
 
 def step(slug: str) -> int:
-    """`step`: what a run's exit, or a later run, wakes: the fork's review loop takes its next step."""
+    """`step`: what a run's exit wakes: the fork's review loop takes its next step, once the step that may have just
+    started this run (and holds the loop's lock) saved it."""
     try:
-        review.advance(slug, lambda line: print(line, flush=True))
+        review.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
     except (OSError, ValueError, config.ConfigError) as error:
         print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True)
         return 1

@@ -347,6 +347,20 @@ class Job:
             return commit, hosts[0] if hosts else "another machine"
         return None
 
+    def review_mark(self, number: int) -> Optional[Tuple[str, str]]:
+        """How the PR's review loop ended, as its comments say to every machine: ("clean", the head it approved),
+        ("needs-you", "") or ("", "") when it said nothing, so a ready PR is the user's. None when GitHub can't say."""
+        slug = self.fork.slug
+        jq = ".[] | [.author_association, .body] | @json"
+        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/issues/{number}/comments", "--jq", jq, json_out=True)
+        if code:
+            return None
+        try:
+            said = [(str(who), str(body)) for who, body in (json.loads(line) for line in out.splitlines() if line.strip())]
+        except (ValueError, TypeError):
+            return None
+        return review.last_mark(said)
+
     def loop_of(self, claim: str) -> Optional[Dict[str, Any]]:
         """This machine's review loop of the claim, None when it runs none."""
         state = review.load(self.fork.slug)
@@ -433,24 +447,25 @@ class Job:
             known = {"base": self.base, "theirs": self.theirs, "sha": theirs, "files": files, "parent": self.fork.parent, "pr": number, "identity": self.identity}
             loop, _ = review.step(review.begin(claim, rounds, known), {"done": False}, now().timestamp())
             log = review.run_files(slug, "resolver", 1)[0]
-        try:
-            where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
-            facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
-            agents.private(prompt_path)
-            with open(prompt_path, "w") as f:
-                f.write(agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed))
-            env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
-            if loop is None:
-                agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn)
-            else:
-                loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
-        except (agents.Error, OSError, ValueError) as error:
-            if loop is not None:  # its next step finds the run done and the branch unmoved: the user is told
-                loop["run"]["done"] = ""
+        with review.lock(slug, review.WAKE_WAIT if reviewed else 0):  # its exit wake reads the loop once saved
+            try:
+                where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
+                facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
+                agents.private(prompt_path)
+                with open(prompt_path, "w") as f:
+                    f.write(agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed))
+                env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
+                if loop is None:
+                    agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn)
+                else:
+                    loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
+            except (agents.Error, OSError, ValueError) as error:
+                if loop is not None:  # its next step finds the run done and the branch unmoved: the user is told
+                    loop["run"]["done"] = ""
+                    self.save_loop(loop)
+                raise Failed(f"claimed {BRANCH}, but {preset.name} didn't start: {error}") from None
+            if loop is not None:
                 self.save_loop(loop)
-            raise Failed(f"claimed {BRANCH}, but {preset.name} didn't start: {error}") from None
-        if loop is not None:
-            self.save_loop(loop)
         self.track(number, claim, int(now().timestamp()), True, loop)
         self.log(f"started {preset.name} on the conflicts, writing to {log}")
 
@@ -540,7 +555,13 @@ class Job:
                     self.log(f"sync PR #{pr.number} waits for its review" + ("" if state else f" on {found[1]}"))
                     continue
                 self.track(pr.number, pr.head, since, False)
-                self.settle(pr, *self.checks(pr.head, agent))
+                approved = self.review_mark(pr.number)
+                if approved is None:
+                    self.log(f"sync PR #{pr.number} waits: its review comments can't be read")
+                elif approved[0] == "clean" and approved[1] != pr.head:  # pushed after the review; its claimer drafts it
+                    self.log(f"sync PR #{pr.number} waits: it moved after its clean review on {found[1]}")
+                else:  # its clean review's head, or the user's ready
+                    self.settle(pr, *self.checks(pr.head, agent))
                 continue
             if agent:
                 self.track(pr.number, pr.head, since, False)

@@ -47,7 +47,30 @@ class Step(unittest.TestCase):
         state = self.resolved(self.claimed(), PUSH1)
         state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean\n"), T0 + 2 * HOUR)
         self.assertEqual(state["phase"], "clean")
-        self.assertEqual(todo(actions), ["ready-pr", "comment"])
+        self.assertEqual(todo(actions), ["comment", "ready-pr"])  # the mark that approves the head, then the ready
+        self.assertIn(review.mark("clean", PUSH1), actions[0]["text"])
+        self.assertEqual(todo(review.step(state, seen(done=False, head=PUSH1), T0 + 3 * HOUR)[1]), ["none"])
+
+    def test_a_clean_review_says_and_readies_again_what_failed(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        state, _ = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean"), T0 + 2 * HOUR)
+        self.assertEqual(todo(review.step({**state, "readied": False}, seen(done=False, head=PUSH1), T0)[1]), ["ready-pr"])
+        self.assertEqual(todo(review.step({**state, "marked": False, "readied": False}, seen(done=False, head=PUSH1), T0)[1]), ["comment", "ready-pr"])
+        needs, _ = review.step(state, seen(done=False, head=OTHER), T0)
+        self.assertEqual(todo(review.step({**needs, "told": False}, seen(done=False, head=OTHER), T0)[1]), ["comment"])
+
+    def test_a_push_after_the_clean_review_puts_the_pr_back_to_draft(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        state, _ = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean"), T0 + 2 * HOUR)
+        moved, actions = review.step(state, seen(done=False, head=OTHER), T0 + 3 * HOUR)
+        self.assertEqual((moved["phase"], moved["reason"], todo(actions)), ("needs-you", "moved", ["draft-pr", "comment"]))
+        self.assertIn(review.mark("needs-you", ""), actions[1]["text"])
+
+    def test_only_the_owners_last_mark_counts(self):
+        said = [("OWNER", review.mark("clean", PUSH1)), ("NONE", review.mark("needs-you", "")), ("CONTRIBUTOR", review.mark("clean", OTHER))]
+        self.assertEqual(review.last_mark(said), ("clean", PUSH1))
+        self.assertEqual(review.last_mark(said + [("COLLABORATOR", "x\n" + review.mark("needs-you", ""))]), ("needs-you", ""))
+        self.assertEqual(review.last_mark([]), ("", ""))
 
     def test_findings_go_back_to_the_resolver_then_clean(self):
         state = self.resolved(self.claimed(), PUSH1)
@@ -58,7 +81,7 @@ class Step(unittest.TestCase):
         self.assertEqual(state["findings"], "1. src/app.ts lost the fork's banner")
         state = self.resolved(state, PUSH2, T0 + 3 * HOUR)
         state, actions = review.step(state, seen(head=PUSH2, verdict="VERDICT: clean"), T0 + 4 * HOUR)
-        self.assertEqual((state["phase"], todo(actions)), ("clean", ["ready-pr", "comment"]))
+        self.assertEqual((state["phase"], todo(actions)), ("clean", ["comment", "ready-pr"]))
 
     def test_the_cap_needs_the_user_with_the_findings(self):
         state = self.claimed(rounds=1)
@@ -149,6 +172,20 @@ class Files(unittest.TestCase):
                 self.assertFalse(second)
         with review.lock("me/app") as again:
             self.assertTrue(again)
+
+    def test_an_agents_exit_wake_waits_for_the_step_that_holds_the_lock(self):
+        import threading
+
+        got = []
+        with review.lock("me/app") as mine:
+            self.assertTrue(mine)
+            waker = threading.Thread(target=lambda: got.append(review.advance("me/app", wait=10)))
+            waker.start()
+            waker.join(0.3)
+            self.assertTrue(waker.is_alive())  # it waits rather than leaving
+            review.save("me/app", {**review.begin(CLAIM, 3, FACTS), "phase": "needs-you"})
+        waker.join(10)
+        self.assertEqual(got[0]["phase"], "needs-you")
 
     def test_a_run_is_done_when_its_done_file_says_so_or_its_process_is_gone(self):
         done = Path(agents.named("me/app", ".resolver-1.done"))
