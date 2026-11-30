@@ -1,0 +1,104 @@
+{
+  "Self": {
+    "HostName": "laptop",
+    "DNSName": "laptop.example.ts.net.",
+    "Online": true,
+    "OS": "linux",
+    "TailscaleIPs": [
+      "100.109.2.98",
+      "fd7a:115c:a1e0::f2f:263"
+    ]
+  },
+  "Peer": {
+    "nodekey:peer0": {
+      "HostName": "Guest\u2019s Mac",
+      "DNSName": "guests-mac.example.ts.net.",
+      "Online": false,
+      "OS": "macOS",
+      "TailscaleIPs": [
+        "100.79.16.87",
+        "fd7a:115c:a1e0::b82f:1058"
+      ]
+    },
+    "nodekey:peer1": {
+      "HostName": "desktop",
+      "DNSName": "desktop.example.ts.net.",
+      "Online": false,
+      "OS": "linux",
+      "TailscaleIPs": [
+        "100.96.150.40",
+        "fd7a:115c:a1e0::902f:9629"
+      ]
+    },
+    "nodekey:peer2": {
+      "HostName": "build-server",
+      "DNSName": "build-server.example.ts.net.",
+      "Online": true,
+      "OS": "linux",
+      "TailscaleIPs": [
+        "100.82.93.33",
+        "fd7a:115c:a1e0::3b3a:5d23"
+      ]
+    },
+    "nodekey:peer3": {
+      "HostName": "Family\u2019s Mac",
+      "DNSName": "mac.example.ts.net.",
+      "Online": true,
+      "OS": "macOS",
+      "TailscaleIPs": [
+        "100.83.247.111",
+        "fd7a:115c:a1e0::9301:f78c"
+      ]
+    },
+    "nodekey:peer4": {
+      "HostName": "WINDOWS-PC",
+      "DNSName": "windows-pc.example.ts.net.",
+      "Online": false,
+      "OS": "windows",
+      "TailscaleIPs": [
+        "100.69.31.118",
+        "fd7a:115c:a1e0::123a:1f77"
+      ]
+    },
+    "nodekey:peer5": {
+      "HostName": "Phone",
+      "DNSName": "phone-1.example.ts.net.",
+      "Online": true,
+      "OS": "android",
+      "TailscaleIPs": [
+        "100.101.250.35",
+        "fd7a:115c:a1e0::7f2f:fa24"
+      ]
+    },
+    "nodekey:peer6": {
+      "HostName": "localhost",
+      "DNSName": "tablet.example.ts.net.",
+      "Online": true,
+      "OS": "iOS",
+      "TailscaleIPs": [
+        "100.68.231.10",
+        "fd7a:115c:a1e0::6d3a:e70b"
+      ]
+    },
+    "nodekey:peer7": {
+      "HostName": "workstation",
+      "DNSName": "workstation.example.ts.net.",
+      "Online": true,
+      "OS": "linux",
+      "TailscaleIPs": [
+        "100.81.118.60",
+        "fd7a:115c:a1e0::7c2f:763e"
+      ]
+    },
+    "nodekey:peer8": {
+      "HostName": "Old Laptop",
+      "DNSName": "old-laptop.example.ts.net.",
+      "Online": false,
+      "OS": "macOS",
+      "TailscaleIPs": [
+        "100.73.26.69",
+        "fd7a:115c:a1e0::282f:1a46"
+      ]
+    }
+  }
+}

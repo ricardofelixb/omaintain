@@ -1,4 +1,4 @@
-"""The upstream sync of each switched-on fork, carried over from the orchestrator's maintenance/forks.py.
+"""The upstream sync of each switched-on fork: upstream's news merged into one sync PR, merged once checks pass.
 
 A fork is tended in a throwaway clone with `origin` the fork and `upstream` its parent. When upstream's default
 branch has commits the fork's lacks and the last sync PR was merged SYNC_EVERY or more UTC dates ago (GitHub says

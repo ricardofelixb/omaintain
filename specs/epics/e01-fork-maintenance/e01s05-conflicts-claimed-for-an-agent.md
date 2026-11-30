@@ -9,7 +9,7 @@ resolved and merged without me, and I am told only when the agent gets stuck.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P0 (an unattended agent with write access pushes to the user's fork) · **context:** engine
-claim and agent start, shipped instructions, status · **repo:** `ricardofelixb/omarchy-fork-maintenance` ·
+claim and agent start, shipped instructions, status · **repo:** this plugin's repo, `omarchy-fork-maintenance` ·
 **stack:** stacks on e01s04
 
 Expected size: about 400 changed lines without tests, plus the instructions file (about 80 lines of prose).

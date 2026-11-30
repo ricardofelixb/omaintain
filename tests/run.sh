@@ -15,6 +15,9 @@ if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then
   imports="$(mktemp -d)"
   trap 'rm -rf "$imports"' EXIT
   ln -s /usr/share/omarchy/shell "$imports/qs" # the qs.* imports resolve through a folder named qs
-  /usr/lib/qt6/bin/qmllint -I "$imports" "$plugin_dir/Panel.qml" "$plugin_dir/Service.qml"
+  # A type or an import that does not resolve stops the shell from loading the widget, so it fails here; the other
+  # warnings, mostly members of Omarchy's own types that qmllint can't see, are only shown.
+  /usr/lib/qt6/bin/qmllint -I "$imports" --import error --unresolved-type error --missing-type error --unresolved-alias error \
+    "$plugin_dir/Panel.qml" "$plugin_dir/Service.qml"
 fi
 printf 'All checks passed.\n'

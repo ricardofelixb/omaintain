@@ -32,15 +32,37 @@ Item {
     // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
     property string changeTarget: ""
     property var pending: ({ exit: null, out: null, err: null })
+    property var listing: ({ exit: null, out: null, err: null })
+    // The runner the listing and the switch in flight were asked of: an answer that arrives after another machine was
+    // chosen is not that machine's, and is dropped.
+    property string listedRunner: ""
+    property string switchedRunner: ""
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
     property var configured: null
     readonly property var enabledSlugs: Model.enabledSlugs(configured)
-    readonly property int badgeCount: Model.badgeTotal(report, enabledSlugs)
+    // The machine that runs the maintenance (panel.json): every command below is answered by it, the engine forwarding
+    // them over ssh. Its status.json and config are not here, so the badge comes from its status, read when the panel
+    // opens and once per run interval.
+    property string runner: Model.LOCAL
+    // The copy of a remote runner's instructions that `instructions edit` opened: each change to it is sent back.
+    // Choosing a runner names none, so a copy opened before is no longer watched.
+    property string editing: ""
+    readonly property bool remote: runner !== Model.LOCAL
+    property int remoteBadge: 0
+    property bool unreachable: false
+    property double unreachableSince: 0
+    // The machines that can run it, and the last word of choosing one.
+    property var machines: []
+    property string choosing: ""
+    property string machineNote: ""
+    property bool machineFailed: false
+    readonly property string runnerName: Model.runnerName(machines, runner)
+    readonly property int badgeCount: remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)
     property bool runStarted: false
     property bool detailedQueued: false
-    readonly property int enabledCount: enabledSlugs.length
+    readonly property int enabledCount: remote ? Model.enabledCount(forks) : enabledSlugs.length
 
     function reportPath() {
         var state = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state");
@@ -52,6 +74,11 @@ Item {
         return config + "/omarchy-fork-maintenance/config.json";
     }
 
+    function panelPath() {
+        var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
+        return config + "/omarchy-fork-maintenance/panel.json";
+    }
+
     function helperPath() {
         return decodeURIComponent(Qt.resolvedUrl("omarchy-fork-maintenance").toString().replace(/^file:\/\//, ""));
     }
@@ -60,7 +87,18 @@ Item {
         if (ready)
             return ;
         ready = true;
-        refresh();
+        refresh(remote);
+    }
+
+    // What is on show is the machine before's: it goes, so that a runner that can't be reached shows nothing of it.
+    onRunnerChanged: {
+        unreachable = false;
+        remoteBadge = 0;
+        forks = [];
+        status = "";
+        message = "";
+        error = "";
+        refresh(true);
     }
 
     // The bar's first listing is light; the panel asks for the state of each fork, which reads GitHub. A detailed
@@ -76,11 +114,28 @@ Item {
         }
         detailedQueued = false;
         loading = true;
+        listing = ({ exit: null, out: null, err: null });
+        listedRunner = runner;
         listProcess.command = [helperPath(), detailed ? "status" : "forks", "--json"];
         listProcess.running = true;
     }
 
-    function apply(raw) {
+    // Exit and the two streams arrive in no fixed order: the listing is applied once all three are in, so that an
+    // unreachable runner's words on stderr are there when stdout turns out empty.
+    function listed(part, value) {
+        listing[part] = value;
+        if (listing.exit === null || listing.out === null || listing.err === null)
+            return ;
+        const answer = listing;
+        listing = ({ exit: null, out: null, err: null });
+        loading = false;
+        if (listedRunner === runner)
+            apply(answer.out, answer.err);
+        if (detailedQueued)
+            Qt.callLater(function() { root.refresh(true) });
+    }
+
+    function apply(raw, err) {
         try {
             var data = JSON.parse(String(raw));
             if (typeof data.state !== "string" || !Array.isArray(data.forks))
@@ -93,9 +148,20 @@ Item {
                 cadence = Model.cadenceOf(data.cadence);
             if (data.agent !== undefined)
                 agent = data.agent;
+            if (remote && typeof data.needsYouTotal === "number")
+                remoteBadge = data.needsYouTotal;
+            unreachable = false;
             error = "";
         } catch (failure) {
-            error = String(listErrors.text || "").trim() || "Could not read the list of forks.";
+            let words = String(err || "").trim();
+            // An unreachable runner keeps its last answer on show, grayed, with since when.
+            if (remote && Model.isUnreachable(words)) {
+                if (!unreachable)
+                    unreachableSince = Date.now();
+                unreachable = true;
+                return ;
+            }
+            error = words || "Could not read the list of forks.";
         }
     }
 
@@ -105,6 +171,7 @@ Item {
             return ;
         busySlug = slug;
         error = "";
+        switchedRunner = runner;
         switchProcess.command = [helperPath(), on ? "enable" : "disable", slug];
         switchProcess.running = true;
     }
@@ -183,15 +250,162 @@ Item {
         runStarted = true;
     }
 
+    // The log is on the runner: a remote one's opens in a terminal over ssh. Model.agentLog let only plain path
+    // characters through, so ssh's joining of its words can't change it.
     function openLog(path) {
-        Quickshell.execDetached(["omarchy-launch-editor", path]);
+        if (remote && Model.validTarget(runner))
+            Quickshell.execDetached(["omarchy-launch-terminal", "ssh", "-t", "--", runner, "less", "+G", path]);
+        else if (!remote)
+            Quickshell.execDetached(["omarchy-launch-editor", path]);
     }
 
+    function loadMachines() {
+        if (!ready || machinesProcess.running)
+            return ;
+        machinesProcess.command = [helperPath(), "machines", "--json"];
+        machinesProcess.running = true;
+    }
+
+    // `runner use` checks the machine, sets it up and moves the timer there; its last line is the answer.
+    function chooseRunner(target) {
+        if (!ready || runnerProcess.running || target === "")
+            return ;
+        choosing = target;
+        machineFailed = false;
+        machineNote = "Setting up " + target + "…";
+        runnerProcess.command = [helperPath(), "runner", "use", target];
+        runnerProcess.running = true;
+    }
+
+    // gh signs in on the machine that runs the maintenance.
     function signIn() {
-        Quickshell.execDetached(["omarchy-launch-terminal", "gh", "auth", "login"]);
+        if (remote && Model.validTarget(runner))
+            Quickshell.execDetached(["omarchy-launch-terminal", "ssh", "-t", "--", runner, "gh", "auth", "login"]);
+        else if (!remote)
+            Quickshell.execDetached(["omarchy-launch-terminal", "gh", "auth", "login"]);
     }
 
     visible: false
+
+    FileView {
+        path: root.panelPath()
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            var panel = null;
+            try {
+                panel = JSON.parse(text());
+            } catch (failure) {
+            }
+            root.runner = Model.runnerOf(panel);
+            root.editing = Model.editingOf(panel);
+        }
+        onLoadFailed: {
+            root.runner = Model.LOCAL;
+            root.editing = "";
+        }
+    }
+
+    // A remote runner's badge, read again once per run interval.
+    Timer {
+        interval: Math.max(1, root.cadence.runEveryHours) * 3600000
+        running: root.ready && root.remote
+        repeat: true
+        onTriggered: root.refresh(true)
+    }
+
+    FileView {
+        path: root.editing
+        watchChanges: true
+        printErrors: false
+        onFileChanged: {
+            reload();
+            putTimer.restart();
+        }
+    }
+
+    // An editor saves in a burst of writes: the last one is sent. The engine reads the copy itself and sends it only
+    // while it is still the one open for the runner.
+    Timer {
+        id: putTimer
+
+        interval: 500
+        onTriggered: {
+            if (putProcess.running) {
+                restart();
+                return ;
+            }
+            putProcess.command = [root.helperPath(), "instructions", "put", "--edited"];
+            putProcess.running = true;
+        }
+    }
+
+    Process {
+        id: putProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            if (exitCode !== 0) {
+                root.agentNote = String(putErrors.text || "").trim() || "Could not send the instructions to " + root.runnerName + ".";
+                root.agentFailed = true;
+            } else {
+                Qt.callLater(function() { root.refresh(true) });
+            }
+        }
+
+        stderr: StdioCollector {
+            id: putErrors
+
+            waitForEnd: true
+        }
+    }
+
+    Process {
+        id: machinesProcess
+
+        running: false
+        command: []
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                try {
+                    let found = JSON.parse(text);
+                    if (Array.isArray(found))
+                        root.machines = found;
+                } catch (failure) {
+                }
+            }
+        }
+    }
+
+    Process {
+        id: runnerProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            root.machineFailed = exitCode !== 0;
+            root.machineNote = Model.lastLine(exitCode === 0 ? runnerOut.text : runnerErrors.text)
+                || (exitCode === 0 ? "" : "Could not set up " + root.choosing + ".");
+            root.choosing = "";
+            Qt.callLater(function() { root.refresh(true) });
+        }
+
+        stdout: StdioCollector {
+            id: runnerOut
+
+            waitForEnd: true
+        }
+
+        stderr: StdioCollector {
+            id: runnerErrors
+
+            waitForEnd: true
+        }
+    }
 
     FileView {
         path: root.configPath()
@@ -239,23 +453,18 @@ Item {
 
         running: false
         command: []
-        // Exit and end-of-output arrive in no fixed order, so the answer is applied when its
-        // stream ends and exit only clears the spinner.
         onExited: function(exitCode) {
-            root.loading = false;
-            if (root.detailedQueued)
-                Qt.callLater(function() { root.refresh(true) });
+            root.listed("exit", exitCode);
         }
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: root.apply(text)
+            onStreamFinished: root.listed("out", text)
         }
 
         stderr: StdioCollector {
-            id: listErrors
-
             waitForEnd: true
+            onStreamFinished: root.listed("err", text)
         }
     }
 
@@ -274,7 +483,7 @@ Item {
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: if (text.trim() !== "") root.apply(text)
+            onStreamFinished: if (text.trim() !== "" && root.switchedRunner === root.runner) root.apply(text, "")
         }
 
         stderr: StdioCollector {

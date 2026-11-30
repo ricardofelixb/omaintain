@@ -204,6 +204,38 @@ off removes it. The units run a copy of the engine in `~/.local/share/omarchy-fo
 omarchy-fork-maintenance schedule show --json   # {"installed", "active", "next", "version"}
 ```
 
+## Machine
+
+One machine runs the maintenance: this one, a peer on your Tailscale network, or any ssh host you type in the
+panel's Machine section (an always-on machine such as a headless VPS suits it best). Two machines running it are
+still safe, GitHub is the lock, but one is enough.
+
+```sh
+omarchy-fork-maintenance machines --json      # [{"name", "target", "online", "self"}], this machine first
+omarchy-fork-maintenance runner use vps       # or: runner use local
+```
+
+`runner use` reaches the machine with `ssh -o BatchMode=yes`, your own keys and ssh config, and checks it has
+`python3` 3.9 or later, `git`, `gh` logged in and a systemd user session; it installs none of them, and names what is
+missing. It then copies the engine there, sends this machine's config and instructions when that machine has no config
+of its own, installs the timer there, turns on lingering so the timer runs while nobody is logged in (or prints the
+`sudo loginctl enable-linger <user>` line to run there), and stops this machine's timer, keeping its config. No
+credential is copied: the runner uses its own `gh` login, and its own agent's.
+
+From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`, `agents`,
+`status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
+there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
+`the runner <target> is unreachable`. "Edit instructions" copies the runner's to a file of its own under
+`$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by you only, and each saved change of that file is sent
+back to that runner. Choosing "Edit instructions" again opens that same copy as it is, never written over, so no
+save to it is lost. This machine's own instructions are left as they are. Choosing a machine or resetting the
+instructions closes that copy and leaves the file where it is: an editor still open on it saves to a file nothing
+sends, so choose "Edit instructions" again afterwards. When the runner did not get what the copy says, as when it was
+unreachable, choosing a machine names the file. The plugin never removes a closed copy, as it can't tell when
+its editor is done with it: delete the folders under `edit/` yourself when no editor is open on them. A switch
+waits for a save that is on its way to the runner, and a reset that a switch overtook is refused. The bar badge of a
+remote runner is read when the panel opens and once per run interval.
+
 ## Development
 
 ```sh

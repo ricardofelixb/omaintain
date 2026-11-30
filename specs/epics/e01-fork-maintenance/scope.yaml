@@ -5,8 +5,8 @@ core_value: >-
   they pick, with no per-machine setup beyond logging in.
 summary: |
   One Omarchy shell plugin carries a standalone engine (no desktop needed, so it also runs on a headless Linux VPS)
-  and a bar widget panel on top. The engine carries over the behavior of the owner's
-  orchestrator/maintenance/forks.py: per fork, in a throwaway clone, a weekly merge of upstream's default branch onto
+  and a bar widget panel on top. The engine carries over the behavior of the owner's previous fork script,
+  maintenance/forks.py: per fork, in a throwaway clone, a weekly merge of upstream's default branch onto
   `sync/upstream` with one PR titled `chore(sync): merge upstream`; every run, a merge of the open sync PR once its
   checks passed; optionally a calendar release tag when the default branch is ahead of the last one. A conflicting
   merge is claimed with a claim commit and a draft PR and handed to an agent. GitHub stays the lock between machines,
@@ -20,7 +20,7 @@ summary: |
 
   The panel shows each fork's state (behind upstream, open sync PR and its checks, what needs the user) with a
   "sync now" action. Once it matches today's behavior, the old forks.py, its scheduling, tests and docs are removed
-  from the orchestrator repo.
+  from the owner's maintenance repo.
 in_scope:
   - id: IS-1
     item: Opt-in list of the account's forks from GitHub and the weekly upstream sync PR on this machine
@@ -50,7 +50,7 @@ in_scope:
       harnesses on this machine, off by default
     story: e01s08
   - id: IS-9
-    item: Removal of forks.py, its scheduling, tests and docs from the orchestrator repo
+    item: Removal of forks.py, its scheduling, tests and docs from the owner's maintenance repo
     story: e01s09
 out_of_scope:
   - item: macOS runners (launchd)
@@ -70,8 +70,8 @@ out_of_scope:
   - item: Imposing the owner's fork conventions (hooks, fork-owned folders, docs/fork.md) on every user
     why: Owner follow-up; they are one way of working. The shipped instructions stay neutral and the conventions are
       an opt-in switch (e01s08).
-  - item: Writing fork warnings into the orchestrator's warnings.log for omarchy-unsaved-work
-    why: The plugin's own panel shows what needs the user; the orchestrator link would hardcode the owner's setup.
+  - item: Writing fork warnings into the owner's maintenance warnings.log for omarchy-unsaved-work
+    why: The plugin's own panel shows what needs the user; that link would hardcode the owner's setup.
 constraints:
   - Zero maintenance and no per-machine manual steps beyond logins (gh, the agent's own login).
   - React to events where possible; the run schedule (systemd user timer) is the accepted polling exception.
@@ -80,7 +80,7 @@ constraints:
   - Never a rebase or a force push; every step safe to repeat and safe when two machines run it.
   - Thin vertical slices of about 400 changed lines each, tests aside.
   - Tests only for sync/merge/claim/tag logic and other likely regressions.
-  - Publishable: nothing specific to the owner's machines or orchestrator is hardcoded.
+  - Publishable: nothing specific to the owner's machines or maintenance repo is hardcoded.
 success_criteria:
   - >-
     With gh logged in and nothing else set up, switching on a fork in the panel produces a `chore(sync): merge upstream`
@@ -91,13 +91,13 @@ success_criteria:
     machine's runs.
   - The owner's six maintained forks run from the plugin with the orchestrate job as the custom command and the
     recommended conventions on, and
-    orchestrator/maintenance/forks.py is gone.
+    the previous fork script, maintenance/forks.py, is gone.
 references:
-  - /home/ricardo/Projects/orchestrator/maintenance/forks.py (docstring is the behavior spec)
-  - /home/ricardo/Projects/orchestrator/maintenance/README.md (Forks section)
-  - /home/ricardo/Projects/orchestrator/tests/test_maintenance_forks.py (58 tests, FakeGh over bare repos)
-  - /home/ricardo/Projects/orchestrator/maintenance/fork-conflicts.md
-  - /home/ricardo/Projects/orchestrator/skills/fork-maintenance/SKILL.md
-  - /home/ricardo/Projects/omarchy/omarchy-unsaved-work (plugin structure, tailscale and ssh helpers, tests/run.sh)
-  - /home/ricardo/Projects/forks/omarchy-github (gh login handling)
+  - previous fork script's repo, maintenance/forks.py (docstring is the behavior spec)
+  - previous fork script's repo, maintenance/README.md (Forks section)
+  - previous fork script's repo, tests/test_maintenance_forks.py (58 tests, FakeGh over bare repos)
+  - previous fork script's repo, maintenance/fork-conflicts.md
+  - <previous fork script's repo>/skills/fork-maintenance/SKILL.md
+  - the omarchy-unsaved-work plugin (plugin structure, tailscale and ssh helpers, tests/run.sh)
+  - the omarchy-github plugin (gh login handling)
   - /usr/share/omarchy/bin/omarchy-plugin-validate (manifest rules, Omarchy 4.0.0.alpha)

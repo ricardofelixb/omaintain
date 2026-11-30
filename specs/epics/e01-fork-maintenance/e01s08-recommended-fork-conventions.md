@@ -10,7 +10,7 @@ same conventions as a skill. Turning it off takes back exactly what it added.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P1 (writes into other tools' skill folders) · **context:** shipped skill, prompt assembly,
-harness skill folders, panel switch · **repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** stacks on
+harness skill folders, panel switch · **repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** stacks on
 e01s07
 
 Expected size: about 300 changed lines without tests, plus the skill file (99 lines of prose).
@@ -22,10 +22,10 @@ Accepted limits:
 - The skill is installed on this machine (the one showing the panel) only. A remote runner's conflict agent gets the
   conventions through its prompt; that machine's everyday agents don't get the skill.
 - Where a harness already has a skill named `fork-maintenance` that the plugin didn't install (the owner's own,
-  linked from the orchestrator repo, is one), it is left alone and the panel says so. That harness keeps the user's
+  linked from the owner's maintenance repo, is one), it is left alone and the panel says so. That harness keeps the user's
   version.
 - Removing the plugin without turning the switch off first leaves the installed copies: Omarchy plugins have no
-  uninstall hook (checked in `/home/ricardo/.pi/agent/skills/omarchy/plugins.md`, 2026-11-29). The README says to
+  uninstall hook (checked in Omarchy's plugin docs, 2026-11-29). The README says to
   turn it off first.
 - Skill folders are those each harness documented on 2026-11-29 (section 3). A harness that moves its folder needs
   the table in `engine/skills.py` updated.
@@ -33,7 +33,7 @@ Accepted limits:
 ## 3. Context
 
 Today forks.py's agent gets `fork-conflicts.md` plus the whole fork-maintenance skill
-(`/home/ricardo/Projects/orchestrator/skills/fork-maintenance/SKILL.md`, MIT, front matter removed), with "nobody
+(`<previous fork script's repo>/skills/fork-maintenance/SKILL.md`, MIT, front matter removed), with "nobody
 answers questions here, so where the skill says to ask, stop with `BLOCKED:` instead". e01s05 ships only the neutral
 rules any fork needs. The owner's conventions come back here as an opt-in extra; the owner turns it on, so for them
 the agent's instructions match today's.
@@ -63,7 +63,7 @@ Codex, pi and Gemini CLI share `~/.agents/skills/`, so one copy there serves all
 
 #### ADDED: R1 Shipped skill
 
-`skills/fork-maintenance/SKILL.md` is a copy of the orchestrator's skill: same front matter (`name`, `description`,
+`skills/fork-maintenance/SKILL.md` is a copy of the owner's fork-maintenance skill: same front matter (`name`, `description`,
 `license: MIT`) and body. The plugin's `LICENSE` already covers it; the README credits it as an optional extra.
 
 #### ADDED: R2 Switch
@@ -145,7 +145,8 @@ Stacks on e01s07.
    verify: `python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v` fails first.
 2. `engine/skills.py`, `skills install|remove|status`, the prompt section, `set-conventions` and its forwarding →
    verify: `python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v`
-3. Shipped skill matches the owner's today → verify: `cmp skills/fork-maintenance/SKILL.md /home/ricardo/Projects/orchestrator/skills/fork-maintenance/SKILL.md`
+3. Shipped skill matches the owner's today (`PREVIOUS_FORK_SCRIPT_REPO` is the checkout of the owner's maintenance
+   repo; the verify stops with a message when it is unset) → verify: `cmp skills/fork-maintenance/SKILL.md "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}/skills/fork-maintenance/SKILL.md"`
 4. Panel switch, its line and per harness states → verify: `tests/run.sh`
 5. On this machine → verify: `./omarchy-fork-maintenance skills status --json | jq -e 'all(.state == "installed" or .state == "yours" or .state == "edited" or .state == "absent")'`
 

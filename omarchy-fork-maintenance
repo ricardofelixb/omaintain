@@ -10,7 +10,8 @@ checks pass.
                                                    days between upstream syncs (1-30), hours between runs
                                                    (1, 2, 3, 4, 6, 8, 12, 24); moves the timer
   omarchy-fork-maintenance set-agent <id> | set-agent --custom '<command>'
-  omarchy-fork-maintenance instructions show|edit|reset
+  omarchy-fork-maintenance instructions show|edit|reset|put
+                                                   put: the instructions become what stdin holds
   omarchy-fork-maintenance run [--dry-run] [--verbose] [--fork <slug> [--now]]
                                                    tend the switched-on forks (or the one named) now; --now
                                                    syncs that fork at once, whatever the week says
@@ -18,6 +19,14 @@ checks pass.
                                                    needs you
   omarchy-fork-maintenance schedule show [--json]  whether the timer is installed and running, and its next run
   omarchy-fork-maintenance schedule refresh        after any run, bring the timer's installed copy up to date
+  omarchy-fork-maintenance schedule install|stop   install the copy and the timer as the switches say; stop the
+                                                   timer, keeping the units and the config
+  omarchy-fork-maintenance machines [--json]       this machine and the Linux peers of your tailnet
+  omarchy-fork-maintenance runner use <target>|local
+                                                   the machine that runs the maintenance: set it up over ssh, and
+                                                   from then on the commands above run there (machines, runner and
+                                                   schedule stay here); --here before any command runs it on
+                                                   this machine, as the timer and the runner's own calls do
 """
 
 from __future__ import annotations
@@ -27,15 +36,17 @@ import json
 import os
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import agents, config, github, schedule, status, sync  # noqa: E402
+from engine import agents, config, github, runner, schedule, status, sync, tailnet  # noqa: E402
 
 
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="omarchy-fork-maintenance", allow_abbrev=False)
+    # The timer and the commands a runner is sent run on the machine they are on, whatever runner it chose itself.
+    top.add_argument("--here", action="store_true", help="run on this machine, not on the runner the panel chose")
     commands = top.add_subparsers(dest="command", required=True)
     forks = commands.add_parser("forks", allow_abbrev=False, help="list your forks and their switches")
     forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -58,14 +69,23 @@ def parser() -> argparse.ArgumentParser:
     choice.add_argument("preset", nargs="?")
     choice.add_argument("--custom", metavar="COMMAND")
     instructions = commands.add_parser("instructions", allow_abbrev=False, help="manage the agent's instructions")
-    instructions.add_argument("action", choices=("show", "edit", "reset"))
+    instructions.add_argument("action", choices=("show", "edit", "reset", "put"))
+    instructions.add_argument("--edited", action="store_true",
+                              help="with put: send the runner the copy of its instructions that edit opened")
     state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
     state.add_argument("--json", action="store_true", help="print the answer the panel reads")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
     actions = schedule_.add_subparsers(dest="action", required=True)
     show = actions.add_parser("show", allow_abbrev=False)
     actions.add_parser("refresh", allow_abbrev=False, help="wait for any run, then update the installed copy")
+    actions.add_parser("install", allow_abbrev=False, help="install the copy, and the timer when a fork is on")
+    actions.add_parser("stop", allow_abbrev=False, help="stop the timer, as another machine runs")
     show.add_argument("--json", action="store_true", help="print the answer the panel reads")
+    commands.add_parser("machines", allow_abbrev=False, help="the machines that can run it").add_argument("--json", action="store_true")
+    runner_ = commands.add_parser("runner", allow_abbrev=False, help="the machine that runs the maintenance")
+    choices = runner_.add_subparsers(dest="action", required=True)
+    choices.add_parser("use", allow_abbrev=False, help="run the maintenance there").add_argument("target")
+    choices.add_parser("receive", allow_abbrev=False, help="on a new runner: the config sent on stdin")
     return top
 
 
@@ -159,6 +179,8 @@ def instructions(action: str) -> int:
             print(agents.edit_instructions())
         elif action == "reset":
             agents.reset_instructions()
+        elif action == "put":
+            agents.put_instructions(sys.stdin.read())
         else:
             source, path = agents.instructions_in_use()
             print(f"{source}: {path}\n")
@@ -282,11 +304,92 @@ def show_schedule(as_json: bool) -> int:
     return 0
 
 
+def install_schedule() -> int:
+    """`schedule install`: this engine's copy installed, and the units and timer as the switches say, as on a runner
+    just chosen or just sent a newer engine."""
+    try:
+        copied = schedule.install_copy()
+        slugs = config.enabled_slugs()
+        schedule.keep(slugs)
+    except (schedule.Error, config.ConfigError) as error:
+        return refuse(str(error))
+    if copied:
+        print(runner.COPIED)
+    print("the timer is on" if slugs else "no fork is switched on, so no timer yet")
+    return 0
+
+
+def stop_schedule() -> int:
+    try:
+        runner.stop_here()
+    except schedule.Error as error:
+        return refuse(str(error))
+    print("the timer is stopped")
+    return 0
+
+
+def list_machines(as_json: bool) -> int:
+    found = tailnet.tailscale_status()
+    machines = tailnet.machines(found, tailnet.ssh_aliases() if tailnet.tailnet_peers(found) else {})
+    if as_json:
+        print(json.dumps(machines))
+        return 0
+    chosen = runner.current()
+    for machine in machines:
+        mark = "*" if machine["target"] == chosen else " "
+        print(f"{mark} {machine['name']}  ssh {machine['target']}{'' if machine['online'] else '  (offline)'}")
+    return 0
+
+
+def choose_runner(action: str, target: str) -> int:
+    if action == "use":
+        return runner.use(target, lambda line: print(line, flush=True))
+    try:
+        print(runner.receive(sys.stdin.buffer.read()))
+    except (runner.Error, config.ConfigError, OSError) as error:
+        return refuse(str(error))
+    return 0
+
+
+FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "agents", "status", "run", "instructions")
+
+
+def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
+    """A panel command with another machine as the runner: run there. Editing the instructions copies the runner's to
+    a file here, which the panel opens and sends back with `instructions put --edited`. `chosen` is the runner and
+    which choice of it this command was given under."""
+    target = chosen[0]
+    if args.command == "instructions" and args.action == "edit":
+        try:
+            print(runner.pull_instructions(target))
+        except runner.Error as error:
+            refuse(str(error))
+            return 2 if isinstance(error, runner.Unreachable) else 1
+        except OSError as error:
+            return refuse(str(error))
+        return 0
+    data = None
+    if args.command == "instructions" and (args.action == "reset" or args.action == "put" and args.edited):
+        try:
+            if args.action == "reset":
+                return runner.reset_instructions(chosen, argv)
+            return runner.send_edited(target, [arg for arg in argv if arg != "--edited"])
+        except (runner.Error, OSError) as error:
+            refuse(str(error))
+            return 1  # not 2, which says the runner is unreachable
+    if args.command == "instructions" and args.action == "put":
+        data = sys.stdin.buffer.read()
+    return runner.forward(target, argv, data, detach=args.command == "run" and args.now)
+
+
 def main(argv: List[str]) -> int:
     top = parser()
     args = top.parse_args(argv)  # an unknown argument is refused here, before anything runs
     if args.command == "run" and args.now and not args.fork:
         top.error("--now needs --fork")
+    chosen = (tailnet.LOCAL, "") if args.here else runner.choice()
+    if chosen[0] != tailnet.LOCAL and args.command in FORWARDED:
+        return on_runner(chosen, args, argv)
     if args.command in UPGRADES:
         refresh_schedule()  # the panel's own commands bring an older installed engine up to date
     if args.command == "forks":
@@ -300,6 +403,9 @@ def main(argv: List[str]) -> int:
     if args.command == "set-agent":
         return choose_agent(args.preset, args.custom)
     if args.command == "instructions":
+        if args.edited:  # the panel's save of a runner's copy, arriving after this machine became the runner
+            refuse("this machine runs the maintenance now: choose Edit instructions again")
+            return 1
         return instructions(args.action)
     if args.command == "status":
         return show_status(args.json)
@@ -307,7 +413,15 @@ def main(argv: List[str]) -> int:
         found = agents.installed()
         print(json.dumps(found) if args.json else "\n".join(f"{a['name']}  {a['path']}" for a in found))
         return 0
+    if args.command == "machines":
+        return list_machines(args.json)
+    if args.command == "runner":
+        return choose_runner(args.action, getattr(args, "target", ""))
     if args.command == "schedule":
+        if args.action == "install":
+            return install_schedule()
+        if args.action == "stop":
+            return stop_schedule()
         return wait_and_refresh() if args.action == "refresh" else show_schedule(args.json)
     return switch(args.slug, args.command == "enable")
 

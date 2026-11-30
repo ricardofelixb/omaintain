@@ -9,7 +9,7 @@ the maintenance can live on an always-on machine such as a headless VPS.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P1 (installs software and a timer on another machine) · **context:** engine runner and
-forwarding, panel machine picker · **repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** stacks on e01s06
+forwarding, panel machine picker · **repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** stacks on e01s06
 
 Expected size: about 420 changed lines without tests.
 
@@ -24,10 +24,13 @@ Accepted limits:
 - For a remote runner the bar badge is read over SSH when the panel opens and then once per run interval, since the
   local `status.json` watch of e01s03 sees only this machine. That timer is part of the accepted schedule exception.
 - "Open log" for a remote runner opens a terminal with `ssh <host> less +G <log>`.
+- The Machine section's clicks in the installed panel are checked in the epic's last story, when the plugin is
+  installed for real. This story ran the commands the panel runs (`runner use`, `instructions edit`,
+  `instructions put --edited`) against a live runner over ssh.
 
 ## 3. Context
 
-forks.py ran on every machine the orchestrator's maintenance runs on, safely because GitHub is the lock. Owner
+forks.py, the owner's previous fork script, ran on every machine the owner's maintenance runs on, safely because GitHub is the lock. Owner
 decision 6: the user picks one runner from this machine, the Tailscale peers and a typed ssh host; one machine runs,
 two are still safe. omarchy-unsaved-work already finds peers with `tailscale status --json`, names them by their
 MagicDNS label, prefers an ssh-config alias that resolves to the peer (`ssh -G`), and runs its script there with
@@ -72,16 +75,35 @@ the panel says the old runner still has its timer (harmless, GitHub is the lock)
 With a remote runner in `panel.json`, `forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`, `agents`,
 `status`, `run` and `instructions show|reset` run on the runner: `ssh -o BatchMode=yes <target>
 ~/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance <args…>`, each argument shell-quoted, its output and
-exit code passed through. `run --fork <slug> --now` starts detached there (`systemd-run --user --collect`). Before
+exit code passed through. `run --fork <slug> --now` starts detached there (`systemd-run --user --collect`); the unit
+writes its two streams to files, which are printed when it ends, since a unit's output goes to the journal. Before
 the first forwarded call of a panel session, when the runner's `schedule show --json` `version` differs from this
 `VERSION`, the engine is copied again (R2 step 2), so plugin updates reach the runner with no step. An unreachable
 runner prints `the runner <target> is unreachable` and exits 2.
 
 #### ADDED: R4 Instructions on a remote runner
 
-`instructions edit` with a remote runner copies the runner's file (or the shipped one) to the local override path,
-which the panel opens; the service watches that file and, on each change, sends it to the runner
-(`instructions put` reading stdin there).
+`instructions edit` with a remote runner copies the runner's file (or the shipped one) to a file of its own under
+`$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by the user only, names it in `panel.json` (`editing`) and
+prints its path, which the panel opens; this machine's own override is not touched. The service watches the file
+`panel.json` names and, on each change, runs `instructions put --edited`: the engine reads that file and sends it to
+the runner (`instructions put` reading stdin there). Editing again returns the open copy as it is: the engine writes
+a copy once, when it makes it, since an editor may save to it at any time. Edits, saves, `instructions reset` and
+`runner use` take one lock (`panel.lock`) around their read of `panel.json` and what they do with it, and a save
+keeps it until the runner has the text (ssh runs with `ServerAliveInterval=5`, so a connection gone silent ends the
+save): a save goes only to the runner its copy was opened for, and no switch or later save passes it. Each
+`runner use` writes a new `selection` id, the same machine chosen again too; an edit whose fetch a switch overtook,
+or a reset given before a switch and arriving after it, sees another id and is refused, leaving the new choice, its
+copy and its runner's instructions alone. `runner use` and `instructions reset`
+remove the entry and leave the copy where it is, since its editor is no part of the lock and may save at any time: an
+editor left open across them saves to a file nothing watches or sends, so it can change neither another runner's
+instructions nor this machine's, and what it saved stays in that file. A digest beside the copy says which text of it
+the runner has, written at the fetch and after each save that arrived; `runner use` names in its last line an open
+copy that says something else, as after a save to an unreachable runner, so no edit is lost to a switch. The engine
+never removes a closed copy: nothing tells it that no editor can still write to one, by its path or through a file it
+keeps open, so the user deletes the folders under `edit/`. (The first design copied to the local override path, which
+every editor shared; the second refreshed an open copy from the runner, which could write over a save; the third
+removed the copies at each choice and the fourth a week after their last save, each of which could remove a save.)
 
 #### ADDED: R5 Panel
 
@@ -100,7 +122,8 @@ Installing python3, git, gh or a harness on the runner; macOS runners; several r
 
 ## 8. Data and contracts
 
-- `panel.json`: `{"runner": "local" | "<ssh target>"}`, on the desktop only.
+- `panel.json`: `{"runner": "local" | "<ssh target>", "selection": "<id>"}`, on the desktop only; with a remote
+  runner, also `"editing": "<path>"` while a copy of its instructions is open for editing (R4).
 - Forwarded commands keep their local contracts; exit 2 means the runner is unreachable.
 
 ## 9. Design

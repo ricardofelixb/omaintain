@@ -26,16 +26,6 @@ from test_sync import SyncCase
 UTC = datetime.timezone.utc
 
 
-def user_manager() -> bool:
-    """Whether a unit can be started here, as the timer's runs start agents."""
-    try:
-        return subprocess.run(["systemd-run", "--user", "--wait", "--quiet", "--collect", "true"], capture_output=True, timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-USER_MANAGER = user_manager()
-
 # Commands set-agent takes: every placeholder an argument of a program or a redirection's file.
 ACCEPTED = (
     "my-job {prompt} {files} {pr} {fork}",
@@ -452,9 +442,9 @@ class Choice(SyncCase):
         as started (its cwd and env), gets each value as one argument, merges upstream and pushes the branch."""
         self.scratch_conflict(lambda argv, kwargs: ["/bin/sh", "-c", argv[2]])
 
-    @unittest.skipUnless(USER_MANAGER, "no systemd user manager to start a unit in")
     def test_a_scheduled_run_starts_the_scratch_command_in_a_unit_of_its_own(self):
-        """As a timer's run does: through systemd-run, whose own expansion of ${...} would empty each value."""
+        """As a timer's run does: through systemd-run, whose own expansion of ${...} would empty each value. The
+        stand-in of the tests runs it, which refuses a command systemd would expand."""
         self.scratch_conflict(lambda argv, kwargs: [argv[0], "--wait", *argv[1:]], under_systemd=True)
 
     def scratch_conflict(self, run_as, under_systemd=False):

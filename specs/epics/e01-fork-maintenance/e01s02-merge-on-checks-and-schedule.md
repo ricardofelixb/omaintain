@@ -8,7 +8,7 @@ merges with a merge commit once the checks that count have passed, then the next
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P1 (merges into the user's default branch) · **context:** engine merge rules, systemd
-user timer · **repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** stacks on e01s01
+user timer · **repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** stacks on e01s01
 
 Expected size: about 380 changed lines without tests.
 
@@ -179,7 +179,7 @@ Scenario: Switching on the first fork schedules the runs
 ## 20. Done when
 
 All step verifies pass and a real sync PR merged by the service unit the timer starts. [x] Done:
-`ricardofelixb/omarchy_ytmusic` PR #1 was merged at 2026-11-30T02:38:51Z (merge commit `f24075fb`,
+one of the owner's forks had its sync PR #1 merged at 2026-11-30T02:38:51Z (merge commit `f24075fb`,
 `sync/upstream` deleted); `journalctl --user -u omarchy-fork-maintenance` shows
-`ricardofelixb/omarchy_ytmusic: merged PR #1` from `omarchy-fork-maintenance.service`; the timer is enabled and active,
+`<owner>/<fork>: merged PR #1` from `omarchy-fork-maintenance.service`; the timer is enabled and active,
 next fire Mon 2026-11-30 00:12:23 MST.

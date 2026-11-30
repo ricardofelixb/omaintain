@@ -6,7 +6,7 @@ status: passing
 bcps: 5
 tasks:
   - id: 1
-    description: Port the calendar tag tests from the orchestrator suite (failing first)
+    description: Port the calendar tag tests from the previous fork script's suite (failing first)
     verify: python3 -I -m unittest discover -s tests -p 'test_tags.py' -v
     risk: P1
     security: medium

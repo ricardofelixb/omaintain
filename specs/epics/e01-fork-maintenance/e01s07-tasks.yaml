@@ -10,33 +10,33 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_tailnet.py' -v
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [engine, tailnet] }
   - id: 2
     description: Failing runner tests for check, copy, config hand-over, schedule, linger, forwarding and version recopy
     verify: python3 -I -m unittest discover -s tests -p 'test_runner.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, runner] }
   - id: 3
     description: engine/runner.py, machines, runner use and forwarding in the entry script
     verify: python3 -I -m unittest discover -s tests -p 'test_runner.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, runner] }
   - id: 4
     description: Panel Machine section, remote badge refresh and instructions watch
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: Live machine list starts with this machine
     verify: ./omarchy-fork-maintenance machines --json | jq -e '.[0].self == true and all(has("target") and has("online"))'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }

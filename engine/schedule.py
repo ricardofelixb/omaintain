@@ -34,7 +34,7 @@ def service_text() -> str:
         "\n"
         "[Service]\n"
         "Type=oneshot\n"
-        f"ExecStart=%h/.local/share/{config.NAME}/{config.NAME} run\n"
+        f"ExecStart=%h/.local/share/{config.NAME}/{config.NAME} --here run\n"
     )
 
 

@@ -16,11 +16,13 @@ table is updated."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from engine import config, github
@@ -360,6 +362,28 @@ def edit_instructions() -> str:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         shutil.copyfile(shipped_instructions(), path)
     return path
+
+
+def put_instructions(text: str) -> None:
+    """`instructions put`: the user's instructions become this text; none at all is a reset."""
+    if not text.strip():
+        reset_instructions()
+        return
+    write_private(user_instructions(), text)
+
+
+def write_private(path: str, text: str) -> None:
+    """The file becomes this text at once, readable by this user only."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".instructions-", dir=os.path.dirname(path))  # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(temp)
+        raise
 
 
 def reset_instructions() -> None:

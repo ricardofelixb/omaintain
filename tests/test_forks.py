@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, github
+from engine import config, github, schedule
 from support import listed, load_entry
 
 TOKEN = "github_pat_" + "x9Y8z7W6" * 4
@@ -35,7 +35,12 @@ class Forks(unittest.TestCase):
             listed("me/old", "up/old", archived=True),
         ]
         self.list_answer = None  # (code, text) to answer `repo list` with instead of the repos
-        patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.base / "config")})
+        # a switch installs the engine's copy and starts the timer: both stay in here, never on the real user's
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.base), "XDG_CONFIG_HOME": str(self.base / "config")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.systemctl = []
+        patch = mock.patch.object(schedule, "systemctl", lambda *args: (self.systemctl.append(args), (0, ""))[1])
         patch.start()
         self.addCleanup(patch.stop)
         patch = mock.patch.object(github, "account", self.account)
@@ -145,6 +150,7 @@ class Forks(unittest.TestCase):
         self.assertEqual({f["slug"]: f["enabled"] for f in answer["forks"]}, {"me/app": True, "me/old": False, "me/zeta": False})
         names = os.listdir(self.config_file().parent)  # the lock files beside it are all that is not the config
         self.assertEqual(sorted(n for n in names if not n.endswith(".lock")), ["config.json"])  # no temp file left
+        self.assertIn(("enable", "--now", schedule.TIMER), self.systemctl)  # asked of the stand-in, not the user's
 
     def test_a_disabled_fork_keeps_its_entry_and_its_settings_return_when_switched_on_again(self):
         self.config_file().parent.mkdir(parents=True)
@@ -204,7 +210,8 @@ class RealRun(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.bin = Path(temp.name) / "bin"
         self.bin.mkdir()
-        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "XDG_CONFIG_HOME": str(Path(temp.name) / "config")}
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "HOME": temp.name,
+               "XDG_CONFIG_HOME": str(Path(temp.name) / "config")}
         patch = mock.patch.dict(os.environ, env)
         patch.start()
         self.addCleanup(patch.stop)

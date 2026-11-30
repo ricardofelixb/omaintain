@@ -21,7 +21,7 @@ tasks:
     allure: { severity: high, categories: [engine, skills] }
   - id: 3
     description: Shipped skill is the owner's fork-maintenance skill unchanged
-    verify: cmp skills/fork-maintenance/SKILL.md /home/ricardo/Projects/orchestrator/skills/fork-maintenance/SKILL.md
+    verify: cmp skills/fork-maintenance/SKILL.md "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}/skills/fork-maintenance/SKILL.md"
     risk: P2
     security: low
     status: failing

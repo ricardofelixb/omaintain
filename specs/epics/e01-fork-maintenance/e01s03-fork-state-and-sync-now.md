@@ -9,7 +9,7 @@ run, and lets me sync one now without waiting for the week.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P2 (mostly display; "sync now" pushes, under the same rules) · **context:** engine status,
-panel · **repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** stacks on e01s02
+panel · **repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** stacks on e01s02
 
 Expected size: about 380 changed lines without tests.
 
@@ -22,7 +22,7 @@ Accepted limits:
 
 ## 3. Context
 
-forks.py says what happened only as log lines and `WARN` lines in the orchestrator's warnings log. The panel replaces
+forks.py says what happened only as log lines and `WARN` lines in the owner's maintenance warnings log. The panel replaces
 that: the user sees per fork what the maintenance did and what it cannot do alone.
 
 GitHub's compare API, `GET /repos/{owner}/{repo}/compare/{base}...{head}`, compares across repositories of the same

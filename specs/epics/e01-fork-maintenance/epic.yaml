@@ -100,11 +100,11 @@ stories:
     status: planned
     verify: "tests/run.sh"
   - id: e01s09
-    title: Remove forks.py from the orchestrator repo
+    title: Remove forks.py from the owner's maintenance repo
     spec: e01s09-remove-orchestrator-forks.md
     bcps: 2
     risk: P2
     delta: REMOVED
-    repo: /home/ricardo/Projects/orchestrator
+    repo: owner's maintenance repo (holds the previous fork script)
     status: planned
-    verify: "cd /home/ricardo/Projects/orchestrator && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && python3 -m unittest discover -s tests"
+    verify: 'cd "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}" && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && python3 -m unittest discover -s tests'

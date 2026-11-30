@@ -27,7 +27,7 @@ class Texts(unittest.TestCase):
     def test_the_service_runs_the_installed_copy_once_per_start(self):
         text = schedule.service_text()
         self.assertIn("Type=oneshot\n", text)
-        self.assertIn("ExecStart=%h/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance run\n", text)
+        self.assertIn("ExecStart=%h/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance --here run\n", text)
         self.assertNotIn("[Install]", text)
 
     def test_the_timer_fires_every_six_hours_and_catches_up(self):

@@ -6,7 +6,7 @@ status: passing
 bcps: 8
 tasks:
   - id: 1
-    description: Port the claim and agent PR tests from the orchestrator suite (failing first)
+    description: Port the claim and agent PR tests from the previous fork script's suite (failing first)
     verify: python3 -I -m unittest discover -s tests -p 'test_claim.py' -v
     risk: P0
     security: high

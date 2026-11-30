@@ -9,7 +9,7 @@ gets, so the maintenance works with the tools and rules I already use.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P1 (the custom command is a shell string the engine runs) · **context:** engine agent
-config, panel agent settings · **repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** stacks on e01s05
+config, panel agent settings · **repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** stacks on e01s05
 
 Expected size: about 330 changed lines without tests.
 
