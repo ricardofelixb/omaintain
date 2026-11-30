@@ -112,7 +112,8 @@ one side, no fork change was dropped, the repo's quick checks pass. It writes
 `$XDG_STATE_HOME/omarchy-fork-maintenance/agents/<owner>-<name>.verdict.md`, first line `VERDICT: clean` or
 `VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round; a
 clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. The
-clean comment carries the head it approves, so no machine merges a later push; the claimer puts such a PR back to
+clean comment carries the claim and the head it approves, so no machine merges a later push, and a later claim's
+PR that you mark ready isn't held by it; the claimer puts such a PR back to
 draft. After the last round with findings, a reviewer with no verdict, an agent that stopped without pushing, a push
 during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, and only once it is one
 are the findings commented on it and the fork needs you (kind

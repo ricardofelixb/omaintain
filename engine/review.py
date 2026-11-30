@@ -38,7 +38,7 @@ REASONS = {
 ACTIVE = ("claimed", "resolving", "reviewing")  # the phases in which the loop still runs
 WATCHED = ACTIVE + ("clean",)  # the phases a step moves on; a clean one until its PR merges
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
-MARK = re.compile(r"<!-- omarchy-fork-maintenance review: (clean|needs-you)(?: ([0-9a-f]{40}))? -->")
+MARK = re.compile(r"<!-- omarchy-fork-maintenance review: (clean|needs-you) claim ([0-9a-f]{40})(?: ([0-9a-f]{40}))? -->")
 ENTRY = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), config.NAME)
 
 
@@ -77,28 +77,30 @@ def run(role: str, now: float) -> Dict[str, Any]:
     return {"role": role, "started": now}
 
 
-def mark(kind: str, sha: str) -> str:
-    """The hidden line in the loop's PR comments that tells every machine how the review ended: `clean <sha>` lets
-    that head merge; `needs-you` hands the PR to the user, whose ready then merges it."""
-    return f"<!-- {config.NAME} review: {kind}{f' {sha}' if sha else ''} -->"
+def mark(kind: str, claim: str, sha: str = "") -> str:
+    """The hidden line in the loop's PR comments that tells every machine how the review of a claim ended:
+    `clean <sha>` lets that head merge; `needs-you` hands the PR to the user, whose ready then merges it."""
+    return f"<!-- {config.NAME} review: {kind} claim {claim}{f' {sha}' if sha else ''} -->"
 
 
-def last_mark(said: List[Tuple[str, str]]) -> Tuple[str, str]:
-    """(kind, sha) of the last mark in the PR's comments by the repo's owner or collaborators, ("", "") for none:
-    anyone may comment on a public repo's PR, and only they may approve its head."""
+def last_mark(said: List[Tuple[str, str]], claim: str) -> Tuple[str, str]:
+    """(kind, sha) of the claim's last mark in the PR's comments by the repo's owner or collaborators, ("", "") for
+    none: anyone may comment on a public repo's PR, and only they may approve its head; an earlier claim's review
+    says nothing of this one."""
     found = ("", "")
     for association, body in said:
         if association not in TRUSTED:
             continue
-        for kind, sha in MARK.findall(body):
-            found = (kind, sha)
+        for kind, of, sha in MARK.findall(body):
+            if of == claim:
+                found = (kind, sha)
     return found
 
 
 def clean_text(state: Dict[str, Any]) -> str:
     return (
         f"The review of {state['reviewed']} is clean (round {state['round']} of {state['rounds']}): this PR merges "
-        f"once its checks pass.\n\n{mark('clean', state['reviewed'])}"
+        f"once its checks pass.\n\n{mark('clean', state['claim'], state['reviewed'])}"
     )
 
 
@@ -106,7 +108,7 @@ def needs_text(state: Dict[str, Any]) -> str:
     text = f"The review loop stopped and needs you: {words(state)}."
     if state.get("findings"):
         text += f"\n\nOpen findings:\n\n{state['findings']}"
-    return f"{text}\n\n{mark('needs-you', '')}"
+    return f"{text}\n\n{mark('needs-you', state['claim'])}"
 
 
 def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -118,7 +120,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
     phase = state["phase"]
 
     def needs_you(reason: str, detail: str = "") -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-        drafting = bool(state.get("readied") or state.get("drafting"))  # a ready PR goes back to draft first
+        # a PR the loop may have readied goes back to draft first, whatever its ready request said
+        drafting = bool(state.get("phase") == "clean" or state.get("readied") or state.get("drafting"))
         state.update(phase="needs-you", reason=reason, detail=detail, told=True, readied=False, drafting=drafting)
         undo = [{"do": "draft-pr"}] if drafting else []
         return state, undo + [{"do": "comment", "text": needs_text(state), "key": "told"}]
@@ -425,6 +428,16 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "log": log}
 
 
+def is_draft(slug: str, pr: int) -> bool:
+    """Whether the PR is a draft, as GitHub says, or no longer open; False when GitHub can't say."""
+    code, out = github.gh(slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", "number,isDraft", json_out=True)
+    try:
+        listed = {int(p["number"]): bool(p.get("isDraft")) for p in json.loads(out)} if code == 0 else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        listed = None
+    return listed is not None and listed.get(int(pr), True)
+
+
 def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say: Callable[[str], object],
             spawn: Callable[..., Any]) -> Dict[str, Any]:  # fmt: skip
     pr = state["facts"].get("pr")
@@ -454,8 +467,8 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
                 say(f"{slug}: review: clean")
         elif action["do"] == "draft-pr" and pr:
             code, out = github.gh(slug, "pr", "ready", "--undo", str(pr))
-            state["drafting"] = bool(code)  # the next step tries again
-            if code:
+            state["drafting"] = not is_draft(slug, pr)  # what GitHub says it is, not what the request said
+            if state["drafting"]:
                 say(f"{slug}: putting sync PR #{pr} back to draft failed (exit {code}): {github.last(out)}")
         elif action["do"] == "comment" and pr and action["key"] == "told" and state.get("drafting"):
             state["told"] = False  # the needs-you mark hands a ready PR to the user: said once it is a draft

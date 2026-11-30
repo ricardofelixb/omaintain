@@ -444,6 +444,7 @@ class ReviewClaim(ClaimCase):
         self.comments = []  # the engine's, as the repo's owner
         self.others = []  # (association, body) of comments by anyone else
         self.ready_fails = 0  # how many `gh pr ready` calls fail first
+        self.ready_lies = 0  # how many `gh pr ready` calls take yet report a failure
         self.draft_fails = 0  # how many `gh pr ready --undo` calls fail first
         self.comment_fails = 0  # how many `gh pr comment` calls fail first
         fake = self.gh
@@ -462,6 +463,10 @@ class ReviewClaim(ClaimCase):
                     return 1, "HTTP 502: Bad Gateway"
                 self.gh.prs[0]["draft"] = True
                 return 0, ""
+            if args[:2] == ("pr", "ready") and self.ready_lies:  # GitHub took it, the client saw an error
+                fake(slug, *args, json_out=json_out)
+                self.ready_lies -= 1
+                return 1, "connection reset by peer"
             if args[:2] == ("pr", "ready") and self.ready_fails:
                 fake.calls.append(args)
                 self.ready_fails -= 1
@@ -596,16 +601,17 @@ class ReviewClaim(ClaimCase):
 
     def test_another_machine_never_merges_a_push_after_the_clean_review(self):
         head = self.other_machines_claim("omarchy-fork-maintenance on laptop\nreview: on")
-        self.comments.append(f"clean\n\n{review.mark('clean', head)}")
+        claim = self.git("rev-parse", f"{head}^1", cwd=self.origin)
+        self.comments.append(f"clean\n\n{review.mark('clean', claim, head)}")
         self.gh.prs[0]["draft"] = False
         pushed = self.commit_to(self.origin, "late.txt", "unreviewed\n", branch="sync/upstream")
         self.pushed_a_while_ago(pushed)
         self.gh.runs[pushed] = ["completed success CI"]
-        self.others.append(("NONE", review.mark("clean", pushed)))  # a stranger can't approve it
+        self.others.append(("NONE", review.mark("clean", claim, pushed)))  # a stranger can't approve it
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.merges(), [])
         self.assertIn("me/app: sync PR #1 waits: it moved after its clean review on laptop", self.said)
-        self.comments.append(review.mark("needs-you", ""))  # laptop put it back; the user readied it again
+        self.comments.append(review.mark("needs-you", claim))  # laptop put it back; the user readied it again
         self.run_forks()
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", pushed)])
 
@@ -632,12 +638,54 @@ class ReviewClaim(ClaimCase):
         self.draft_fails = 1
         self.run_forks()
         self.assertEqual((self.merges(), self.gh.prs[0]["draft"], len(self.comments)), ([], False, 1))  # no hand-over yet
-        self.assertEqual(review.last_mark([("OWNER", c) for c in self.comments]), ("clean", head))
+        self.assertEqual(review.last_mark([("OWNER", c) for c in self.comments], self.loop()["claim"]), ("clean", head))
         self.run_forks()
         self.assertEqual((self.merges(), self.gh.prs[0]["draft"], len(self.comments)), ([], True, 2))
-        self.assertIn(review.mark("needs-you", ""), self.comments[1])
+        self.assertIn(review.mark("needs-you", self.loop()["claim"]), self.comments[1])
         self.run_forks()
         self.assertEqual((len(self.comments), self.merges()), (2, []))  # said once; the draft waits for the user
+
+    def agent_merges_main(self):
+        """The agent's merge of the fork's default branch onto a claim on top of an open PR; returns its head."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "w"
+            self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
+            self.git("merge", "-q", "-X", "theirs", "-m", "Merge main", "origin/main", cwd=work)
+            self.git("push", "-q", "origin", "HEAD", cwd=work)
+            return self.git("rev-parse", "HEAD", cwd=work)
+
+    def test_a_ready_that_took_despite_an_error_goes_back_to_draft_before_the_user_is_handed_the_pr(self):
+        head = self.reviewing()
+        del self.gh.runs[head]
+        self.ready_lies = 1
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        self.assertFalse(self.gh.prs[0]["draft"])  # it took
+        pushed = self.commit_to(self.origin, "late.txt", "unreviewed\n", branch="sync/upstream")
+        self.gh.runs[pushed] = ["completed success CI"]
+        self.run_forks()
+        self.assertEqual((self.merges(), self.gh.prs[0]["draft"]), ([], True))
+        self.assertIn("needs-you", self.comments[-1])
+
+    def test_an_earlier_claims_clean_review_does_not_block_the_users_ready_on_a_new_claim(self):
+        head = self.reviewing()
+        del self.gh.runs[head]  # its checks are still going
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        self.assertFalse(self.gh.prs[0]["draft"])
+        self.commit_to(self.origin, "README", "the fork's newer line\n")  # conflicts with the PR's merge
+        self.advance(24 * 8)
+        self.run_forks()
+        claim = self.tip("sync/upstream")
+        self.assertEqual((self.loop()["claim"], self.gh.prs[0]["draft"]), (claim, True))
+        newer = self.agent_merges_main()
+        self.gh.runs[newer] = ["completed success CI"]
+        self.run_forks()
+        self.assertEqual(self.loop()["phase"], "reviewing")
+        self.gh.prs[0]["draft"] = False  # the user readied it while its reviewer still runs
+        with mock.patch.object(review, "finished", return_value=(False, None)):
+            self.run_forks()
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", newer)])
 
     def test_a_failed_clean_comment_is_said_again_then_the_pr_is_readied(self):
         head = self.reviewing()
@@ -659,12 +707,7 @@ class ReviewClaim(ClaimCase):
         self.advance(24 * 8)
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((len(self.spawned), self.gh.prs[0]["draft"]), (1, True))
-        with tempfile.TemporaryDirectory() as tmp:  # the agent's merge of the fork's default branch
-            work = Path(tmp) / "w"
-            self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
-            self.git("merge", "-q", "-X", "theirs", "-m", "Merge main", "origin/main", cwd=work)
-            self.git("push", "-q", "origin", "HEAD", cwd=work)
-            head = self.git("rev-parse", "HEAD", cwd=work)
+        head = self.agent_merges_main()
         self.gh.runs[head] = ["completed success CI"]
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.loop()["phase"], self.merges()), ("reviewing", []))

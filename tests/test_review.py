@@ -48,7 +48,7 @@ class Step(unittest.TestCase):
         state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean\n"), T0 + 2 * HOUR)
         self.assertEqual(state["phase"], "clean")
         self.assertEqual(todo(actions), ["comment", "ready-pr"])  # the mark that approves the head, then the ready
-        self.assertIn(review.mark("clean", PUSH1), actions[0]["text"])
+        self.assertIn(review.mark("clean", CLAIM, PUSH1), actions[0]["text"])
         self.assertEqual(todo(review.step(state, seen(done=False, head=PUSH1), T0 + 3 * HOUR)[1]), ["none"])
 
     def test_a_clean_review_says_and_readies_again_what_failed(self):
@@ -66,13 +66,14 @@ class Step(unittest.TestCase):
         state, _ = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean"), T0 + 2 * HOUR)
         moved, actions = review.step(state, seen(done=False, head=OTHER), T0 + 3 * HOUR)
         self.assertEqual((moved["phase"], moved["reason"], todo(actions)), ("needs-you", "moved", ["draft-pr", "comment"]))
-        self.assertIn(review.mark("needs-you", ""), actions[1]["text"])
+        self.assertIn(review.mark("needs-you", CLAIM), actions[1]["text"])
 
     def test_only_the_owners_last_mark_counts(self):
-        said = [("OWNER", review.mark("clean", PUSH1)), ("NONE", review.mark("needs-you", "")), ("CONTRIBUTOR", review.mark("clean", OTHER))]
-        self.assertEqual(review.last_mark(said), ("clean", PUSH1))
-        self.assertEqual(review.last_mark(said + [("COLLABORATOR", "x\n" + review.mark("needs-you", ""))]), ("needs-you", ""))
-        self.assertEqual(review.last_mark([]), ("", ""))
+        said = [("OWNER", review.mark("clean", CLAIM, PUSH1)), ("NONE", review.mark("needs-you", CLAIM)), ("CONTRIBUTOR", review.mark("clean", CLAIM, OTHER))]
+        self.assertEqual(review.last_mark(said, CLAIM), ("clean", PUSH1))
+        self.assertEqual(review.last_mark(said + [("COLLABORATOR", "x\n" + review.mark("needs-you", CLAIM))], CLAIM), ("needs-you", ""))
+        self.assertEqual(review.last_mark([], CLAIM), ("", ""))
+        self.assertEqual(review.last_mark(said, OTHER), ("", ""))  # an earlier claim's review says nothing of this one
 
     def test_findings_go_back_to_the_resolver_then_clean(self):
         state = self.resolved(self.claimed(), PUSH1)

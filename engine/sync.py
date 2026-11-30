@@ -358,8 +358,8 @@ class Job:
             return commit, hosts[0] if hosts else "another machine"
         return None
 
-    def review_mark(self, number: int) -> Optional[Tuple[str, str]]:
-        """How the PR's review loop ended, as its comments say to every machine: ("clean", the head it approved),
+    def review_mark(self, number: int, claim: str) -> Optional[Tuple[str, str]]:
+        """How the review of the claim ended, as the PR's comments say to every machine: ("clean", the head it approved),
         ("needs-you", "") or ("", "") when it said nothing, so a ready PR is the user's. None when GitHub can't say."""
         slug = self.fork.slug
         jq = ".[] | [.author_association, .body] | @json"
@@ -370,7 +370,7 @@ class Job:
             said = [(str(who), str(body)) for who, body in (json.loads(line) for line in out.splitlines() if line.strip())]
         except (ValueError, TypeError):
             return None
-        return review.last_mark(said)
+        return review.last_mark(said, claim)
 
     def loop_of(self, claim: str) -> Optional[Dict[str, Any]]:
         """This machine's review loop of the claim, None when it runs none."""
@@ -566,7 +566,7 @@ class Job:
                     self.log(f"sync PR #{pr.number} waits for its review" + ("" if state else f" on {found[1]}"))
                     continue
                 self.track(pr.number, pr.head, since, False)
-                approved = self.review_mark(pr.number)
+                approved = self.review_mark(pr.number, found[0])
                 if approved is None:
                     self.log(f"sync PR #{pr.number} waits: its review comments can't be read")
                 elif approved[0] == "clean" and approved[1] != pr.head:  # pushed after the review; its claimer drafts it
