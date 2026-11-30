@@ -86,13 +86,16 @@ runner prints `the runner <target> is unreachable` and exits 2.
 `$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by the user only, names it in `panel.json` (`editing`) and
 prints its path, which the panel opens; this machine's own override is not touched. The service watches the file
 `panel.json` names and, on each change, runs `instructions put --edited`: the engine reads that file and sends it to
-the runner (`instructions put` reading stdin there), then records the digest of what it sent (`sent`). Editing again
-refreshes the copy from the runner, except while the copy differs from `sent` (a save not sent yet, or one that
-failed), when it is opened as it is. Edits, saves and `runner use` take one lock (`panel.lock`) around their read of
-`panel.json` and what they do with it: a save goes only to the runner its copy was opened for, and an edit that a
-switch overtook is refused and leaves the new runner chosen. `runner use` removes those copies and the entry, so an
-editor left open across a switch saves to a file nothing watches or sends: it can change neither another runner's
-instructions nor this machine's. (The first design copied to the local override path, which every editor shared.)
+the runner (`instructions put` reading stdin there). Editing again returns the open copy as it is: the engine writes
+a copy once, when it makes it, since an editor may save to it at any time. Edits, saves, `instructions reset` and
+`runner use` take one lock (`panel.lock`) around their read of `panel.json` and what they do with it, and a save
+keeps it until the runner has the text (ssh runs with `ServerAliveInterval=5`, so a connection gone silent ends the
+save): a save goes only to the runner its copy was opened for, and no switch or later save passes it. Each
+`runner use` writes a new `selection` id, the same machine chosen again too; an edit whose fetch a switch overtook
+sees another id and is refused, leaving the new choice and its copy alone. `runner use` and `instructions reset`
+remove those copies and the entry, so an editor left open across them saves to a file nothing watches or sends: it
+can change neither another runner's instructions nor this machine's. (The first design copied to the local override
+path, which every editor shared; the second refreshed an open copy from the runner, which could write over a save.)
 
 #### ADDED: R5 Panel
 
@@ -111,8 +114,8 @@ Installing python3, git, gh or a harness on the runner; macOS runners; several r
 
 ## 8. Data and contracts
 
-- `panel.json`: `{"runner": "local" | "<ssh target>"}`, on the desktop only; with a remote runner, also
-  `"editing": "<path>"` and `"sent": "<sha256>"` while a copy of its instructions is open for editing (R4).
+- `panel.json`: `{"runner": "local" | "<ssh target>", "selection": "<id>"}`, on the desktop only; with a remote
+  runner, also `"editing": "<path>"` while a copy of its instructions is open for editing (R4).
 - Forwarded commands keep their local contracts; exit 2 means the runner is unreachable.
 
 ## 9. Design

@@ -367,16 +367,14 @@ def on_runner(target: str, args: argparse.Namespace, argv: List[str]) -> int:
             return refuse(str(error))
         return 0
     data = None
-    if args.command == "instructions" and args.action == "put" and args.edited:
+    if args.command == "instructions" and (args.action == "reset" or args.action == "put" and args.edited):
         try:
-            path, data = runner.edited(target)
-            code = runner.forward(target, [arg for arg in argv if arg != "--edited"], data)
-            if not code:
-                runner.sent(target, path, data)
+            if args.action == "reset":
+                return runner.reset_instructions(target, argv)
+            return runner.send_edited(target, [arg for arg in argv if arg != "--edited"])
         except (runner.Error, OSError) as error:
             refuse(str(error))
             return 1  # not 2, which says the runner is unreachable
-        return code
     if args.command == "instructions" and args.action == "put":
         data = sys.stdin.buffer.read()
     return runner.forward(target, argv, data, detach=args.command == "run" and args.now)

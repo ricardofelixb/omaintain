@@ -9,11 +9,11 @@ Every remote command goes through `run`, so that tests check the commands and th
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -24,7 +24,8 @@ from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 from engine import agents, config, github, schedule, tailnet
 
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+# The keepalive ends a connection that went silent, so a save under way can't hold back a switch for long.
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5"]
 UNREACHABLE = 255  # what ssh exits with when it can't connect
 STALE = 97  # what a forwarded call exits with when the runner's engine is not this one's version
 MIN_PYTHON = (3, 9)
@@ -133,27 +134,24 @@ def session() -> Iterator[None]:
         lock.__exit__(None, None, None)
 
 
-def digest(path: str) -> str:
-    with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
+def selection() -> str:
+    """Which choice of a runner this is: a new one each time a machine is chosen, the same machine again too. What was
+    read under one is not written under another."""
+    mark = panel().get("selection")
+    return mark if isinstance(mark, str) else ""
 
 
-def unsent(target: str) -> str:
-    """The copy of this runner's instructions open for editing, when the editor saved what the runner doesn't have
-    yet; '' otherwise."""
-    path = editing() if current() == target else ""
-    return path if path and digest(path) != panel().get("sent") else ""
-
-
-def save(target: str, opened: str = "", sent: str = "") -> None:
-    """The runner, the copy of its instructions open for editing, and the digest of what that copy and the runner
-    last had in common. Choosing a runner names no copy, so one opened before belongs to no runner and what an editor
-    still saves to it goes nowhere."""
+def save(target: str, opened: str = "") -> None:
+    """The runner and the copy of its instructions open for editing. Without a copy this is a new choice of a runner:
+    one opened before belongs to none, and what an editor still saves to it goes nowhere."""
     with session():
+        held = {"runner": target, "selection": selection() if opened else secrets.token_hex(8)}
+        if opened:
+            held["editing"] = opened
         os.makedirs(config.config_dir(), exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
         with os.fdopen(fd, "w") as f:
-            json.dump({"runner": target, "editing": opened, "sent": sent} if opened else {"runner": target}, f)
+            json.dump(held, f)
             f.write("\n")
         os.replace(temp, panel_path())
         if not opened:
@@ -356,43 +354,45 @@ def forward(target: str, args: List[str], data: Optional[bytes] = None, detach: 
 
 def pull_instructions(target: str) -> str:
     """`instructions edit` with a remote runner: the runner's instructions (its own or the shipped ones) copied to a
-    file kept for this runner, which the panel opens and the service sends back on each change; returns its path.
-    A copy holding what the runner doesn't have yet (a save not sent so far, or one that failed) is opened as it is.
+    file kept for this choice of that runner, which the panel opens and the service sends back on each change; returns
+    its path. A copy already open is returned as it is and never written again, since an editor may be saving to it.
     This machine's own instructions are not touched."""
     with session():
-        waiting = unsent(target)
-    if waiting:
-        return waiting
+        path, chosen = editing() if current() == target else "", selection()
+    if path:
+        return path
     code, out = call(target, ["instructions", "show"])
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
-    with session():  # the fetch took a while: the runner may have changed, or the editor saved
-        if current() != target:
-            raise Error(f"{target} no longer runs the maintenance, so its instructions were not opened")
-        path = unsent(target)
-        if not path:
-            path = editing()
-            if not path:
-                os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
-                path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
+    with session():  # the fetch took a while: a machine may have been chosen, this one again too
+        if current() != target or selection() != chosen:
+            raise Error(f"a machine was chosen while {target} showed its instructions: choose Edit instructions again")
+        path = editing()
+        if not path:  # else another edit opened one meanwhile
+            os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
+            path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
             agents.write_private(path, out.split("\n\n", 1)[1] if "\n\n" in out else "")
-            save(target, path, digest(path))
+            save(target, path)
     return path
 
 
-def edited(target: str) -> Tuple[str, bytes]:
-    """`instructions put --edited`: the copy of this runner's instructions open for editing and what it says now.
-    Refused when this runner has none open, as when another was chosen since the caller read which one runs."""
+def send_edited(target: str, args: List[str]) -> int:
+    """`instructions put --edited`: what the copy of this runner's instructions open for editing says now, sent to
+    it. Refused when this runner has none open, as when another was chosen since the caller read which one runs. The
+    lock is kept until the runner has the text, so no switch and no later save can pass a save under way."""
     with session():
         path = editing() if current() == target else ""
         if not path:
             raise Error(f"no instructions are open for {target}: choose Edit instructions again")
         with open(path, "rb") as f:
-            return path, f.read()
+            return forward(target, args, f.read())
 
 
-def sent(target: str, path: str, data: bytes) -> None:
-    """The runner took this text of that copy: it no longer waits to be sent, unless the editor saved again."""
+def reset_instructions(target: str, args: List[str]) -> int:
+    """`instructions reset` with a remote runner: the copy open for editing is closed with it, so that Edit shows
+    the shipped instructions next and an edit or a save under way can't bring the old text back."""
     with session():
-        if current() == target and editing() == path:
-            save(target, path, hashlib.sha256(data).hexdigest())
+        code = forward(target, args)
+        if not code and current() == target:
+            save(target)
+        return code

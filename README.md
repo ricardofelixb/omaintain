@@ -227,10 +227,10 @@ From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cad
 there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
 `the runner <target> is unreachable`. "Edit instructions" copies the runner's to a file of its own under
 `$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by you only, and each saved change of that file is sent
-back to that runner. Choosing "Edit instructions" again shows what the runner has now, unless the copy holds a save
-the runner didn't get yet, which is opened as it is. This machine's own instructions are left as they are. Choosing
-a machine removes those copies:
-an editor still open on one saves to a file nothing reads, so choose "Edit instructions" again after a switch. The
+back to that runner. Choosing "Edit instructions" again opens that same copy as it is, never written over, so no
+save to it is lost. This machine's own instructions are left as they are. Choosing a machine or resetting the
+instructions removes those copies: an editor still open on one saves to a file nothing reads, so choose "Edit
+instructions" again afterwards. A switch waits for a save that is on its way to the runner. The
 bar badge of a remote runner is read when the panel opens and once per run interval.
 
 ## Development
