@@ -246,7 +246,8 @@ Item {
     }
 
     function nextSwitch() {
-        if (switching !== null || switchQueue.length === 0)
+        // Enabling a fork can start its timer: save the global settings before the run can read them.
+        if (switching !== null || switchQueue.length === 0 || settingPending)
             return ;
         switching = switchQueue[0];
         switchQueue = switchQueue.slice(1);
@@ -272,13 +273,15 @@ Item {
                 forks = Model.withSwitches(forks, back);
             }
         }
-        if (switchQueue.length > 0) {
-            nextSwitch();
-            return ;
-        }
-        // The state of a fork just switched on comes with the detailed listing, once the last switch is saved.
-        Qt.callLater(function() { root.refresh(true) });
-        Qt.callLater(function() { root.nextChange() });
+        Qt.callLater(root.continueChanges);
+    }
+
+    function continueChanges() {
+        nextSwitch();
+        nextChange();
+        // Read the state of a fork just switched on once the queued changes are saved.
+        if (switching === null && switchQueue.length === 0 && !changing && changeQueue.length === 0)
+            refresh(true);
     }
 
     // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
@@ -290,7 +293,8 @@ Item {
     }
 
     function nextChange() {
-        if (!ready || changeQueue.length === 0 || changing || settingProcess.running || switchProcess.running || listProcess.running)
+        if (!ready || changeQueue.length === 0 || changing || settingProcess.running
+                || switching !== null || switchProcess.running || listProcess.running)
             return ;
         changing = true;
         const command = changeQueue[0].command;
@@ -323,10 +327,7 @@ Item {
             settings = Model.withQueued(answer.settings, changeQueue);
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
-        if (changeQueue.length > 0)
-            Qt.callLater(function() { root.nextChange() });  // the last one's answer is listed
-        else
-            Qt.callLater(function() { root.refresh(true) });
+        Qt.callLater(root.continueChanges);
     }
 
     function note(target, answer) {
