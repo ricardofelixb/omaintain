@@ -485,7 +485,7 @@ Panel {
 
           Column {
             id: agentSection
-            visible: forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null
+            visible: forks.status === "ok" && forks.agent !== null
             width: parent.width
             spacing: Style.space(4)
 
