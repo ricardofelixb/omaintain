@@ -73,7 +73,8 @@ are replaced by their values, each shell-quoted (write them bare, outside your o
 | `{pr}`       | the draft PR's number                          |
 | `{files}`    | the conflicting files, one argument each       |
 
-Any other `{name}` is refused; `${NAME}` is the shell's. The values come from repos you don't control (upstream picks
+Any other `{name}` is refused; `${NAME}` is the shell's. Write each placeholder bare, as a word of its own or inside
+`$( )`: inside quotes, backticks or `${...}` it is refused, since its value is already quoted. The values come from repos you don't control (upstream picks
 the file names), so they are quoted and never run, whatever they hold. The command itself is yours and runs as you,
 like a cron line you wrote; it is only ever read from your config.
 
@@ -81,12 +82,6 @@ A preset wrapped in a sandbox that can write only the clone and Claude's own sta
 
 ```sh
 omarchy-fork-maintenance set-agent --custom 'bwrap --ro-bind / / --dev /dev --proc /proc --bind {checkout} {checkout} --bind ~/.claude ~/.claude --chdir {checkout} claude -p --dangerously-skip-permissions < {prompt}'
-```
-
-The prompt handed to a job that delegates the work, as an orchestrating job of your own would:
-
-```sh
-omarchy-fork-maintenance set-agent --custom 'my-orchestrator implement --repo {fork} --branch {branch} --pr {pr} --task-file {prompt} -- {files}'
 ```
 
 Each fork's "Agent resolves conflicts" switch (`set owner/fork agent on|off`, on by default) turns the agent off for a

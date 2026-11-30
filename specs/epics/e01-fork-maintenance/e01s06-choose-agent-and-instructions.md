@@ -50,8 +50,7 @@ single-line command holding `{prompt}`. When the chosen preset is no longer inst
 The custom command runs through the login shell in the agent checkout, as presets do, with placeholders replaced by
 shell-quoted values: `{prompt}` (prompt file), `{checkout}`, `{fork}` (slug), `{upstream}` (parent slug), `{branch}`
 (`sync/upstream`), `{pr}` (draft PR number), `{files}` (conflicting files, space-separated). An unknown placeholder is
-refused by `set-agent`. The README shows a custom command that wraps a preset in a sandbox and one that hands the
-prompt to a delegating job, as the owner's orchestrate job does.
+refused by `set-agent`. The README shows a custom command that wraps a preset in a sandbox.
 
 #### ADDED: R3 Per fork switch
 
@@ -170,4 +169,7 @@ Scenario: Edited instructions reach the agent
 
 ## 20. Done when
 
-All step verifies pass and the owner's orchestrate job runs as the custom command on a scratch conflict.
+All step verifies pass, and a plain shell command set as the custom command resolves and pushes a scratch conflict
+in a throwaway local repo (bare repos, as the tests use; no real fork touched), its placeholders arriving quoted.
+The plugin is plug and play with its own resolve and review loop, so its proof can't depend on the owner's
+orchestrate setup.
