@@ -108,6 +108,7 @@ function agoText(atMs, nowMs) {
 function reviewText(fork) {
   var loop = fork && fork.enabled ? fork.review : null
   if (!loop || typeof loop.phase !== "string") return ""
+  if (loop.waiting) return "waiting for the agent"
   var round = Number(loop.round) || 1, rounds = Number(loop.rounds) || round
   if (loop.phase === "claimed" || loop.phase === "resolving") return "agent resolving (round " + round + ")"
   if (loop.phase === "reviewing") return "reviewing round " + round + " of " + rounds
@@ -124,9 +125,10 @@ function reviewFindings(fork) {
 // What a fork's agent is doing: its review loop's line when it has one, else working on the claimed conflict since a
 // time of day, or stopped. Empty without one.
 function agentText(fork) {
+  var agent = fork && fork.enabled ? fork.agent : null
+  if (agent && agent.waiting) return "waiting for the agent"
   var loop = reviewText(fork)
   if (loop) return loop
-  var agent = fork && fork.enabled ? fork.agent : null
   if (!agent) return ""
   if (!agent.working) return "agent stopped before resolving the conflicts"
   var at = new Date(Date.parse(agent.since))
@@ -356,10 +358,24 @@ function settingRows(settings) {
   })
 }
 
-// What the cadence fields show; the engine's answer is kept as it came, defaults until it has given one.
-function cadenceOf(cadence) {
-  var days = cadence && cadence.syncEveryDays, hours = cadence && cadence.runEveryHours
-  return { syncEveryDays: typeof days === "number" ? days : 7, runEveryHours: typeof hours === "number" ? hours : 6 }
+var WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+function weekdayLabel(day) {
+  return day.charAt(0).toUpperCase() + day.slice(1)
+}
+
+function hourLabel(hour) {
+  return (hour < 10 ? "0" : "") + hour + ":00"
+}
+
+function hourOptions() {
+  var options = []
+  for (var hour = 0; hour < 24; hour++) options.push({ value: String(hour), label: hourLabel(hour) })
+  return options
+}
+
+function scheduleOf(chosen) {
+  return chosen || { every: "week", weekday: "monday", hour: 3 }
 }
 
 // What a saved setting says, in the engine's own words for its values.
@@ -443,10 +459,11 @@ function changeAnswer(exitCode, out, err) {
     if (answer.chosen !== undefined)
       return { failed: false, note: answer.chosen && answer.chosen.custom !== undefined ? "Saved: the custom command"
                : "Saved: " + String(answer.chosen && answer.chosen.preset) }
-    if (answer.syncEveryDays !== undefined)
+    if (answer.every === "day" || answer.every === "week")
       return {
         failed: false,
-        note: "Saved: sync every " + plural(answer.syncEveryDays, "day") + ", run every " + plural(answer.runEveryHours, "hour")
+        note: "Saved: " + (answer.every === "day" ? "daily" : "every " + weekdayLabel(answer.weekday)) + " at " + hourLabel(answer.hour),
+        schedule: answer
       }
   } catch (failure) {
   }

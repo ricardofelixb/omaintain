@@ -855,41 +855,52 @@ Panel {
               width: parent.width
               spacing: Style.space(10)
 
-              NumberField {
+              Dropdown {
+                id: syncEvery
                 width: syncTab.width
-                label: "Sync every, in days"
-                value: forks.cadence.syncEveryDays
-                from: 0
-                to: 99
-                foreground: root.foreground
+                label: "Sync"
                 fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                onModified: function(value) {
-                  if (value !== forks.cadence.syncEveryDays) forks.setCadence(String(value), forks.cadence.runEveryHours)
+                value: forks.syncSchedule.every
+                options: [{ value: "day", label: "Daily" }, { value: "week", label: "Weekly" }]
+                onChanged: function(value) {
+                  if (value !== forks.syncSchedule.every) forks.setSchedule("every", value)
+                  syncEvery.value = Qt.binding(function() { return forks.syncSchedule.every })
                 }
               }
 
               Dropdown {
-                id: hoursList
+                id: syncWeekday
+                visible: forks.syncSchedule.every === "week"
                 width: syncTab.width
-                label: "Check every"
+                label: "Weekday"
                 fontFamily: root.fontFamily
-                value: String(forks.cadence.runEveryHours)
-                options: [1, 2, 3, 4, 6, 8, 12, 24].map(function(hours) {
-                  return { value: String(hours), label: hours === 1 ? "hour" : hours + " hours" }
-                })
+                value: forks.syncSchedule.weekday
+                options: Model.WEEKDAYS.map(function(day) { return { value: day, label: Model.weekdayLabel(day) } })
                 onChanged: function(value) {
-                  if (value !== String(forks.cadence.runEveryHours)) forks.setCadence(String(forks.cadence.syncEveryDays), value)
-                  hoursList.value = Qt.binding(function() { return String(forks.cadence.runEveryHours) })
+                  if (value !== forks.syncSchedule.weekday) forks.setSchedule("weekday", value)
+                  syncWeekday.value = Qt.binding(function() { return forks.syncSchedule.weekday })
+                }
+              }
+
+              Dropdown {
+                id: syncHour
+                width: syncTab.width
+                label: "Hour on the runner"
+                fontFamily: root.fontFamily
+                value: String(forks.syncSchedule.hour)
+                options: Model.hourOptions()
+                onChanged: function(value) {
+                  if (value !== String(forks.syncSchedule.hour)) forks.setSchedule("hour", value)
+                  syncHour.value = Qt.binding(function() { return String(forks.syncSchedule.hour) })
                 }
               }
 
               Text {
                 textFormat: Text.PlainText
-                visible: forks.cadenceNote !== ""
+                visible: forks.scheduleNote !== ""
                 width: syncTab.width
-                text: forks.cadenceNote
-                color: forks.cadenceFailed ? root.urgent : root.dim
+                text: forks.scheduleNote
+                color: forks.scheduleFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap

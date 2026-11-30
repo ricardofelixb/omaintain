@@ -18,16 +18,15 @@ Item {
     readonly property var forks: Model.withSwitches(savedForks, switches)
     property string error: ""
     property string syncingSlug: ""
-    // What the switched-on forks get, all alike (sync, merge, tags, agent; null until status said), the cadence, and
-    // the engine's last word on a change of each, and of a fork's update command.
+    // Shared switches and sync schedule, with separate notes for each and for a fork's update command.
     property var settings: null
-    property var cadence: Model.cadenceOf(null)
+    property var syncSchedule: Model.scheduleOf(null)
     property string settingNote: ""
     property bool settingFailed: false
     property string forkNote: ""
     property bool forkFailed: false
-    property string cadenceNote: ""
-    property bool cadenceFailed: false
+    property string scheduleNote: ""
+    property bool scheduleFailed: false
     // The agent: the choice a run makes, the presets installed and whose instructions are in use, as status said.
     property var agent: null
     property string agentNote: ""
@@ -64,8 +63,7 @@ Item {
     // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
     property bool skillsDue: false
     property string skillsNext: ""
-    // Which control the change in flight came from (setting, fork, cadence, updates or agent), so that its answer
-    // shows beside it.
+    // Which control the change in flight came from, so that its answer shows beside it.
     property string changeTarget: ""
     property string changeRunner: ""
     // Changes asked for while another command runs, run in order after it: a model then an effort picked fast both land.
@@ -204,8 +202,8 @@ Item {
             savedForks = Model.keepState(savedForks, data.forks);
             if (data.settings !== undefined && !settingPending)  // one flipped since shows as flipped
                 settings = data.settings;
-            if (data.cadence !== undefined)
-                cadence = Model.cadenceOf(data.cadence);
+            if (data.schedule !== undefined)
+                syncSchedule = Model.scheduleOf(data.schedule);
             if (data.agent !== undefined)
                 agent = data.agent;
             if (data.review !== undefined)
@@ -355,9 +353,11 @@ Item {
     }
 
     function note(target, answer) {
-        if (target === "cadence") {
-            cadenceNote = answer.note;
-            cadenceFailed = answer.failed;
+        if (target === "schedule") {
+            scheduleNote = answer.note;
+            scheduleFailed = answer.failed;
+            if (answer.schedule)
+                syncSchedule = Model.scheduleOf(answer.schedule);
         } else if (target === "updates") {
             updatesNote = answer.note;
             updatesFailed = answer.failed;
@@ -396,8 +396,8 @@ Item {
         change(["updates", "folders"].concat(Model.foldersOf(text)), "updates");
     }
 
-    function setCadence(days, hours) {
-        change(["set-cadence", "--sync-days", String(days), "--run-hours", String(hours)], "cadence");
+    function setSchedule(field, value) {
+        change(["set-schedule", "--" + field, String(value)], "schedule");
     }
 
     function setAgent(id) {
@@ -669,7 +669,7 @@ Item {
 
     // A remote runner's badge, read again once per run interval.
     Timer {
-        interval: Math.max(1, root.cadence.runEveryHours) * 3600000
+        interval: 3600000
         running: root.ready && root.remote
         repeat: true
         onTriggered: root.refresh(true)

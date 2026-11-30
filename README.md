@@ -19,15 +19,14 @@ commits as a merge commit. You never clone or list anything yourself.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
   branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
-  A new PR is opened only when the last merged sync is at least 7 days old (by default, see Settings) (UTC dates).
-- A push restarts a PR's checks, so upstream's news go onto an open PR only once it has gone 7 days without a push;
-  the fork's own new commits go on at once.
+  A new PR opens if the fork hasn't synced since the latest scheduled slot.
+- A push restarts a PR's checks, so an open PR takes new upstream commits at the first scheduled slot after its push.
+  The fork's own new commits go on at once.
 - A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.
 - If another machine opens the sync PR in the instant between the engine's last check and its push, that PR can receive
   the newer upstream commits; it is the same sync content and nothing is lost or overwritten.
-- GitHub keeps no push time for a branch, so the week is counted from the push event GitHub lists for it, else from
-  the first time this machine saw the branch at that commit: a PR first seen by a machine can hold upstream's news a
-  week more, never less.
+- The engine takes a sync branch's push time from GitHub's push events, or from the first time the runner saw that
+  commit if GitHub doesn't list it.
 - A commit pushed to your default branch in the instant just before the merge is merged without its checks having run
   on it, as on GitHub for any repo that doesn't require branches to be up to date; your CI runs on the default branch
   afterwards.
@@ -48,6 +47,9 @@ the PR can be readied; with it off, the engine leaves that PR alone until its he
 merges it once every check but the CLA's passed. An agent that pushes nothing within 6 hours is a "stuck" warning on the
 panel; with no agent installed, the chosen one gone, or the fork's agent switched off, the conflict is a plain
 warning and nothing is claimed.
+
+The runner starts only one resolver or reviewer at a time. The panel shows "waiting for the agent" on a fork that
+couldn't start. The next check retries waiting forks in order by their `owner/fork` names.
 
 The agent can push to your fork. It is told to push only `sync/upstream`, but nothing stops it; the flags that
 bypass its permissions are the harnesses' own and may change with their versions (`engine/agents.py`).
@@ -320,8 +322,7 @@ same from a terminal:
 omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>
 ```
 
-- `sync` (on): open the weekly upstream sync PR. Off, no new upstream merge is
-  pushed; an open PR is still tended.
+- `sync` (on): open the scheduled upstream sync PR. Off, no new upstream merge is pushed; an open PR is still tended.
 - `merge` (on): merge the sync PR once its checks pass. Off, the PR is left for you, and status shows its checks as
   `ready` once they pass.
 - `tags` (off): push calendar release tags. When the default branch is ahead of its latest tag and the checks on its
@@ -334,14 +335,16 @@ omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>
 `run --verbose` says which steps a setting skipped. Before 0.10.0 each fork held its own four switches; such a config
 is read as the one set: a switch is on when any switched-on fork had it on, `tags` only when every one had.
 
-The cadence is one setting for all forks too, under the switches or:
+Choose Daily or Weekly, a weekday for Weekly, and an hour in the panel's Sync tab. The default for all forks is
+Monday at 03:00 in the runner's local time. If the runner was off at the scheduled time, its next check catches up.
 
 ```sh
-omarchy-fork-maintenance set-cadence --sync-days 7 --run-hours 6
+omarchy-fork-maintenance set-schedule --every week --weekday monday --hour 3
+omarchy-fork-maintenance set-schedule --every day --hour 17
 ```
 
-`--sync-days` is 1 to 30 (default 7), `--run-hours` one of 1, 2, 3, 4, 6, 8, 12, 24 (default 6; 24 is `daily`). A new
-`--run-hours` rewrites the timer's `OnCalendar` and restarts it.
+Each flag is optional. `--hour` accepts 0 to 23. On upgrade, an old `syncEveryDays` value of 1 becomes Daily; all
+other values become Weekly. The old `runEveryHours` setting is dropped. Checks now run every hour.
 
 ## Running
 
@@ -354,7 +357,7 @@ omarchy-fork-maintenance run --dry-run            # clone and merge, say what wo
 ```
 
 `run --fork owner/fork --now` (the panel's "Sync now") treats that fork's sync as due: upstream's news are merged onto
-`sync/upstream` and pushed now, onto the open PR or into a new one, whatever the week says. It follows every other rule
+`sync/upstream` and pushed now, onto the open PR or into a new one, whatever the schedule says. It follows every other rule
 (merge commit, no force push, the run lock).
 
 Each fork is cloned into a throwaway directory under `$XDG_STATE_HOME/omarchy-fork-maintenance/work/`, removed
@@ -373,9 +376,10 @@ switched-on fork it also adds `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
 its checks can't be read, and the `failed` names), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
-6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and
-`needsYouTotal` over all forks, the top-level `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), the
-`cadence`, the `settings` (`sync`, `merge`, `tags`, `agent`, for all forks), and the top-level `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
+6 hours), and `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`). A fork waiting
+for an agent has `waiting: true` in its `agent` or `review` object. Top-level fields include `needsYouTotal` over all
+forks, `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), `schedule` (`every`, `weekday`, `hour`),
+`settings` (`sync`, `merge`, `tags`, `agent`, for all forks), and `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
 installed), `installed` (the presets found, `id`, `name`, `path`), `model` and `effort` (`null` for the harness's
 default) and `instructions` (`shipped` or `user`), and the
 top-level `conventions` (`true` while "Recommended fork conventions" is on).
@@ -389,9 +393,9 @@ jq '.forks | map_values(.warnings)' ~/.local/state/omarchy-fork-maintenance/stat
 
 ## Schedule
 
-Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`, that runs the engine every
-6 hours by default, see Settings (with `Persistent=true`, so a run missed while the machine slept happens at wake-up); switching the last one
-off removes it. The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
+Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`. It checks every hour,
+with up to 15 minutes of jitter, to advance merges, checks and agents and start any due syncs. A missed check runs
+at wake-up. Switching the last fork off removes the timer. The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
 `VERSION` differs. `journalctl --user -u omarchy-fork-maintenance` holds each run's lines.
 
 ```sh
@@ -416,7 +420,7 @@ of its own (the review instructions too), installs the timer there, turns on lin
 `sudo loginctl enable-linger <user>` line to run there), and stops this machine's timer, keeping its config. No
 credential is copied: the runner uses its own `gh` login, and its own agent's.
 
-From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`,
+From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-schedule`, `set-agent`,
 `set-conventions`, `set-review`, `agents`, `status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
 there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
 `the runner <target> is unreachable`. "Edit instructions" copies the runner's to a file of its own under
