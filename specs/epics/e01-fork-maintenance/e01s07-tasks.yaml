@@ -10,7 +10,7 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_tailnet.py' -v
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [engine, tailnet] }
   - id: 2
     description: Failing runner tests for check, copy, config hand-over, schedule, linger, forwarding and version recopy
