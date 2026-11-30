@@ -1,0 +1,245 @@
+"""`status --json`: per switched-on fork, how far behind upstream it is, its sync PR and checks, the last run and
+what needs the user."""
+
+# pyright: basic
+
+import datetime
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import config, seen, status
+from support import ROOT, load_entry
+from support import listed as repo_entry
+from test_sync import SyncCase
+
+
+class StatusCase(SyncCase):
+    def open_sync_pr(self):
+        """The sync PR with upstream's first news in it; returns its head."""
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        return self.tip("sync/upstream")
+
+    def answer(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        return json.loads(out.getvalue())
+
+    def fork(self, slug="me/app"):
+        return next(f for f in self.answer()["forks"] if f["slug"] == slug)
+
+    def write_report(self, **fork):
+        entry = {"at": "2026-01-05T09:00:00+00:00", "lines": [], "warnings": [], **fork}
+        self.report_path().parent.mkdir(parents=True, exist_ok=True)
+        self.report_path().write_text(json.dumps({"version": 1, "forks": {"me/app": entry}}))
+
+
+class Notes(unittest.TestCase):
+    def test_processes_noting_at_once_lose_none_of_each_others_notes(self):
+        with tempfile.TemporaryDirectory() as state:
+            code = (
+                "import sys, datetime; sys.path.insert(0, sys.argv[1]); from engine import seen\n"
+                "for i in range(40): seen.note(f'me/{sys.argv[2]}-{i}', 'abc', datetime.datetime.now(datetime.timezone.utc))"
+            )
+            env = {**os.environ, "XDG_STATE_HOME": state}
+            procs = [subprocess.Popen([sys.executable, "-I", "-c", code, str(ROOT), str(n)], env=env) for n in range(6)]
+            self.assertEqual([p.wait() for p in procs], [0] * 6)
+            notes = json.loads((Path(state) / "omarchy-fork-maintenance/sync-branches.json").read_text())
+            self.assertEqual(len(notes), 6 * 40)
+
+
+class Behind(StatusCase):
+    def test_it_is_what_the_compare_of_the_forks_branch_with_upstreams_says(self):
+        self.gh.behind = 12
+        self.assertEqual(self.fork()["behind"], 12)
+        compares = [c for c in self.gh.calls if c[0] == "api" and "/compare/" in c[1]]
+        self.assertEqual(compares[0][1], "repos/me/app/compare/main...up:main")
+
+    def test_it_is_null_when_the_compare_fails(self):
+        self.gh.behind = None
+        self.assertIsNone(self.fork()["behind"])
+
+    def test_a_switched_off_fork_is_listed_as_it_is_without_asking_github_about_it(self):
+        config.set_enabled("me/off", True)
+        config.set_enabled("me/off", False)
+        self.listing.append(repo_entry("me/off", "up/off"))
+        off = self.fork("me/off")
+        self.assertEqual((off["enabled"], "behind" in off, "pr" in off), (False, False, False))
+        self.assertFalse([c for c in self.gh.calls if "me/off" in " ".join(c)])
+
+
+class PullRequest(StatusCase):
+    def test_no_open_sync_pr_is_null(self):
+        self.assertIsNone(self.fork()["pr"])
+
+    def test_checks_that_passed(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI", "completed skipped Docs"]
+        self.assertEqual(
+            self.fork()["pr"],
+            {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "checks": "passed", "failed": []},
+        )
+
+    def test_checks_that_failed_name_the_failed_ones(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI", "completed failure lint", "completed cancelled test"]
+        pr = self.fork()["pr"]
+        self.assertEqual((pr["checks"], pr["failed"]), ("failed", ["lint", "test"]))
+
+    def test_checks_still_running_are_pending(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI", "in_progress null Slow"]
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+
+    def test_a_commit_without_check_runs_has_none_once_it_is_old_enough_to_have_had_some(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = []
+        self.clock += datetime.timedelta(hours=1)
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+
+    def test_a_required_check_that_has_not_started_on_a_new_push_is_pending(self):
+        head = self.open_sync_pr()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+
+    def test_a_head_this_machine_never_saw_gets_its_grace_period_from_the_first_status_read(self):
+        head = self.open_sync_pr()
+        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+        self.clock += datetime.timedelta(hours=1)
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+
+    def test_a_new_head_on_a_fork_that_already_has_a_note_gets_its_grace_period_from_the_first_read(self):
+        head = self.open_sync_pr()
+        notes = self.base / "state/omarchy-fork-maintenance/sync-branches.json"
+        notes.write_text(json.dumps({"me/app": {"sha": "an-older-head", "at": self.clock.isoformat()}}))
+        before = notes.read_text()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+        self.clock += datetime.timedelta(hours=1)
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+        self.assertEqual(notes.read_text(), before)  # the run's note is the run's alone
+
+    def test_a_check_running_on_the_first_read_does_not_hide_when_the_head_was_first_seen(self):
+        head = self.open_sync_pr()
+        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        self.gh.required = ["CI", "lint"]
+        self.gh.runs[head] = ["in_progress null CI"]
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+        self.clock += datetime.timedelta(hours=1)
+        self.gh.runs[head] = ["completed success CI"]  # lint never started
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+
+    def test_a_head_a_run_noted_since_keeps_the_runs_time_over_the_reads(self):
+        head = self.open_sync_pr()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
+        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")  # the read saw it first, now
+        pushed = self.clock - datetime.timedelta(days=2)
+        seen.note("me/app", head, pushed)  # a run noted it as pushed two days ago
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+
+    def test_a_pr_whose_checks_cannot_be_read_stays_with_its_checks_unknown_and_needs_nothing(self):
+        self.open_sync_pr()
+        self.gh.checks_down = True
+        answer = self.answer()
+        pr = next(f for f in answer["forks"] if f["slug"] == "me/app")["pr"]
+        self.assertEqual(
+            pr, {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "checks": "unknown", "failed": []}
+        )
+        self.assertEqual(answer["needsYouTotal"], 0)
+
+    def test_only_the_required_checks_count_when_the_branch_requires_some(self):
+        head = self.open_sync_pr()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = ["completed success CI", "completed failure Slow"]
+        self.assertEqual(self.fork()["pr"]["checks"], "passed")
+
+    def test_a_draft_says_so(self):
+        self.open_sync_pr()
+        self.gh.prs[0]["draft"] = True
+        self.assertTrue(self.fork()["pr"]["draft"])
+
+    def test_asking_github_does_not_note_when_the_branch_was_pushed(self):
+        self.open_sync_pr()
+        notes = self.base / "state/omarchy-fork-maintenance/sync-branches.json"
+        before = notes.read_text()
+        self.clock = self.clock.replace(year=2030)
+        self.fork()
+        self.assertEqual(notes.read_text(), before)
+
+
+class NeedsYou(StatusCase):
+    def test_failed_checks_of_the_sync_pr(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed failure lint"]
+        answer = self.answer()
+        self.assertEqual(
+            self.fork()["needsYou"], [{"kind": "checks-failed", "text": "sync PR #1 checks failed: lint"}]
+        )
+        self.assertEqual(answer["needsYouTotal"], 1)
+
+    def test_a_conflict_and_any_other_warning_from_the_last_run(self):
+        self.write_report(warnings=["upstream conflicts with the fork in README", "reading the workflows failed"])
+        self.assertEqual(
+            self.fork()["needsYou"],
+            [
+                {"kind": "conflict", "text": "upstream conflicts with the fork in README"},
+                {"kind": "warning", "text": "reading the workflows failed"},
+            ],
+        )
+
+    def test_the_runs_warning_of_failed_checks_is_not_said_twice_nor_after_they_pass(self):
+        head = self.open_sync_pr()
+        self.write_report(warnings=["sync PR #1 checks failed: lint"])
+        self.gh.runs[head] = ["completed failure lint"]
+        self.assertEqual([n["kind"] for n in self.fork()["needsYou"]], ["checks-failed"])
+        self.gh.runs[head] = ["completed success lint"]
+        self.assertEqual(self.fork()["needsYou"], [])
+
+    def test_nothing_needs_the_user_by_default_and_the_total_sums_over_forks(self):
+        self.assertEqual((self.fork()["needsYou"], self.answer()["needsYouTotal"]), ([], 0))
+        self.write_report(warnings=["a", "b"])
+        self.assertEqual(self.answer()["needsYouTotal"], 2)
+
+
+class LastRun(StatusCase):
+    def test_it_is_the_reports_entry_for_the_fork_or_null(self):
+        self.assertIsNone(self.fork()["lastRun"])
+        self.write_report(lines=["nothing to sync"])
+        self.assertEqual(
+            self.fork()["lastRun"],
+            {"at": "2026-01-05T09:00:00+00:00", "lines": ["nothing to sync"], "warnings": []},
+        )
+
+    def test_a_report_of_another_version_or_a_corrupt_one_is_ignored(self):
+        self.report_path().parent.mkdir(parents=True)
+        for text in ('{"version": 2, "forks": {"me/app": {"warnings": ["x"]}}}', "{no"):
+            self.report_path().write_text(text)
+            self.assertEqual((self.fork()["lastRun"], self.fork()["needsYou"]), (None, []))
+
+
+class Pure(unittest.TestCase):
+    def test_needs_you_from_a_pr_and_a_last_run(self):
+        pr = {"number": 4, "checks": "failed", "failed": ["lint"]}
+        last = {"warnings": ["x"]}
+        self.assertEqual([n["kind"] for n in status.needs_you(pr, last)], ["checks-failed", "warning"])
+
+
+if __name__ == "__main__":
+    unittest.main()

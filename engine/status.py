@@ -1,0 +1,116 @@
+"""`status --json`: for each switched-on fork how far behind upstream it is, its open sync PR and the state of its
+checks, what its last run said, and what needs the user.
+
+GitHub is read when asked, one compare, one PR list and one checks read per fork, up to PARALLEL forks at a time. A
+read that fails leaves its field null: the panel says it is unknown. The checks that count are the ones a sync run
+counts, so the panel and the merge agree. The pure parts take plain data, so that tests feed them JSON."""
+
+from __future__ import annotations
+
+import datetime
+import re
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
+
+from engine import github, seen, sync
+
+PARALLEL = 6
+CONFLICT = "upstream conflicts with the fork in"  # how a run words a conflict, see sync.Job.merge_in
+CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning the PR's live checks say better
+
+
+def behind(slug: str, branch: str, parent: str) -> Optional[int]:
+    """How many commits upstream's default branch has that the fork's lacks; None when GitHub can't say, as when a
+    compare across a large gap times out."""
+    code, theirs = github.gh(parent, "api", f"repos/{parent}", "--jq", ".default_branch")
+    if code or not theirs.strip():
+        return None
+    head = quote(f"{parent.split('/')[0]}:{theirs.strip()}", safe="/:")
+    code, out = github.gh(slug, "api", f"repos/{slug}/compare/{quote(branch, safe='/')}...{head}", "--jq", ".ahead_by")
+    return int(out) if code == 0 and out.strip().isdigit() else None
+
+
+def observe(slug: str, sha: str) -> datetime.datetime:
+    """When a run first saw the sync branch at sha, else when this read did: the grace period runs from there."""
+    try:
+        return seen.observe(slug, sha, sync.now())
+    except OSError:
+        return sync.now()
+
+
+def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
+    """The open sync PR with the state of its checks (passed, failed, pending, none without any that count, or
+    unknown when GitHub can't say); None when there is none or the list can't be read."""
+    try:
+        prs = job.prs()
+    except sync.Failed:
+        return None
+    if not prs:
+        return None
+    pr = prs[0]
+    observe(job.fork.slug, pr.head)  # first seen when read, not when judge happens to ask: it may not
+    try:
+        runs = job.relevant(pr.head)
+        state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give
+    except sync.Failed:
+        return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": "unknown", "failed": []}
+    checks = "none" if state == "missing" or (state == "passed" and not runs) else state
+    return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": checks, "failed": failed}
+
+
+def last_run(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
+    entry = report.get("forks", {}).get(slug)
+    if not isinstance(entry, dict) or not isinstance(entry.get("at"), str):
+        return None
+    lines, warnings = entry.get("lines"), entry.get("warnings")
+    return {
+        "at": entry["at"],
+        "lines": [str(line) for line in lines] if isinstance(lines, list) else [],
+        "warnings": [str(line) for line in warnings] if isinstance(warnings, list) else [],
+    }
+
+
+def needs_you(pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """What the user must look at: the PR's failed checks as they are now, and the last run's other warnings. The
+    run's own words about failed checks are dropped while the PR is known: its live state says if they still hold."""
+    found = []
+    if pr and pr["checks"] == "failed":
+        found.append({"kind": "checks-failed", "text": f"sync PR #{pr['number']} checks failed: {', '.join(pr['failed'])}"})
+    for warning in last["warnings"] if last else []:
+        if pr is None or not CHECKS_FAILED.match(warning):
+            found.append({"kind": "conflict" if warning.startswith(CONFLICT) else "warning", "text": warning})
+    return found
+
+
+def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
+    """What GitHub and the last run say of one switched-on fork."""
+    slug, parent, branch = str(fork["slug"]), str(fork["parent"]), str(fork["defaultBranch"])
+    away, pr = None, None
+    if parent and branch and not fork["archived"]:
+        away = behind(slug, branch, parent)
+        job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None)
+        job.base = branch
+        job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
+        pr = pull_request(job)
+    last = last_run(report, slug)
+    return {"behind": away, "pr": pr, "lastRun": last, "needsYou": needs_you(pr, last)}
+
+
+def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
+    """`forks --json` with the state of each switched-on fork added, and how many things need the user."""
+    on = [fork for fork in answer["forks"] if fork["enabled"]]
+    with ThreadPoolExecutor(PARALLEL) as pool:
+        states = dict(zip((str(fork["slug"]) for fork in on), pool.map(lambda fork: fork_state(fork, report), on)))
+    forks = [{**fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
+    total = sum(len(state["needsYou"]) for state in states.values())
+    return {**answer, "forks": forks, "needsYouTotal": total}
+
+
+def line(fork: Dict[str, Any]) -> str:
+    """One switched-on fork's state in a line, for a terminal."""
+    away = "behind: unknown" if fork["behind"] is None else ("up to date" if not fork["behind"] else f"{fork['behind']} behind")
+    pr = fork["pr"]
+    request = f"PR #{pr['number']} checks {pr['checks']}" if pr else "no PR"
+    needs = f", {len(fork['needsYou'])} need you" if fork["needsYou"] else ""
+    return f"{fork['slug']}  {away}, {request}{needs}"

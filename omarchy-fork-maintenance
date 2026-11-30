@@ -4,8 +4,11 @@ checks pass.
 
   omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
   omarchy-fork-maintenance enable|disable <slug>   switch a fork on or off; the first on starts the schedule
-  omarchy-fork-maintenance run [--dry-run] [--fork <slug>]
-                                                   tend the switched-on forks (or the one named) now
+  omarchy-fork-maintenance run [--dry-run] [--fork <slug> [--now]]
+                                                   tend the switched-on forks (or the one named) now; --now
+                                                   syncs that fork at once, whatever the week says
+  omarchy-fork-maintenance status [--json]         per switched-on fork: behind upstream, sync PR, last run, what
+                                                   needs you
   omarchy-fork-maintenance schedule show [--json]  whether the timer is installed and running, and its next run
   omarchy-fork-maintenance schedule refresh        after any run, bring the timer's installed copy up to date
 """
@@ -21,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import config, github, schedule, sync  # noqa: E402
+from engine import config, github, schedule, status, sync  # noqa: E402
 
 
 def parser() -> argparse.ArgumentParser:
@@ -34,6 +37,9 @@ def parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", allow_abbrev=False, help="tend the switched-on forks now")
     run.add_argument("--dry-run", action="store_true", help="clone and merge, but only say what would be pushed")
     run.add_argument("--fork", metavar="SLUG", help="tend only this fork")
+    run.add_argument("--now", action="store_true", help="with --fork: sync it now, without waiting for the week")
+    state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
+    state.add_argument("--json", action="store_true", help="print the answer the panel reads")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
     actions = schedule_.add_subparsers(dest="action", required=True)
     show = actions.add_parser("show", allow_abbrev=False)
@@ -88,7 +94,7 @@ def switch(slug: str, on: bool) -> int:
     return 2
 
 
-def tend(dry: bool, only: Optional[str]) -> int:
+def tend(dry: bool, only: Optional[str], now: bool) -> int:
     try:
         slugs = config.enabled_slugs()
     except config.ConfigError as error:
@@ -97,7 +103,7 @@ def tend(dry: bool, only: Optional[str]) -> int:
     if only and only not in slugs:
         print(f"WARN {github.redact(only)}: not switched on", flush=True)
         return 1
-    warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True))
+    warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now)
     if slugs and not dry:
         try:
             schedule.refresh()
@@ -138,17 +144,30 @@ def wait_and_refresh() -> int:
     return 0
 
 
-def run(dry: bool, only: Optional[str]) -> int:
+def run(dry: bool, only: Optional[str], now: bool) -> int:
     """One run at a time on this machine: a run that finds another going says so and leaves it be."""
     try:
         with schedule.run_lock() as free:
             if not free:
                 print("another run is going", flush=True)
                 return 0
-            return tend(dry, only)
+            return tend(dry, only, now)
     except schedule.Error as error:
         print(f"WARN {github.redact(str(error))}", flush=True)
         return 1
+
+
+def show_status(as_json: bool) -> int:
+    answer = status.build(forks_answer(), sync.load_report())
+    if as_json:
+        print(json.dumps(answer))
+        return 0
+    if answer["state"] != "ok":
+        print(answer["message"])
+        return 1
+    for fork in (f for f in answer["forks"] if f["enabled"]):
+        print(status.line(fork))
+    return 0
 
 
 def show_schedule(as_json: bool) -> int:
@@ -162,12 +181,17 @@ def show_schedule(as_json: bool) -> int:
 
 
 def main(argv: List[str]) -> int:
-    args = parser().parse_args(argv)  # an unknown argument is refused here, before anything runs
+    top = parser()
+    args = top.parse_args(argv)  # an unknown argument is refused here, before anything runs
+    if args.command == "run" and args.now and not args.fork:
+        top.error("--now needs --fork")
     if args.command == "forks":
         refresh_schedule()
         return list_forks(args.json)
     if args.command == "run":
-        return run(args.dry_run, args.fork)
+        return run(args.dry_run, args.fork, args.now)
+    if args.command == "status":
+        return show_status(args.json)
     if args.command == "schedule":
         return wait_and_refresh() if args.action == "refresh" else show_schedule(args.json)
     return switch(args.slug, args.command == "enable")

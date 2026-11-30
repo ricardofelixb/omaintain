@@ -41,6 +41,8 @@ class FakeGh:
         self.workflow_states = []  # "state name" per workflow
         self.pushes = []  # when GitHub's events say the sync branch was pushed, as it prints them
         self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
+        self.checks_down = False  # reading the checks of a commit fails
+        self.behind = 0  # how many commits upstream has that the fork lacks; None when the compare fails
         self.races = False  # another machine opens the PR first
         self.down = False
         self.notice = ""  # what gh prints after the URL, as on a gh that has news for its user
@@ -86,6 +88,8 @@ class FakeGh:
             "headRefOid": pr.get("oid") or self.case.tip(pr["head"]),
             "baseRefName": pr["base"],
             "isCrossRepository": pr["number"] in self.cross_repo,
+            "url": f"https://github.com/me/app/pull/{pr['number']}",
+            "isDraft": pr.get("draft", False),
         }
 
     def merge(self, args):
@@ -108,6 +112,10 @@ class FakeGh:
 
     def api(self, args):
         endpoint = next(a for a in args if a.startswith("repos/"))
+        if "/compare/" in endpoint:
+            return (1, "gh: Server Error (HTTP 500)") if self.behind is None else (0, str(self.behind))
+        if endpoint == "repos/up/app":
+            return 0, "main"
         if "actions/workflows" in endpoint:
             if args[args.index("--jq") + 1] == ".total_count":
                 return 0, str(self.workflows)
@@ -118,6 +126,8 @@ class FakeGh:
             if self.required is None:
                 return 1, "gh: Branch not protected (HTTP 404)"
             return 0, "\n".join(self.required)
+        if self.checks_down:
+            return 1, "gh: Server Error (HTTP 502)"
         sha = endpoint.split("/commits/")[1].split("/")[0]
         if endpoint.split("?")[0].endswith("/status"):
             lines = self.statuses.get(sha, [])
@@ -219,8 +229,14 @@ class SyncCase(unittest.TestCase):
     def refs(self):
         return self.git("for-each-ref", cwd=self.origin)
 
-    def run_forks(self, dry=False, slugs=("me/app",)):
-        return sync.run_forks(list(slugs), dry, self.said.append)
+    def run_forks(self, dry=False, slugs=("me/app",), now=False):
+        return sync.run_forks(list(slugs), dry, self.said.append, **({"force": True} if now else {}))
+
+    def report_path(self):
+        return self.base / "state/omarchy-fork-maintenance/status.json"
+
+    def report(self):
+        return json.loads(self.report_path().read_text())
 
     def creates(self):
         return [c for c in self.gh.calls if c[:2] == ("pr", "create")]
@@ -500,6 +516,90 @@ class RealGh(unittest.TestCase):
         self.assertTrue(self.job.due())
 
 
+class Report(SyncCase):
+    """Each run leaves a report of what it did to each fork, for the panel and for `jq`."""
+
+    def test_a_run_writes_what_it_did_to_each_fork(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        report = self.report()
+        self.assertEqual((report["version"], sorted(report["forks"])), (1, ["me/app"]))
+        entry = report["forks"]["me/app"]
+        self.assertEqual(entry["warnings"], [])
+        self.assertIn("pushed sync/upstream", entry["lines"])  # without the fork's name: the key says it
+        self.assertEqual(entry["at"], JAN_5.isoformat())
+        self.assertTrue(report["startedAt"] and report["finishedAt"])
+
+    def test_a_warning_is_in_the_report_without_the_forks_name(self):
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        self.commit_to(self.upstream, "README", "their line\n")
+        self.run_forks()
+        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], ["upstream conflicts with the fork in README"])
+
+    def test_the_last_entry_of_a_fork_not_in_this_run_is_kept(self):
+        self.report_path().parent.mkdir(parents=True)
+        kept = {"at": "2026-01-01T00:00:00+00:00", "lines": ["nothing to sync"], "warnings": ["x"]}
+        self.report_path().write_text(json.dumps({"version": 1, "forks": {"me/other": kept, "me/app": {}}}))
+        self.run_forks()
+        forks = self.report()["forks"]
+        self.assertEqual(forks["me/other"], kept)
+        self.assertEqual(forks["me/app"]["at"], JAN_5.isoformat())
+
+    def test_each_fork_is_in_the_report_as_soon_as_it_is_done(self):
+        config.set_enabled("me/two", True)
+        self.listing.append(repo_entry("me/two", "up/two"))
+        seen = []
+        real = sync.Job.tend
+
+        def tend_and_look(job):
+            seen.append(sorted(self.report()["forks"]) if self.report_path().exists() else [])
+            real(job)
+
+        with mock.patch.object(sync.Job, "tend", tend_and_look):
+            self.run_forks(slugs=("me/app", "me/two"))
+        self.assertEqual(seen, [[], ["me/app"]])
+
+    def test_a_corrupt_report_is_replaced(self):
+        self.report_path().parent.mkdir(parents=True)
+        self.report_path().write_text("{not json")
+        self.run_forks()
+        self.assertEqual(sorted(self.report()["forks"]), ["me/app"])
+
+    def test_a_dry_run_leaves_no_report(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.run_forks(dry=True)
+        self.assertFalse(self.report_path().exists())
+
+
+class SyncNow(SyncCase):
+    """`--now` treats the sync as due: upstream's news go on whatever the week says."""
+
+    def test_upstreams_news_go_onto_a_pr_pushed_two_days_ago_as_a_merge_without_force(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        first = self.tip("sync/upstream")
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.clock = JAN_5 + datetime.timedelta(days=2)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tip("sync/upstream"), first)  # the week says wait
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual(self.merge_parents("sync/upstream")[1:], [first, news])  # a merge, the old tip kept
+        self.assertEqual((len(self.creates()), len(self.gh.prs)), (1, 1))  # onto the open PR
+
+    def test_a_new_pr_opens_though_the_last_sync_merged_two_days_ago(self):
+        self.gh.merged.append("2026-01-03T09:00:00Z")
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.has_branch("sync/upstream"), self.creates()), (False, []))
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_a_conflict_is_still_a_warning(self):
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        self.commit_to(self.upstream, "README", "their line\n")
+        self.assertEqual(self.run_forks(now=True), ["me/app: upstream conflicts with the fork in README"])
+
+
 class Entry(SyncCase):
     """The entry script: arguments in, exit code out."""
 
@@ -561,6 +661,13 @@ class Entry(SyncCase):
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "blocked/state")}):
             self.assertEqual(self.main("run"), 1)
         self.assertTrue(self.out.getvalue().startswith("WARN can't open "), self.out.getvalue())  # the run lock can't be taken
+
+    def test_run_now_needs_a_fork_and_then_syncs_that_fork_now(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.refused("run", "--now")
+        self.gh.merged.append("2026-01-03T09:00:00Z")
+        self.assertEqual(self.main("run", "--fork", "me/app", "--now"), 0)
+        self.assertEqual(len(self.gh.prs), 1)
 
     def test_run_dry_run_changes_nothing(self):
         self.commit_to(self.upstream, "a.txt", "1")

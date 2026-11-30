@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ricardofelixb.fork-maintenance",
   "name": "Fork maintenance",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Ricardo Felix",
   "license": "MIT",
   "description": "Keeps the GitHub forks you switch on current with their upstream: one weekly sync PR per fork, opened with your own gh login.",
@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Fork maintenance",
-    "description": "A fork icon with the number of forks switched on. The panel lists every fork on your GitHub account with a switch, and a Run now button that opens the sync PRs.",
+    "description": "A fork icon with the number of forks switched on, lit with a count when a fork needs you. The panel shows each fork's distance from upstream, its sync PR and checks and what needs you, with a switch and a Sync now button.",
     "category": "Development",
     "aliases": ["forks", "upstream", "sync", "git"],
     "allowMultiple": false,

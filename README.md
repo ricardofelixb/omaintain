@@ -7,7 +7,13 @@ press "Run now". For each fork switched on whose upstream has news, the plugin o
 `chore(sync): merge upstream`, from the branch `sync/upstream` into the fork's default branch, carrying upstream's
 commits as a merge commit. You never clone or list anything yourself.
 
-- The widget shows a fork icon and how many forks are switched on.
+- The widget shows a fork icon and how many forks are switched on. When the last run left something that needs you
+  (failed checks, a conflict, any other warning) it lights up with that number instead; it follows the last run's
+  report, so it changes when a run ends, not when GitHub does.
+- The panel lists what needs you first, each with a button that opens the PR or the fork on GitHub. Each switched-on
+  fork shows "up to date" or "N behind upstream", its open sync PR with the state of its checks (it opens in the
+  browser), the time of the last run and a "Sync now" button. Switched-off forks are listed below with their switch.
+  GitHub is read when the panel opens or after an action, not on a timer.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
   branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
@@ -58,9 +64,31 @@ omarchy-fork-maintenance run --fork owner/fork    # just this one
 omarchy-fork-maintenance run --dry-run            # clone and merge, say what would be pushed or opened
 ```
 
+`run --fork owner/fork --now` (the panel's "Sync now") treats that fork's sync as due: upstream's news are merged onto
+`sync/upstream` and pushed now, onto the open PR or into a new one, whatever the week says. It follows every other rule
+(merge commit, no force push, the run lock).
+
 Each fork is cloned into a throwaway directory under `$XDG_STATE_HOME/omarchy-fork-maintenance/work/`, removed
 afterwards. Every output line starts with the fork's name; failures start with `WARN`, and the exit code is 1 when
 anything warned. Only one run goes at a time on a machine; a second prints `another run is going`.
+
+## Status
+
+```sh
+omarchy-fork-maintenance status --json
+```
+
+prints what `forks --json` does and, for each switched-on fork, `behind` (commits upstream has that the fork lacks;
+`null` when GitHub can't say, as when the compare of a large gap times out), `pr` (`null` or `number`, `url`, `draft`,
+`checks` as `passed`, `failed`, `pending`, `none`, or `unknown` when the PR is known but its checks can't be read, and
+the `failed` names), `lastRun` and `needsYou` (a list of `{kind, text}`, kind being `checks-failed`, `conflict` or `warning`), and `needsYouTotal` over all forks.
+
+Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run
+per fork (a dry run writes none):
+
+```sh
+jq '.forks | map_values(.warnings)' ~/.local/state/omarchy-fork-maintenance/status.json
+```
 
 ## Schedule
 

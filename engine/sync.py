@@ -12,6 +12,10 @@ is without them. The checks that count are the ones the default branch's protect
 a slow or flaky job that isn't required runs and shows, but holds nothing up. Without required checks every check run
 counts. A workflow GitHub turned off is a warning.
 
+`force` (sync now) treats the sync as due: upstream's news go onto the branch whatever the last merge or push says.
+
+Each run leaves a report, status.json, of what it said of each fork, saved after each one.
+
 Every step is safe to repeat, and safe to race another machine on: GitHub is the lock."""
 
 from __future__ import annotations
@@ -23,10 +27,11 @@ import re
 import shutil
 import tempfile
 import time
-from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from engine import config, github, seen
 
+REPORT_VERSION = 1
 BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
 SYNC_EVERY = 7  # UTC dates between upstream syncs: a run earlier in the day than the last merge still waits
@@ -52,6 +57,8 @@ class PR(NamedTuple):
     number: int
     head: str  # the commit its branch is at
     title: str
+    url: str = ""
+    draft: bool = False
 
 
 class Run(NamedTuple):
@@ -77,9 +84,16 @@ class Job:
     """One fork, tended in a throwaway repo."""
 
     def __init__(
-        self, fork: Fork, work: str, dry: bool, say: Callable[[str], object], warn: Callable[[str], None]
+        self,
+        fork: Fork,
+        work: str,
+        dry: bool,
+        say: Callable[[str], object],
+        warn: Callable[[str], None],
+        force: bool = False,
     ) -> None:
         self.fork, self.work, self.dry, self.say, self.warn_line = fork, work, dry, say, warn
+        self.force = force  # sync now: the sync is due, and an open branch takes upstream's news at once
         self.base = ""  # the fork's default branch
         self.theirs = ""  # upstream's
         self.identity: Dict[str, str] = {}
@@ -147,9 +161,9 @@ class Job:
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
         open_pr = live and bool(self.prs())
-        if not open_pr and (not news or not self.due()):  # a branch left by a closed PR waits for the week too
+        if not open_pr and (not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
             return self.log("nothing to sync")
-        held = open_pr and self.held(tip)  # only an open PR has checks to keep
+        held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if held and other == theirs:  # a branch pushed within the week keeps its checks
@@ -240,11 +254,17 @@ class Job:
 
     def prs(self) -> List[PR]:
         """The open sync PRs: from this repo's own branch, into its default branch."""
-        fields = "number,headRefOid,title,baseRefName,isCrossRepository"
+        fields = "number,headRefOid,title,baseRefName,isCrossRepository,url,isDraft"
         code, out = github.gh(self.fork.slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", fields, json_out=True)
         try:
             return [
-                PR(int(pr["number"]), str(pr["headRefOid"]), str(pr.get("title", TITLE)))
+                PR(
+                    int(pr["number"]),
+                    str(pr["headRefOid"]),
+                    str(pr.get("title", TITLE)),
+                    str(pr.get("url", "")),
+                    bool(pr.get("isDraft")),
+                )
                 for pr in json.loads(out)
                 if not pr.get("isCrossRepository") and pr.get("baseRefName", self.base) == self.base
             ]
@@ -356,14 +376,23 @@ class Job:
         lines = (line.partition(" ") for line in posted.splitlines() if line.strip())
         return [Run(*as_run.get(state, ("completed", "failure")), name) for state, _, name in lines if name in contexts]
 
-    def checks(self, sha: str) -> Tuple[str, List[str]]:
-        """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit: the
-        required checks when the default branch requires some, else every check run. A required check that never
-        started, or no run at all in a repo with workflows, is 'missing' once the commit is old enough that it would
-        have started: Actions is off, or no workflow checks it. In a repo without workflows, no runs pass."""
+    def relevant(self, sha: str) -> List[Run]:
+        """The runs of a commit that count: the required checks when the default branch requires some, else every
+        check run."""
         runs, required = self.check_runs(sha), self.required()
         if required:
             runs = [run for run in runs if run.name in required] + self.statuses(sha, required)
+        return runs
+
+    def checks(self, sha: str) -> Tuple[str, List[str]]:
+        return self.judge(sha, self.relevant(sha))
+
+    def judge(self, sha: str, runs: List[Run]) -> Tuple[str, List[str]]:
+        """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit's relevant
+        runs. A required check that never started, or no run at all in a repo with workflows, is 'missing' once the
+        commit is old enough that it would have started: Actions is off, or no workflow checks it. In a repo without
+        workflows, no runs pass."""
+        required = self.required()
         done = [run for run in runs if run.status == "completed"]
         failed = [run.name or "a check" for run in done if run.conclusion not in PASSED]
         if failed:
@@ -407,25 +436,79 @@ def clear_stale(root: str) -> None:
             continue  # a run going at the same time removed it first
 
 
-def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object]) -> List[str]:
+def report_path() -> str:
+    return os.path.join(config.state_dir(), "status.json")
+
+
+def load_report() -> Dict[str, Any]:
+    """The last run's report: an empty one when there is none, or it can't be read or is of another version."""
+    try:
+        with open(report_path()) as f:
+            data = json.load(f)
+        if data["version"] == REPORT_VERSION and isinstance(data["forks"], dict):
+            return data  # type: ignore[no-any-return]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"version": REPORT_VERSION, "forks": {}}
+
+
+class Report:
+    """What a run says of each fork, saved after each one, so that a run killed later still leaves what it did. The
+    last entry of a fork this run leaves out stays; a dry run leaves no report."""
+
+    def __init__(self, dry: bool) -> None:
+        self.dry = dry
+        self.data = {**load_report(), "startedAt": now().isoformat(), "finishedAt": None}
+        self.slug = ""
+        self.lines: List[str] = []
+        self.warnings: List[str] = []
+
+    def begin(self, slug: str) -> None:
+        self.slug, self.lines, self.warnings = slug, [], []
+
+    def add(self, line: str, warning: bool) -> None:
+        """A line of the fork being tended, without its name: the report's key says whose it is."""
+        prefix = f"{self.slug}: "
+        (self.warnings if warning else self.lines).append(line[len(prefix) :] if line.startswith(prefix) else line)
+
+    def save(self, done: bool = False) -> str:
+        """Write the report atomically, with the fork being tended; '' or what went wrong."""
+        if self.slug:
+            self.data["forks"][self.slug] = {"at": now().isoformat(), "lines": self.lines, "warnings": self.warnings}
+        if done:
+            self.data["finishedAt"] = now().isoformat()
+        if self.dry:
+            return ""
+        try:
+            os.makedirs(config.state_dir(), exist_ok=True)
+            fd, temp = tempfile.mkstemp(prefix=".status-", dir=config.state_dir())
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.data, f, indent=2)
+                f.write("\n")
+            os.replace(temp, report_path())
+        except OSError as error:
+            return str(error)
+        return ""
+
+
+def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object], force: bool = False) -> List[str]:
     """Tend each fork once; return a warning for each one that failed. The run never raises."""
     warnings: List[str] = []
+    report = Report(dry)
 
     def warn(line: str) -> None:  # said at once: a run killed later still leaves it on record
         line = github.redact(line)
         say(f"WARN {line}")
         warnings.append(line)
+        report.add(line, True)
 
     def tell(line: str) -> None:
         say(github.redact(line))
+        report.add(github.redact(line), False)
 
     if not slugs:
         return warnings
     answer = github.fork_list(())
-    if answer["state"] != "ok":
-        for slug in slugs:
-            warn(f"{slug}: {answer['message']}")
-        return warnings
     listed = {str(f["slug"]): f for f in answer["forks"]}
     root = config.work_dir()
     try:
@@ -433,11 +516,18 @@ def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object]) -> List
         clear_stale(root)
     except OSError as error:
         for slug in slugs:
+            report.begin(slug)
             warn(f"{slug}: can't prepare {root}: {error.strerror or error}")
+            report.save()
+        report.save(done=True)
         return warnings
+    unsaved = ""
     for slug in slugs:
+        report.begin(slug)
         entry = listed.get(slug)
-        if not SLUG.match(slug) or not entry:
+        if answer["state"] != "ok":
+            warn(f"{slug}: {answer['message']}")
+        elif not SLUG.match(slug) or not entry:
             warn(f"{slug}: not one of the forks of {answer['login']}")
         elif entry["archived"]:
             tell(f"{slug}: archived, left alone")
@@ -446,7 +536,12 @@ def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object]) -> List
         else:
             try:
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
-                    Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn).tend()
+                    Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force).tend()
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run
                 warn(f"{slug}: {type(error).__name__}: {error}")
+        unsaved = unsaved or report.save()
+    unsaved = unsaved or report.save(done=True)
+    if unsaved:
+        warnings.append(f"can't write the report: {unsaved}")
+        say(f"WARN {warnings[-1]}")
     return warnings
