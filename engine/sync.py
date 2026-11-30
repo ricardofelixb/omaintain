@@ -199,7 +199,10 @@ class Job:
         if not open_pr and (off or not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
             return self.log("nothing to sync")
         held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
-        claim = live and bool(self.claimed(tip))  # an agent is to merge on this branch
+        claimed = self.claimed(tip) if live else None
+        claim = bool(claimed)  # an agent is to merge on this branch
+        if open_pr and claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
+            return self.agent_works(tip, claimed[1])  # even forced, and even when upstream now merges clean
         if open_pr and not claim and self.claimed_since(tip) is not None and self.young(tip):
             return  # its agent may still push: the branch isn't moved under it, and merge says it waits
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
@@ -279,14 +282,13 @@ class Job:
         shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
         tip = self.rev(f"origin/{BRANCH}")
         claimed = self.claimed(tip)
-        young = bool(claimed) and now().timestamp() - claimed[1] < CLAIM_WAIT  # type: ignore[index]
-        if claimed and (young or held or claimed[0] == theirs):  # its agent may still be merging an older upstream
+        if claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
+            return self.agent_works(tip, claimed[1])
+        if claimed and (held or claimed[0] == theirs):  # its agent may still be merging an older upstream
             listed = self.prs()
             pr = f" (PR #{listed[0].number})" if listed else ""
             self.track(listed[0].number if listed else None, tip, claimed[1], True)
-            if young:
-                self.log(f"an agent resolves the upstream sync conflicts{pr}")
-            elif not listed:
+            if not listed:
                 self.log(f"the sync PR was closed: upstream sync conflicts in {shown} wait for the next sync")
             else:
                 self.warn(f"upstream sync conflicts in {shown}: the agent didn't resolve them{pr}")
@@ -312,6 +314,12 @@ class Job:
         self.open_pr(news, draft=True)
         self.start_agent(preset, claim, theirs, files, not self.is_ancestor(f"origin/{self.base}", parent))
 
+    def agent_works(self, tip: str, since: int) -> None:
+        """The claim at tip is younger than CLAIM_WAIT: its agent has its time, and the branch stays as it is."""
+        listed = self.prs()
+        self.track(listed[0].number if listed else None, tip, since, True)
+        self.log(f"an agent resolves the upstream sync conflicts{f' (PR #{listed[0].number})' if listed else ''}")
+
     def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
         """(upstream commit, time) of the claim commit sha is, None when it is none."""
         if not sha:
@@ -327,6 +335,14 @@ class Job:
         out = self.must("log", "--format=%ct %s", f"origin/{self.base}..{sha}")
         times = [int(when) for when, _, subject in (line.partition(" ") for line in out.splitlines()) if subject.startswith(CLAIM) and when.isdigit()]
         return max(times) if times else None
+
+    def carries_claim(self, sha: str) -> bool:
+        """Whether the PR at sha has a claim among its commits, as GitHub has them: an agent's PR. For a read that has
+        no clone; false when GitHub can't say."""
+        slug = self.fork.slug
+        jq = f'[.commits[].commit.message | select(startswith("{CLAIM}"))] | length'
+        code, out = github.gh(slug, "api", f"repos/{slug}/compare/{self.base}...{sha}", "--jq", jq)
+        return code == 0 and out.strip().isdigit() and int(out) > 0
 
     def made(self, sha: str) -> Optional[int]:
         """When a commit was made, in epoch seconds; None when git doesn't know it."""
