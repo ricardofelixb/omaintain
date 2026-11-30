@@ -337,6 +337,32 @@ class Instructions(RunnerCase):
         self.assertEqual(self.main("instructions", "edit"), 0, self.err.getvalue())
         self.assertEqual(Path(agents.user_instructions()).read_text(), (ROOT / "prompts/fork-conflicts.md").read_text())
 
+    def edit_on_the_vps(self, theirs):
+        self.use("vps")
+        (self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").write_text(theirs)
+        self.assertEqual(self.main("instructions", "edit"), 0, self.err.getvalue())
+        self.assertEqual(Path(agents.user_instructions()).read_text(), theirs)
+
+    def test_this_machines_own_instructions_come_back_with_it(self):
+        Path(agents.user_instructions()).write_text("mine\n")
+        self.edit_on_the_vps("theirs\n")
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertEqual(Path(agents.user_instructions()).read_text(), "mine\n")
+        self.assertEqual(sorted(p.name for p in Path(agents.user_instructions()).parent.glob("fork-conflicts*")),
+                         ["fork-conflicts.md"])
+
+    def test_no_instructions_of_its_own_stays_none_when_it_comes_back(self):
+        self.edit_on_the_vps("theirs\n")
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertEqual(agents.own_instructions(), "")
+
+    def test_a_new_runner_gets_this_machines_own_instructions_not_the_old_runners(self):
+        Path(agents.user_instructions()).write_text("mine\n")
+        self.edit_on_the_vps("theirs\n")
+        box = self.machine("box")
+        self.assertEqual(self.use("box"), 0, self.err.getvalue())
+        self.assertEqual((box / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "mine\n")
+
 
 if __name__ == "__main__":
     unittest.main()

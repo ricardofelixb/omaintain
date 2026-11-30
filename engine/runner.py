@@ -165,7 +165,7 @@ def hand_over(target: str) -> str:
         held = None
     except (OSError, ValueError) as error:
         raise Error(f"{config.path()} can't be read ({error})") from None
-    payload = json.dumps({"config": held, "instructions": agents.own_instructions() or None}).encode()
+    payload = json.dumps({"config": held, "instructions": own_instructions() or None}).encode()
     answer = remote(target, f"{ENTRY} runner receive", "receive the config", payload).splitlines()
     return answer[-1] if answer else ""
 
@@ -223,6 +223,7 @@ def use(target: str, say: Callable[[str], None]) -> int:
         except (schedule.Error, config.ConfigError) as error:
             print(github.redact(str(error)), file=sys.stderr)
             return 1
+        restore_instructions()
         save(tailnet.LOCAL)
         if old == tailnet.LOCAL:
             say("this machine runs the maintenance")
@@ -307,5 +308,34 @@ def pull_instructions(target: str) -> str:
     code, out = call(target, ["instructions", "show"])
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
+    if not os.path.exists(kept_instructions()):
+        keep_instructions(agents.own_instructions())
     agents.put_instructions(out.split("\n\n", 1)[1] if "\n\n" in out else "")
     return agents.user_instructions()
+
+
+def kept_instructions() -> str:
+    """Where this machine's own instructions wait while the override holds a remote runner's, for editing."""
+    return os.path.join(config.config_dir(), "fork-conflicts.here.md")
+
+
+def keep_instructions(text: str) -> None:
+    os.makedirs(config.config_dir(), exist_ok=True)
+    with open(kept_instructions(), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def own_instructions() -> str:
+    """This machine's own instructions, '' when it has none, even while the override holds a runner's."""
+    try:
+        with open(kept_instructions(), encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return agents.own_instructions()
+
+
+def restore_instructions() -> None:
+    """Back on this machine: its own instructions in the override again, none when it had none."""
+    if os.path.exists(kept_instructions()):
+        agents.put_instructions(own_instructions())  # nothing in them is a reset
+        os.remove(kept_instructions())
