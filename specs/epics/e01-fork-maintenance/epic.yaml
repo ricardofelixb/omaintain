@@ -107,4 +107,4 @@ stories:
     delta: REMOVED
     repo: owner's maintenance repo (holds the previous fork script)
     status: planned
-    verify: "cd <previous fork script's repo> && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && python3 -m unittest discover -s tests"
+    verify: 'cd "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}" && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && python3 -m unittest discover -s tests'

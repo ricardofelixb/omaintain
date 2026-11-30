@@ -145,7 +145,8 @@ Stacks on e01s07.
    verify: `python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v` fails first.
 2. `engine/skills.py`, `skills install|remove|status`, the prompt section, `set-conventions` and its forwarding →
    verify: `python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v`
-3. Shipped skill matches the owner's today → verify: `cmp skills/fork-maintenance/SKILL.md <previous fork script's repo>/skills/fork-maintenance/SKILL.md`
+3. Shipped skill matches the owner's today (`PREVIOUS_FORK_SCRIPT_REPO` is the checkout of the owner's maintenance
+   repo; the verify stops with a message when it is unset) → verify: `cmp skills/fork-maintenance/SKILL.md "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}/skills/fork-maintenance/SKILL.md"`
 4. Panel switch, its line and per harness states → verify: `tests/run.sh`
 5. On this machine → verify: `./omarchy-fork-maintenance skills status --json | jq -e 'all(.state == "installed" or .state == "yours" or .state == "edited" or .state == "absent")'`
 

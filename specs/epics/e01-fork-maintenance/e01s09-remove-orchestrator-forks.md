@@ -85,10 +85,14 @@ None; its own branch in the owner's maintenance repo, after the plugin's stories
 
 ## 13. Steps
 
-1. Gate: the plugin maintains the owner's forks with the recommended conventions on (e01s08) → verify: `cd <this plugin's checkout> && ./omarchy-fork-maintenance status --json | jq -e '.conventions == true and ([.forks[] | select(.enabled)] | length >= 6)'`
-2. Remove forks.py, its tests and fork-conflicts.md; drop the calls in linux.py and the macOS task → verify: `cd <previous fork script's repo> && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && test ! -e maintenance/fork-conflicts.md && ! grep -n "import forks\|t_forks" maintenance/linux.py maintenance/macos/daily.sh maintenance/macos/lib.sh`
-3. README and docs point at the plugin → verify: `cd <previous fork script's repo> && ! git grep -n "forks\.py\|fork-conflicts\.md" -- ':!specs'`
-4. The rest still passes → verify: `cd <previous fork script's repo> && python3 -m unittest discover -s tests && python3 maintenance/linux.py --dry-run >/dev/null`
+The verifies read two paths from the environment and stop with a message when one is unset:
+`PREVIOUS_FORK_SCRIPT_REPO` is the checkout of the owner's maintenance repo, `FORK_MAINTENANCE_PLUGIN_REPO` is this
+plugin's checkout.
+
+1. Gate: the plugin maintains the owner's forks with the recommended conventions on (e01s08) → verify: `cd "${FORK_MAINTENANCE_PLUGIN_REPO:?path to this plugin checkout}" && ./omarchy-fork-maintenance status --json | jq -e '.conventions == true and ([.forks[] | select(.enabled)] | length >= 6)'`
+2. Remove forks.py, its tests and fork-conflicts.md; drop the calls in linux.py and the macOS task → verify: `cd "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}" && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && test ! -e maintenance/fork-conflicts.md && ! grep -n "import forks\|t_forks" maintenance/linux.py maintenance/macos/daily.sh maintenance/macos/lib.sh`
+3. README and docs point at the plugin → verify: `cd "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}" && ! git grep -n "forks\.py\|fork-conflicts\.md" -- ':!specs'`
+4. The rest still passes → verify: `cd "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}" && python3 -m unittest discover -s tests && python3 maintenance/linux.py --dry-run >/dev/null`
 
 ## 14. Tests
 
