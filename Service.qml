@@ -493,9 +493,14 @@ Item {
         instructionsProcess.running = true;
     }
 
+    function canSync(slug) {
+        return ready && syncingSlug === "" && !syncProcess.running
+            && !(slug in switches) && Model.forkOf(savedForks, slug).enabled;
+    }
+
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
     function syncNow(slug) {
-        if (!ready || syncProcess.running)
+        if (!canSync(slug))
             return ;
         syncingSlug = slug;
         syncProcess.command = ["setsid", "-w", helperPath(), "run", "--fork", slug, "--now"];

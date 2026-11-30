@@ -652,13 +652,15 @@ Panel {
                       }
 
                       Button {
-                        text: forks.syncingSlug === forkRow.modelData ? "Syncing…" : "Sync now"
+                        id: syncButton
+                        readonly property string slug: forkRow.modelData
+                        text: forks.syncingSlug === slug ? "Syncing…" : "Sync now"
                         bordered: true
                         foreground: root.foreground
                         fontFamily: root.fontFamily
-                        enabled: forks.syncingSlug === ""
+                        enabled: forks.canSync(slug)
                         tooltipText: "Merge upstream's news into the sync PR now, without waiting for the week"
-                        onClicked: forks.syncNow(forkRow.modelData)
+                        onClicked: forks.syncNow(syncButton.slug)
                       }
                     }
 
