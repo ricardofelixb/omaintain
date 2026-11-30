@@ -51,32 +51,41 @@ Panel {
   property bool addingMachine: false  // "Add a machine" open: the tailnet's peers and an ssh host field
   property string findingsText: ""  // the review findings on show in their popup; empty while it is closed
 
-  // A switch with its name; what it does shows on hover.
+  // A switch with its name, and a line under it when the name alone doesn't say what it does.
   component SettingRow: RowLayout {
     id: setting
     // Inline components don't see the panel's ids: it is handed in.
     property var owner: null
     property string title: ""
-    property string hint: ""
+    property string subtitle: ""
     property bool checked: false
     signal flipped()
     spacing: Style.space(8)
 
-    HoverHandler { id: settingHover }
-
-    PanelToolTip {
-      visible: settingHover.hovered && setting.hint !== "" && setting.owner.backShown
-      text: setting.hint
-    }
-
-    Text {
-      textFormat: Text.PlainText
+    ColumnLayout {
       Layout.fillWidth: true
-      text: setting.title
-      color: setting.owner.foreground
-      font.family: setting.owner.fontFamily
-      font.pixelSize: Style.font.bodySmall
-      elide: Text.ElideRight
+      spacing: Style.space(1)
+
+      Text {
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        text: setting.title
+        color: setting.owner.foreground
+        font.family: setting.owner.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        elide: Text.ElideRight
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        visible: setting.subtitle !== ""
+        Layout.fillWidth: true
+        text: setting.subtitle
+        color: setting.owner.dim
+        font.family: setting.owner.fontFamily
+        font.pixelSize: Style.font.caption
+        wrapMode: Text.WordWrap
+      }
     }
 
     ToggleSwitch {
@@ -467,7 +476,6 @@ Panel {
               bordered: true
               foreground: root.foreground
               fontFamily: root.fontFamily
-              tooltipText: "Opens gh auth login in a terminal"
               onClicked: forks.signIn()
             }
 
@@ -496,7 +504,6 @@ Panel {
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   enabled: needRow.modelData.url !== ""
-                  tooltipText: "Opens it on GitHub"
                   onClicked: root.browse(needRow.modelData.url)
                 }
               }
@@ -545,13 +552,6 @@ Panel {
                         Layout.fillWidth: true
                         text: Model.shortName(forkRow.fork.slug)
                         color: forkRow.fork.enabled ? root.foreground : root.dim
-
-                        HoverHandler { id: nameHover }
-
-                        PanelToolTip {
-                          visible: nameHover.hovered && !root.backShown
-                          text: forkRow.fork.slug + "\n" + Model.detail(forkRow.fork)
-                        }
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.body
                         elide: Text.ElideRight
@@ -610,7 +610,6 @@ Panel {
                     foreground: root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.caption
-                    tooltipText: "Opens what the agent wrote, in your editor"
                     onClicked: forks.openLog(Model.agentLog(forkRow.fork))
                   }
 
@@ -620,7 +619,6 @@ Panel {
                     foreground: root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.caption
-                    tooltipText: "What the reviewer found in the agent's merge"
                     onClicked: root.findingsText = Model.reviewFindings(forkRow.fork)
                   }
                 }
@@ -647,7 +645,6 @@ Panel {
                         foreground: root.foreground
                         fontFamily: root.fontFamily
                         visible: !!forkRow.fork.pr && Model.safeUrl(forkRow.fork.pr.url) !== ""
-                        tooltipText: "Opens the sync PR on GitHub"
                         onClicked: root.browse(forkRow.fork.pr.url)
                       }
 
@@ -659,7 +656,6 @@ Panel {
                         foreground: root.foreground
                         fontFamily: root.fontFamily
                         enabled: forks.canSync(slug)
-                        tooltipText: "Merge upstream's news into the sync PR now, without waiting for the week"
                         onClicked: forks.syncNow(syncButton.slug)
                       }
                     }
@@ -670,8 +666,6 @@ Panel {
                       foreground: root.foreground
                       fontFamily: root.fontFamily
                       fontSize: Style.font.caption
-                      tooltipText: forks.remote ? "This fork's copies on this machine, at its last update"
-                        : "This fork's copies on the machine that runs the maintenance, at its last update"
                       onClicked: root.copiesSlug = root.copiesSlug === forkRow.modelData ? "" : forkRow.modelData
                     }
 
@@ -831,7 +825,7 @@ Panel {
                   owner: root
                   width: switchesSide.width
                   title: modelData.title
-                  hint: modelData.hint
+                  subtitle: modelData.subtitle
                   checked: modelData.on
                   onFlipped: forks.setSetting(modelData.name, !modelData.on)
                 }
@@ -916,7 +910,7 @@ Panel {
                   owner: root
                   width: updatesSection.width
                   title: "Update my copies"
-                  hint: "After a merge, installed plugins and clean clones of the fork update"
+                  subtitle: "Installed plugins and clean clones update after a merge"
                   checked: !!forks.updates && forks.updates.enabled === true
                   onFlipped: forks.setUpdates(!(forks.updates && forks.updates.enabled))
                 }
@@ -940,7 +934,6 @@ Panel {
                     foreground: root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.caption
-                    tooltipText: "Folders with your clones, comma separated; empty restores the usual places"
                     Layout.alignment: Qt.AlignTop
                     onClicked: root.foldersEditing = !root.foldersEditing
                   }
@@ -1007,7 +1000,6 @@ Panel {
                   bordered: true
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  tooltipText: "Opens the agent's instructions in your editor"
                   onClicked: forks.instructions("edit")
                 }
 
@@ -1017,7 +1009,6 @@ Panel {
                   bordered: true
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  tooltipText: "Remove your copy and use the shipped instructions"
                   onClicked: { root.resetReview = false; root.resetConfirmOpen = true }
                 }
               }
@@ -1026,7 +1017,7 @@ Panel {
                 owner: root
                 width: agentSection.width
                 title: "Fork conventions"
-                hint: Model.conventionsText(forks.skills)
+                subtitle: Model.conventionsText(forks.skills)
                 checked: forks.conventions
                 onFlipped: forks.setConventions(!forks.conventions)
               }
@@ -1053,7 +1044,7 @@ Panel {
                 owner: root
                 width: reviewTab.width
                 title: "Review the agent's merge"
-                hint: "A second agent reviews each merge the agent pushes until it is clean"
+                subtitle: "A second agent checks each merge until it's clean"
                 checked: forks.review === null || forks.review.enabled !== false
                 onFlipped: forks.setReview(!(forks.review === null || forks.review.enabled !== false))
               }
@@ -1110,7 +1101,6 @@ Panel {
                     bordered: true
                     foreground: root.foreground
                     fontFamily: root.fontFamily
-                    tooltipText: "Opens the reviewer's instructions in your editor"
                     onClicked: forks.instructions("edit", true)
                   }
 
@@ -1120,7 +1110,6 @@ Panel {
                     bordered: true
                     foreground: root.foreground
                     fontFamily: root.fontFamily
-                    tooltipText: "Remove your copy and use the shipped review instructions"
                     onClicked: { root.resetReview = true; root.resetConfirmOpen = true }
                   }
                 }
@@ -1181,7 +1170,6 @@ Panel {
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   enabled: forks.choosing === "" && hostField.text.trim() !== ""
-                  tooltipText: "Set it up on this ssh host and run it there"
                   onClicked: forks.chooseRunner(hostField.text.trim())
                 }
               }
@@ -1220,7 +1208,6 @@ Panel {
                     foreground: root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.caption
-                    tooltipText: "Keep a machine without the plugin updated over ssh after each merge; it needs python3 and git"
                     Layout.alignment: Qt.AlignVCenter
                     onClicked: {
                       root.addingMachine = !root.addingMachine
@@ -1228,6 +1215,17 @@ Panel {
                         forks.loadPeers()
                     }
                   }
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  visible: root.addingMachine
+                  width: othersSection.width
+                  text: "Kept updated over ssh after each merge. Needs python3 and git."
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
                 }
 
                 Flow {
@@ -1245,7 +1243,6 @@ Panel {
                       fontFamily: root.fontFamily
                       fontSize: Style.font.caption
                       enabled: forks.otherBusy === ""
-                      tooltipText: "Check " + modelData.target + " over ssh, add it and update its copies now"
                       onClicked: forks.changeMachine("add", modelData.target)
                     }
                   }
@@ -1273,7 +1270,6 @@ Panel {
                     fontFamily: root.fontFamily
                     fontSize: Style.font.caption
                     enabled: forks.otherBusy === "" && otherHostField.text.trim() !== ""
-                    tooltipText: "Check this ssh host, add it and update its copies now"
                     onClicked: forks.changeMachine("add", otherHostField.text.trim())
                   }
                 }
@@ -1307,7 +1303,6 @@ Panel {
                         fontFamily: root.fontFamily
                         fontSize: Style.font.caption
                         enabled: forks.otherBusy === ""
-                        tooltipText: "Stop keeping " + otherRow.modelData.target + " updated; its copies stay as they are"
                         Layout.alignment: Qt.AlignTop
                         onClicked: forks.changeMachine("remove", otherRow.modelData.target)
                       }

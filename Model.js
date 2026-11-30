@@ -17,15 +17,6 @@ function summary(state, forks) {
   return enabledCount(forks) + " of " + plural(forks.length, "fork") + " switched on"
 }
 
-// The line under a fork's name.
-function detail(fork) {
-  var parts = []
-  if (fork.parent) parts.push("upstream " + fork.parent)
-  if (fork.defaultBranch) parts.push(fork.defaultBranch)
-  if (fork.archived) parts.push("archived")
-  return parts.join(" · ")
-}
-
 // A fork's name without its owner, who is always you.
 function shortName(slug) {
   var text = String(slug || "")
@@ -39,7 +30,7 @@ function statusText(fork, nowMs) {
   if (fork.enabled && fork.needsYou !== undefined)
     return [behindText(fork), fork.pr ? prText(fork.pr) : "", lastRunText(fork.lastRun, nowMs)].filter(Boolean).join(" · ")
   if (fork.archived) return "archived"
-  return typeof fork.behind === "number" ? behindText(fork) : ""
+  return behindText(fork)
 }
 
 // An archived fork can't be synced, so it can be switched off but not on.
@@ -78,10 +69,11 @@ function ordered(forks) {
   return on.concat(off)
 }
 
-// "up to date" or "N behind upstream"; the engine can't always say.
+// "up to date" or "N commits behind"; nothing when the engine couldn't count.
 function behindText(fork) {
-  if (fork.behind === null || fork.behind === undefined) return "behind: unknown"
-  return fork.behind === 0 ? "up to date" : fork.behind + " behind upstream"
+  if (typeof fork.behind !== "number") return ""
+  if (fork.behind <= 0) return "up to date"
+  return fork.behind + (fork.behind === 1 ? " commit behind" : " commits behind")
 }
 
 // "#4 checks failing", or what is missing.
@@ -202,13 +194,13 @@ function withSwitches(forks, switches) {
   })
 }
 
-// What the switched-on forks get, all of them alike, in the order of the Sync tab. The tags text says what the tags
-// look like, since a fork with its own release scheme would get these as well.
+// What the switched-on forks get, all of them alike, in the order of the Sync tab. A subtitle only where the name
+// leaves it unclear; the tags one says what the tags look like, since a fork with its own release scheme gets them too.
 var SETTINGS = [
-  { name: "sync", title: "Sync PR", hint: "Open a PR with upstream's news" },
-  { name: "merge", title: "Merge when checks pass", hint: "Merge the sync PR once its checks pass" },
-  { name: "tags", title: "Release tags", hint: "Push calendar tags like v2026.105.1 when checks pass on the default branch" },
-  { name: "agent", title: "Agent resolves conflicts", hint: "Hand upstream conflicts to the chosen agent; off leaves them for you" }
+  { name: "sync", title: "Sync PR", subtitle: "Opens a PR with upstream's changes" },
+  { name: "merge", title: "Merge when checks pass", subtitle: "" },
+  { name: "tags", title: "Release tags", subtitle: "Tags like v2026.105.1 once checks pass" },
+  { name: "agent", title: "Agent resolves conflicts", subtitle: "" }
 ]
 
 // What a custom command may hold, as the engine fills them in, shell-quoted.
@@ -336,8 +328,7 @@ function skillRows(rows, home) {
 function conventionsText(rows) {
   var names = skillRows(rows, "").map(function(row) { return row.harness })
   var into = rows === null ? "the harnesses found on this machine" : names.length > 0 ? names.join(", ") : "no harness found on this machine"
-  return "Agents keep fork code in fork-owned folders behind small hooks and keep a docs/fork.md inventory. "
-    + "Installs the fork-maintenance skill into: " + into + "."
+  return "Agents keep fork code in its own folders, listed in docs/fork.md. Skill goes into " + into + "."
 }
 
 // The settings the engine said after saving one, with those still to save as they were flipped, so that its answer
@@ -354,7 +345,7 @@ function withQueued(settings, queue) {
 function settingRows(settings) {
   var chosen = settings || {}
   return SETTINGS.map(function(row) {
-    return { name: row.name, title: row.title, hint: row.hint, on: chosen[row.name] === true }
+    return { name: row.name, title: row.title, subtitle: row.subtitle, on: chosen[row.name] === true }
   })
 }
 
