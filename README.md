@@ -104,7 +104,8 @@ instructions tell it to.
 
 ## Review
 
-With the review on, the claim commit says `review: on` and the agent is told to leave the PR a draft. When it exits, a
+With the review on, the claim commit says `review: on`, an open sync PR goes back to draft first (no claim when it
+can't), and the agent is told to leave the PR a draft. When it exits, a
 second agent, the reviewer, checks its merge in a detached worktree at the head it pushed, read only, with the shipped
 `prompts/review.md` or your own: each conflict kept both sides' intent, no file both sides changed was taken whole from
 one side, no fork change was dropped, the repo's quick checks pass. It writes
@@ -113,7 +114,8 @@ one side, no fork change was dropped, the repo's quick checks pass. It writes
 clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. The
 clean comment carries the head it approves, so no machine merges a later push; the claimer puts such a PR back to
 draft. After the last round with findings, a reviewer with no verdict, an agent that stopped without pushing, a push
-during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, the findings are commented on it, and the fork needs you (kind
+during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, and only once it is one
+are the findings commented on it and the fork needs you (kind
 `review`): finish by hand and mark the PR ready, or wait for upstream's next news. Each run's exit wakes the loop's next
 step (`omarchy-fork-maintenance step owner/fork`), and every scheduled run steps it too. Another machine never readies
 a draft whose claim says `review: on`; it reports it under review on the claimer's machine.

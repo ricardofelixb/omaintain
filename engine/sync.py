@@ -313,6 +313,17 @@ class Job:
         if self.dry:
             return self.log(f"conflicts in {shown}: would claim {BRANCH} and start an agent")
         reviewed = config.review()["enabled"]
+        if reviewed:  # an open PR the user may have readied goes back to draft: only the review readies it now
+            for pr in self.prs():
+                if pr.draft:
+                    continue
+                code, out = github.gh(self.fork.slug, "pr", "ready", "--undo", str(pr.number))
+                if code:
+                    return self.warn(
+                        f"upstream sync conflicts in {shown} wait: sync PR #{pr.number} didn't go back to draft for "
+                        f"its review (exit {code}): {github.last(out)}"
+                    )
+                self.log(f"put sync PR #{pr.number} back to draft: an agent resolves its conflicts, then a review")
         host = f"omarchy-fork-maintenance on {socket.gethostname()}" + (f"\n{REVIEW_ON}" if reviewed else "")
         claim = self.must("commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", f"{CLAIM}{theirs}", "-m", host)
         code, out = self.git("push", "-q", "origin", f"{claim}:refs/heads/{BRANCH}")

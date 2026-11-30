@@ -118,16 +118,20 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
     phase = state["phase"]
 
     def needs_you(reason: str, detail: str = "") -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-        undo = [{"do": "draft-pr"}] if state.get("readied") else []
-        state.update(phase="needs-you", reason=reason, detail=detail, told=True, readied=False)
+        drafting = bool(state.get("readied") or state.get("drafting"))  # a ready PR goes back to draft first
+        state.update(phase="needs-you", reason=reason, detail=detail, told=True, readied=False, drafting=drafting)
+        undo = [{"do": "draft-pr"}] if drafting else []
         return state, undo + [{"do": "comment", "text": needs_text(state), "key": "told"}]
 
     if phase == "claimed":
         state.update(phase="resolving", round=1, base=state["claim"], run=run("resolver", now))
         return state, [{"do": "start-resolver"}]
-    if phase == "needs-you" and state.get("told") is False:
+    if phase == "needs-you" and (state.get("drafting") or state.get("told") is False):
+        actions = [{"do": "draft-pr"}] if state.get("drafting") else []
+        if state.get("told") is False:
+            actions.append({"do": "comment", "text": needs_text(state), "key": "told"})
         state["told"] = True
-        return state, [{"do": "comment", "text": needs_text(state), "key": "told"}]
+        return state, actions
     if phase == "clean":
         return settled(state, seen.get("head"), needs_you)
     if phase not in ("resolving", "reviewing"):
@@ -439,7 +443,9 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
             except (agents.Error, OSError, ValueError) as error:
                 say(f"{slug}: the reviewer didn't start: {error}")
                 state["run"]["done"] = ""  # read as done: no verdict, so the user is told
-        elif action["do"] == "ready-pr" and pr and state.get("marked"):  # never readied before its mark is said
+        elif action["do"] == "ready-pr" and pr and not state.get("marked"):  # never readied before its mark is said
+            state["readied"] = False
+        elif action["do"] == "ready-pr" and pr:
             code, out = github.gh(slug, "pr", "ready", str(pr))
             if code:
                 state["readied"] = False  # the next step tries again
@@ -448,14 +454,17 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
                 say(f"{slug}: review: clean")
         elif action["do"] == "draft-pr" and pr:
             code, out = github.gh(slug, "pr", "ready", "--undo", str(pr))
+            state["drafting"] = bool(code)  # the next step tries again
             if code:
                 say(f"{slug}: putting sync PR #{pr} back to draft failed (exit {code}): {github.last(out)}")
+        elif action["do"] == "comment" and pr and action["key"] == "told" and state.get("drafting"):
+            state["told"] = False  # the needs-you mark hands a ready PR to the user: said once it is a draft
         elif action["do"] == "comment" and pr:
             code, out = github.gh(slug, "pr", "comment", str(pr), "--body", action["text"])
             if code:
                 state[action["key"]] = False  # the next step says it again
                 say(f"{slug}: commenting on sync PR #{pr} failed (exit {code}): {github.last(out)}")
-    if any(action.get("key") == "told" for action in actions):
+    if any(action.get("key") == "told" for action in actions) and state.get("told"):
         say(f"{slug}: review: needs you ({words(state)})")
     return state
 

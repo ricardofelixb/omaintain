@@ -57,7 +57,9 @@ class Step(unittest.TestCase):
         self.assertEqual(todo(review.step({**state, "readied": False}, seen(done=False, head=PUSH1), T0)[1]), ["ready-pr"])
         self.assertEqual(todo(review.step({**state, "marked": False, "readied": False}, seen(done=False, head=PUSH1), T0)[1]), ["comment", "ready-pr"])
         needs, _ = review.step(state, seen(done=False, head=OTHER), T0)
-        self.assertEqual(todo(review.step({**needs, "told": False}, seen(done=False, head=OTHER), T0)[1]), ["comment"])
+        self.assertEqual(todo(review.step({**needs, "drafting": False, "told": False}, seen(done=False, head=OTHER), T0)[1]), ["comment"])
+        self.assertEqual(todo(review.step({**needs, "told": False}, seen(done=False, head=OTHER), T0)[1]), ["draft-pr", "comment"])
+        self.assertEqual(todo(review.step({**needs, "drafting": False}, seen(done=False, head=OTHER), T0)[1]), ["none"])
 
     def test_a_push_after_the_clean_review_puts_the_pr_back_to_draft(self):
         state = self.resolved(self.claimed(), PUSH1)
