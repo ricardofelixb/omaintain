@@ -290,5 +290,14 @@ class Commands(test_agents.Choice):
         self.assertEqual(self.main("models", "--json", "nope"), 2)
 
 
+def load_tests(loader, tests, pattern):
+    """Commands borrows Choice's fixtures, not its tests, which tests/test_agents.py runs."""
+    inherited = {name for name in dir(test_agents.Choice) if name.startswith("test_")}
+    suite = unittest.TestSuite()
+    for case in (Flags, Levels, Parsers, Listing, Commands):
+        suite.addTests(case(name) for name in loader.getTestCaseNames(case) if case is not Commands or name not in inherited)
+    return suite
+
+
 if __name__ == "__main__":
     unittest.main()
