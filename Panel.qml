@@ -38,6 +38,8 @@ Panel {
 
   Service { id: forks }
 
+  property bool resetConfirmOpen: false
+
   IpcHandler {
     target: root.ipcTarget
     function open(): void { root.open() }
@@ -105,7 +107,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      onCloseRequested: root.close()
+      onCloseRequested: if (root.resetConfirmOpen) root.resetConfirmOpen = false; else root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) { if (text === "r" || text === "R") forks.refresh(true) }
 
@@ -481,6 +483,142 @@ Panel {
             }
           }
 
+          Column {
+            id: agentSection
+            visible: forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null
+            width: parent.width
+            spacing: Style.space(4)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Agent, for all forks"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: Model.noAgent(forks.agent)
+              width: agentSection.width
+              text: "No agent installed: conflicts wait for you"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Repeater {
+              model: agentSection.visible ? Model.agentChoices(forks.agent) : []
+
+              RowLayout {
+                id: agentRow
+                required property var modelData
+                width: agentSection.width
+                spacing: Style.space(8)
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: agentRow.modelData.current ? "●" : "○"
+                  color: agentRow.modelData.current ? root.foreground : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                Button {
+                  visible: !agentRow.modelData.custom
+                  text: agentRow.modelData.title
+                  bordered: agentRow.modelData.current
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  tooltipText: agentRow.modelData.hint
+                  onClicked: if (!agentRow.modelData.current) forks.setAgent(agentRow.modelData.id)
+                }
+
+                ColumnLayout {
+                  visible: agentRow.modelData.custom
+                  Layout.fillWidth: true
+                  spacing: Style.space(2)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "Custom command"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+
+                  TextField {
+                    id: customField
+                    Layout.fillWidth: true
+                    text: Model.customCommand(forks.agent)
+                    placeholderText: "my-job --task {prompt} --files {files}"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    onEditingFinished: if (text.trim() !== "" && text !== Model.customCommand(forks.agent)) forks.setCustomAgent(text)
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: Model.PLACEHOLDERS
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+                }
+
+                Item { visible: !agentRow.modelData.custom; Layout.fillWidth: true }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              width: agentSection.width
+              text: Model.instructionsText(forks.agent)
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Row {
+              spacing: Style.space(8)
+
+              Button {
+                text: "Edit instructions"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                tooltipText: "Open your copy of the agent's instructions in your editor"
+                onClicked: forks.instructions("edit")
+              }
+
+              Button {
+                visible: forks.agent !== null && forks.agent.instructions === "user"
+                text: "Reset to shipped"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                tooltipText: "Remove your copy and use the shipped instructions"
+                onClicked: root.resetConfirmOpen = true
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.agentNote !== ""
+              width: agentSection.width
+              text: forks.agentNote
+              color: forks.agentFailed ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
           Button {
             visible: forks.status === "ok"
             text: "Run now"
@@ -502,6 +640,21 @@ Panel {
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
           }
+        }
+      }
+
+      ConfirmDialog {
+        anchors.fill: parent
+        z: 10
+        opened: root.resetConfirmOpen
+        message: "Remove your instructions and use the shipped ones?"
+        confirmText: "Reset"
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        onCanceled: root.resetConfirmOpen = false
+        onConfirmed: {
+          root.resetConfirmOpen = false
+          forks.instructions("reset")
         }
       }
     }
