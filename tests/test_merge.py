@@ -324,6 +324,17 @@ class Merge(SyncCase):
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), head))
 
+    def test_a_head_pushed_again_after_eight_days_counts_from_its_latest_push(self):
+        head = self.open_sync_pr()
+        stamp = "%Y-%m-%dT%H:%M:%SZ"
+        self.gh.pushes = [(self.clock - datetime.timedelta(days=8)).strftime(stamp), self.clock.strftime(stamp)]
+        os.remove(seen.path())  # a machine that never saw this branch
+        self.advance(0)
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tip("sync/upstream"), head)
+        self.assertFalse(self.has_commit(self.tip("sync/upstream"), news))
+
     def test_a_branch_a_closed_pr_left_gets_upstreams_news_before_its_new_pr(self):
         self.open_sync_pr()
         self.gh.prs.clear()  # the user closed the PR and left its branch
