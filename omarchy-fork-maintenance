@@ -145,18 +145,7 @@ def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
     return 0
 
 
-UPGRADES = ("forks", "status", "set", "set-cadence", "schedule")  # what the panel runs, from its own checkout
-
-
-def upgrade() -> None:
-    """The panel runs the checkout, the timer runs the installed copy: an upgraded checkout brings the copy and the
-    units up to date the first time the panel asks it anything, so that scheduled runs follow."""
-    try:
-        schedule.refresh()
-    except schedule.Error as error:  # what was asked still gets its answer
-        print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
-    except config.ConfigError:
-        pass  # the command reads the config itself and says what is wrong with it
+UPGRADES = ("forks", "status", "set", "set-cadence")  # what the panel runs, from its own checkout
 
 
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
@@ -193,7 +182,9 @@ def refresh_schedule() -> None:
                 )
             elif config.enabled_slugs():
                 schedule.refresh()
-    except (schedule.Error, config.ConfigError, OSError) as error:
+    except config.ConfigError:
+        pass  # the command reads the config itself and says what is wrong with it
+    except (schedule.Error, OSError) as error:
         print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
 
 
@@ -251,9 +242,8 @@ def main(argv: List[str]) -> int:
     if args.command == "run" and args.now and not args.fork:
         top.error("--now needs --fork")
     if args.command in UPGRADES:
-        upgrade()
+        refresh_schedule()  # the panel's own commands bring an older installed engine up to date
     if args.command == "forks":
-        refresh_schedule()
         return list_forks(args.json)
     if args.command == "run":
         return run(args.dry_run, args.fork, args.now, args.verbose)
