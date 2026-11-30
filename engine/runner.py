@@ -258,8 +258,9 @@ def use(target: str, say: Callable[[str], None]) -> int:
 def call(target: str, args: List[str], data: Optional[bytes] = None, stream: bool = False,
          detach: bool = False) -> Tuple[int, str]:
     """The runner's engine with these arguments, each shell-quoted. An engine there of another version than this one
-    is replaced first, so that a plugin update reaches the runner; `detach` starts it as a transient user unit."""
-    start = "systemd-run --user --collect --quiet -- " if detach else ""
+    is replaced first, so that a plugin update reaches the runner; `detach` runs it as a transient user unit, which outlives the ssh connection, and waits for it to end, so that
+    the panel refreshes when the run is done."""
+    start = "systemd-run --user --collect --quiet --wait -- " if detach else ""
     script = (
         f'd={FOLDER}; [ "$(cat "$d/VERSION" 2>/dev/null)" = {shlex.quote(version())} ] || exit {STALE}; '
         f'exec {start}"$d/{config.NAME}" {" ".join(shlex.quote(arg) for arg in args)}'

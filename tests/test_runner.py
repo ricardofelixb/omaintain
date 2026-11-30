@@ -248,7 +248,7 @@ class Forwarding(RunnerCase):
         self.assertEqual(self.main("run", "--fork", "me/app", "--now"), 0, self.err.getvalue())
         started = self.log(self.vps, "systemd-run")
         self.assertEqual(len(started), 1)
-        self.assertTrue(started[0].startswith("--user --collect --quiet -- "))
+        self.assertTrue(started[0].startswith("--user --collect --quiet --wait -- "))
         self.assertTrue(started[0].endswith("/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance run --fork me/app --now"))
 
     def test_an_older_engine_there_is_replaced_before_the_command_runs(self):
