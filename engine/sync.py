@@ -12,7 +12,7 @@ is without them. The checks that count are the ones the default branch's protect
 a slow or flaky job that isn't required runs and shows, but holds nothing up. Without required checks every check run
 counts. A workflow GitHub turned off is a warning.
 
-Each fork's settings choose its steps: `sync` (open the sync PR), `merge` (merge it once its checks pass), `tags`
+The settings choose each fork's steps: `sync` (open the sync PR), `merge` (merge it once its checks pass), `tags`
 (push the next calendar tag once the default branch's checks pass) and `agent` (claim upstream conflicts). With
 `sync` off an open PR is still tended; with `merge` off it is left for the user.
 
@@ -119,7 +119,7 @@ class Job:
     ) -> None:
         self.fork, self.work, self.dry, self.say, self.warn_line = fork, work, dry, say, warn
         self.force = force  # sync now: the sync is due, and an open branch takes upstream's news at once
-        self.settings = {**config.SETTINGS, **(settings or {})}  # which steps the fork gets
+        self.settings = {**config.SETTINGS, **(settings or {})}  # which steps the forks get
         self.sync_every = sync_every
         self.verbose = verbose  # say which steps a setting skipped
         self.base = ""  # the fork's default branch
@@ -133,7 +133,7 @@ class Job:
         self.say(f"{self.fork.slug}: {line}")
 
     def skipped(self, setting: str, what: str) -> bool:
-        """Whether the fork's setting is off; with --verbose, a line says the step was skipped."""
+        """Whether the setting is off; with --verbose, a line says the step was skipped."""
         if self.settings[setting]:
             return False
         if self.verbose:
@@ -903,7 +903,7 @@ def run_forks(
             try:
                 if not dry and review.load(slug):  # a reboot or a lost wrapper left the loop where it was
                     review.advance(slug, tell, spawn, lambda: now().timestamp())
-                chosen, days = config.settings(slug), config.cadence()["syncEveryDays"]
+                chosen, days = config.settings(), config.cadence()["syncEveryDays"]
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
                     job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, days, verbose)
                     try:

@@ -4,8 +4,10 @@ checks pass.
 
   omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
   omarchy-fork-maintenance enable|disable <slug>   switch a fork on or off; the first on starts the schedule
-  omarchy-fork-maintenance set <slug> <sync|merge|tags|agent> <on|off>
-                                                   choose what the maintenance does with a switched-on fork
+  omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>
+                                                   choose what the maintenance does with the switched-on forks
+  omarchy-fork-maintenance set <slug> update-command '<command>'|none
+                                                   what runs in each copy of that fork after it updated
   omarchy-fork-maintenance set-cadence [--sync-days N] [--run-hours H]
                                                    days between upstream syncs (1-30), hours between runs
                                                    (1, 2, 3, 4, 6, 8, 12, 24); moves the timer
@@ -72,9 +74,8 @@ def parser() -> argparse.ArgumentParser:
     forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
     for name in ("enable", "disable"):
         commands.add_parser(name, allow_abbrev=False, help=f"{name} a fork").add_argument("slug")
-    setting = commands.add_parser("set", allow_abbrev=False, help="choose what a fork gets")
-    for argument in ("slug", "setting", "value"):
-        setting.add_argument(argument)
+    setting = commands.add_parser("set", allow_abbrev=False, help="choose what the forks get, or a fork's update command")
+    setting.add_argument("words", nargs="+", metavar="WORD", help="<setting> <on|off>, or <slug> update-command <command>")
     cadence = commands.add_parser("set-cadence", allow_abbrev=False, help="how often syncs and runs happen")
     cadence.add_argument("--sync-days", metavar="N", help="days between upstream syncs, 1 to 30")
     cadence.add_argument("--run-hours", metavar="H", help="hours between runs: 1, 2, 3, 4, 6, 8, 12 or 24")
@@ -191,20 +192,21 @@ def refuse(problem: str) -> int:
     return 2
 
 
-def choose(slug: str, name: str, value: str) -> int:
-    """`set`: one setting of a fork the config holds, answered with all of its settings."""
-    if name == "update-command":
-        try:
-            config.set_update_command(slug, "" if value == "none" else value)
-            print(json.dumps({"slug": slug, "settings": config.settings(slug), "updateCommand": config.update_command(slug)}))
-        except config.ConfigError as error:
-            return refuse(str(error))
-        return 0
-    if value not in ("on", "off"):
-        return refuse(f"{value} is not on or off")
+def choose(words: List[str]) -> int:
+    """`set`: one setting for all forks, answered with all of them; or the update command of a fork the config holds."""
     try:
-        config.set_setting(slug, name, value == "on")
-        print(json.dumps({"slug": slug, "settings": config.settings(slug)}))
+        if len(words) == 3 and words[1] == "update-command":
+            slug, command = words[0], words[2]
+            config.set_update_command(slug, "" if command == "none" else command)
+            print(json.dumps({"slug": slug, "updateCommand": config.update_command(slug)}))
+            return 0
+        if len(words) != 2:
+            return refuse("say a setting and on or off (the settings are for all forks), or a fork, update-command and its command")
+        name, value = words
+        if value not in ("on", "off"):
+            return refuse(f"{value} is not on or off")
+        config.set_setting(name, value == "on")
+        print(json.dumps({"settings": config.settings()}))
     except config.ConfigError as error:
         return refuse(str(error))
     return 0
@@ -661,7 +663,7 @@ def main(argv: List[str]) -> int:
     if args.command == "run":
         return run(args.dry_run, args.fork, args.now, args.verbose)
     if args.command == "set":
-        return choose(args.slug, args.setting, args.value)
+        return choose(args.words)
     if args.command == "set-cadence":
         return cadence(args.sync_days, args.run_hours)
     if args.command == "set-agent":

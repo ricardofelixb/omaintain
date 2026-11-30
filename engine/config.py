@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 NAME = "omarchy-fork-maintenance"
 VERSION = 1
-SETTINGS = {"sync": True, "merge": True, "tags": False, "agent": True}  # what each fork does, until the user says otherwise
+SETTINGS = {"sync": True, "merge": True, "tags": False, "agent": True}  # what the forks get, until the user says otherwise
 SYNC_DAYS = (1, 30)  # the days between upstream syncs the user may choose
 RUN_HOURS = (1, 2, 3, 4, 6, 8, 12, 24)  # the hours between runs: each maps onto one OnCalendar expression
 DEFAULT_SYNC_DAYS = 7
@@ -102,6 +102,23 @@ def load() -> Dict[str, Any]:
         raise ConfigError(f"{path()} can't be read ({error}); fix or remove it") from None
     if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("forks"), dict):
         raise ConfigError(f"{path()} is not a version {VERSION} config; this engine leaves it as it is")
+    return migrated(data)
+
+
+def migrated(data: Dict[str, Any]) -> Dict[str, Any]:
+    """A config from before 0.10.0, when each fork held its own settings, with them as the one set for all forks: a
+    setting is on when any switched-on fork had it on, but tags only when every one had, as a fork with its own
+    release scheme shouldn't get calendar tags. The next save writes it so. A set the config already holds stays."""
+    entries = [entry for entry in data["forks"].values() if isinstance(entry, dict)]
+    if not any(SETTINGS.keys() & entry.keys() for entry in entries):
+        return data
+    on = [entry for entry in entries if entry.get("enabled") is True]
+    if on and not isinstance(data.get("settings"), dict):
+        had = {name: [e[name] if isinstance(e.get(name), bool) else default for e in on] for name, default in SETTINGS.items()}
+        data["settings"] = {name: (all if name == "tags" else any)(values) for name, values in had.items()}
+    for slug, entry in data["forks"].items():
+        if isinstance(entry, dict):
+            data["forks"][slug] = {key: value for key, value in entry.items() if key not in SETTINGS}
     return data
 
 
@@ -110,10 +127,10 @@ def enabled_slugs() -> List[str]:
     return sorted(slug for slug, entry in forks.items() if isinstance(entry, dict) and entry.get("enabled") is True)
 
 
-def settings(slug: str) -> Dict[str, bool]:
-    """What a fork does: its settings, the default for each the config doesn't hold."""
-    entry = load()["forks"].get(slug)
-    held = entry if isinstance(entry, dict) else {}
+def settings() -> Dict[str, bool]:
+    """What the switched-on forks get, all of them alike: the default for each setting the config doesn't hold."""
+    held = load().get("settings")
+    held = held if isinstance(held, dict) else {}
     return {name: held[name] if isinstance(held.get(name), bool) else default for name, default in SETTINGS.items()}
 
 
@@ -308,7 +325,7 @@ def save(data: Dict[str, Any]) -> None:
 
 
 def set_enabled(slug: str, enabled: bool) -> None:
-    """Switch a fork on or off, keeping everything else the config holds, its settings included."""
+    """Switch a fork on or off, keeping everything else the config holds."""
     with transaction():
         data = load()
         entry = data["forks"].get(slug)
@@ -316,15 +333,13 @@ def set_enabled(slug: str, enabled: bool) -> None:
         save(data)
 
 
-def set_setting(slug: str, name: str, on: bool) -> None:
-    """Change one setting of a fork the config holds."""
+def set_setting(name: str, on: bool) -> None:
+    """Change one setting, for all forks."""
     if name not in SETTINGS:
         raise ConfigError(f"{name} is not a setting; the settings are {', '.join(SETTINGS)}")
     with transaction():
         data = load()
-        if not isinstance(data["forks"].get(slug), dict):
-            raise ConfigError(f"{slug} is not switched on yet; switch it on first")
-        data["forks"][slug] = {**settings(slug), **data["forks"][slug], name: on}
+        data["settings"] = {**settings(), name: on}
         save(data)
 
 
