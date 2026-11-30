@@ -2,7 +2,7 @@ story_id: e01s02
 title: Merge the sync PR when its checks pass, on a schedule
 spec: e01s02-merge-on-checks-and-schedule.md
 repo: omarchy-fork-maintenance
-status: failing
+status: passing
 bcps: 5
 tasks:
   - id: 1
@@ -31,5 +31,5 @@ tasks:
     verify: systemctl --user is-enabled omarchy-fork-maintenance.timer
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
