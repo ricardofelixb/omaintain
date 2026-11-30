@@ -1,0 +1,70 @@
+feature_name: omarchy-fork-maintenance conflict review
+core_value: >-
+  Every user's conflict merge is checked by a second agent before it can merge, with findings sent back to the
+  resolver until the review is clean, and each role runs the harness and model the user picks, so nobody needs an
+  external implement-and-review job to trust an unattended merge.
+summary: |
+  A follow-up to e01 (omarchy-fork-maintenance). e01 ships only the resolver and trusts its word on its merge; e02
+  builds a light, harness-neutral implement-and-review loop into the plugin: a resolver merges, a reviewer checks,
+  findings go back until clean.
+
+  After the resolving agent pushes its merge onto the claim, the engine starts a reviewer with a shipped, editable
+  review prompt; the reviewer writes a verdict file whose first line is `VERDICT: clean` or `VERDICT: findings`.
+  Findings go back to the resolver as a new run in the same clone, then the review runs again, up to a round cap
+  (3). Only a clean verdict lets the draft PR go ready and merge under e01's rules; at the cap, with no verdict, or
+  when an agent stops without pushing, the PR stays a draft and the fork needs the user, with the open findings.
+  The loop spans scheduled runs, is woken by each agent's exit rather than by polling, runs one agent at a time per
+  fork, and stays safe when two machines run the maintenance.
+
+  Plug and play: harnesses are detected, and the user picks the model and the effort or thinking level for the
+  resolver and, when the optional review switch is on, for the reviewer. Each preset passes them with that harness's
+  own flags; unset means the harness's default. The panel lists the models a harness can list itself, else takes a
+  typed name, and offers the effort levels the harness supports, with no effort field where it has none.
+in_scope:
+  - id: IS-1
+    item: Review loop after the resolving agent pushes - shipped editable review prompt, verdict file, findings back
+      to the resolver, round cap, needs-you on cap, no verdict or no push; review switch on by default and a
+      reviewer harness or custom command of its own; loop state across runs, shown in the panel
+    story: e02s01
+  - id: IS-2
+    item: Model and effort choice for the resolver and the reviewer - each preset's own model and effort flags,
+      harness defaults when unset, models listed by the harnesses that can list them, else typed, effort levels the
+      harness supports, no effort field where it has none
+    story: e02s02
+out_of_scope:
+  - item: Per fork review settings or per fork agents
+    why: One switch and one reviewer for all forks keeps the settings card small; e01 already chose one agent for all
+      forks.
+  - item: The reviewer fixing the merge itself
+    why: The reviewer only judges; fixes stay the resolver's, so one agent at a time touches the branch.
+  - item: Reviewing merges the user or upstream made by hand, or the weekly sync PR without a conflict
+    why: Only an agent's unattended merge needs a second opinion; a clean merge is git's and its checks decide.
+  - item: Writing a harness's own settings files to reach a control its command line lacks (Gemini CLI thinking)
+    why: The plugin passes flags only; another tool's config stays the user's.
+  - item: Killing an agent that overruns
+    why: The engine only reports it as needing the user; stopping another tool's process unasked is not this plugin's
+      call.
+constraints:
+  - Do not edit the e01 capsule; e02 relies on everything in e01s01 to e01s08 and lands before e01s09 (the removal
+    from the previous fork script).
+  - Harness-neutral and publishable; no external job or orchestrator is needed or assumed.
+  - React to events where possible - an agent's exit wakes the loop; the scheduled run is only the fallback.
+  - GitHub stays the lock between machines; a second runner must not ready or merge a draft still under review.
+  - No secrets in config; credentials stay with gh and the chosen agents.
+  - About 400 changed lines per story, tests aside.
+success_criteria:
+  - >-
+    A conflict claimed for an agent is merged only after a reviewer's clean verdict on the pushed head, and a merge
+    the reviewer keeps finding fault with stays a draft PR listed as needing the user with the findings.
+  - The panel shows each fork's loop as resolving, reviewing round N of M, or needs you.
+  - >-
+    With only gh and one harness logged in, a user picks the model and effort for the resolver and, with the review
+    switch on, for the reviewer, from what the detected harness supports, and every run uses them.
+references:
+  - specs/epics/e01-fork-maintenance/ (in the e01 job's worktree while e01 is in progress)
+  - the previous fork script's conflict task (today's agent task)
+  - code.claude.com/docs/en/cli-reference (`--model`; no model listing, anthropics/claude-code#12612 open)
+  - codex `exec --help` (`-m, --model`), `codex debug models` (JSON catalog)
+  - pi `--help` (`--model`, `--list-models`)
+  - agy `--help` (`--model`, `agy models`)
+  - google-gemini/gemini-cli#29880 (`gemini models`, v0.67.0) and its `-m, --model`

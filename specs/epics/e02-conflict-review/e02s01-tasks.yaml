@@ -1,0 +1,57 @@
+story_id: e02s01
+title: A second agent reviews the conflict merge before it can merge
+spec: e02s01-review-loop.md
+repo: omarchy-fork-maintenance
+status: failing
+bcps: 8
+tasks:
+  - id: 1
+    description: Failing state machine tests - clean first time, findings then clean, cap, no verdict, never pushes, overrun, moved head, new claim, comment once
+    verify: python3 -I -m unittest discover -s tests -p 'test_review.py' -v
+    risk: P0
+    security: high
+    status: failing
+    allure: { severity: critical, categories: [engine, review] }
+  - id: 2
+    description: engine/review.py step, advance, per fork lock, done detection and the exit wrapper
+    verify: python3 -I -m unittest discover -s tests -p 'test_review.py' -v
+    risk: P0
+    security: high
+    status: failing
+    allure: { severity: critical, categories: [engine, review] }
+  - id: 3
+    description: Merge gate - review-on drafts readied only by the claimer's clean loop, on any machine
+    verify: python3 -I -m unittest discover -s tests -p 'test_claim.py' -v
+    risk: P0
+    security: high
+    status: failing
+    allure: { severity: critical, categories: [engine, merge] }
+  - id: 4
+    description: Resolver and reviewer prompts, findings section, conventions check, review override and placeholders
+    verify: python3 -I -m unittest discover -s tests -p 'test_review.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: high, categories: [prompt] }
+  - id: 5
+    description: Shipped review prompt is neutral and names both verdict lines
+    verify: >-
+      grep -q 'VERDICT: clean' prompts/review.md && grep -q 'VERDICT: findings' prompts/review.md && ! grep -niE 'claude|codex|antigravity|gemini|\bpi\b|orchestrat|ricardo' prompts/review.md
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [prompt] }
+  - id: 6
+    description: Review settings, status review field and kind, panel settings and loop line
+    verify: tests/run.sh
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [panel, settings] }
+  - id: 7
+    description: Live status carries a review field for every fork
+    verify: ./omarchy-fork-maintenance status --json | jq -e '.forks | all(has("review"))'
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [live] }
