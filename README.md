@@ -21,8 +21,8 @@ commits as a merge commit. You never clone or list anything yourself.
   branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
   The runner opens a new PR if it hasn't synced the fork or found it current since the latest slot. Merging a PR
   does not by itself count as servicing a slot.
-- A push restarts a PR's checks, so an open PR takes new upstream commits at the first scheduled slot after its push.
-  The fork's own new commits go on at once.
+- A push restarts a PR's checks, so once the runner services a slot, new upstream commits wait for the next slot.
+  A push to the PR doesn't count as servicing a slot. The fork's own new commits go on at once.
 - A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.
 - If another machine opens the sync PR in the instant between the engine's last check and its push, that PR can receive
   the newer upstream commits; it is the same sync content and nothing is lost or overwritten.

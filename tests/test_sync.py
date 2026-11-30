@@ -381,11 +381,11 @@ class Sync(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertIn("me/app: opened PR https://github.com/me/app/pull/1", self.said)
 
-    def test_a_pr_that_appears_before_the_push_keeps_its_branch_as_it_is(self):
+    def test_a_pr_that_appears_before_the_push_receives_the_due_sync(self):
         self.commit_to(self.upstream, "a.txt", "1")
         self.other_machine_pushes(self.upstream_tip())  # a sync branch, behind upstream by what comes next
         before = self.tip("sync/upstream")
-        self.commit_to(self.upstream, "b.txt", "2")
+        news = self.commit_to(self.upstream, "b.txt", "2")
         prepare = sync.Job.prepare
 
         def prepare_then_a_pr_appears(job):
@@ -394,8 +394,8 @@ class Sync(SyncCase):
 
         with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears):
             self.assertEqual(self.run_forks(), [])
-        self.assertEqual((self.tip("sync/upstream"), self.creates()), (before, []))
-        self.assertIn("me/app: new upstream commits wait for the next sync", self.said)  # a PR now open holds its branch
+        self.assertEqual(self.merge_parents("sync/upstream")[1:], [before, news])
+        self.assertEqual(self.creates(), [])  # the existing PR gets the update
 
     def test_a_pr_that_appears_before_the_first_push_leaves_the_branch_to_it(self):
         self.commit_to(self.upstream, "a.txt", "1")

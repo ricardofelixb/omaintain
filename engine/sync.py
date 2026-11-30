@@ -6,17 +6,15 @@ upstream is merged onto `sync/upstream` with a merge commit, never a rebase or a
 is opened. The runner records when it synced upstream or found nothing to sync, not when the PR merged.
 
 An open sync PR is merged, with a merge commit, once its checks passed. A push restarts a PR's checks and upstream
-lands many commits a day, so the PR merges as pushed: upstream's news go onto an open branch only at the next slot
-after its push, while the fork's own new commits go on at once, since the PR can't merge as the fork
-is without them. The checks that count are the ones the default branch's protection requires, when it requires any:
-a slow or flaky job that isn't required runs and shows, but holds nothing up. Without required checks every check run
-counts. A workflow GitHub turned off is a warning.
+lands many commits a day, so once a slot is serviced, new upstream commits wait for the next slot. The fork's own
+new commits go on at once, since the PR can't merge as the fork is without them. Only the checks required by the
+branch protection count, or all checks if none are required. A workflow GitHub turned off is a warning.
 
 The settings choose each fork's steps: `sync` (open the sync PR), `merge` (merge it once its checks pass), `tags`
 (push the next calendar tag once the default branch's checks pass) and `agent` (claim upstream conflicts). With
 `sync` off an open PR is still tended; with `merge` off it is left for the user.
 
-`force` (sync now) treats the sync as due, even if the slot was already serviced or the branch was just pushed.
+`force` (sync now) treats the sync as due, even if the slot was already serviced.
 
 Each run leaves a report, status.json, of what it said of each fork, saved after each one. Then, with "Update my
 machines after a merge" on, this machine's copies of the forks are brought to their heads (engine/copies.py), and
@@ -198,11 +196,11 @@ class Job:
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
         open_pr = live and bool(self.prs())
-        if not open_pr and (off or not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
+        due = self.force or self.due()
+        if not open_pr and (off or not news or not due):  # a branch left by a closed PR waits too
             if not news:
                 self.note_serviced()
             return self.log("nothing to sync")
-        held = open_pr and not self.force and self.held(tip)  # keep an open PR's checks
         if live and self.under_review(tip):
             return  # the claimer's review loop, or another machine's, has the branch
         claimed = self.claimed(tip) if live else None
@@ -211,11 +209,14 @@ class Job:
             return self.agent_works(tip, claimed[1])  # even forced, with its PR closed, and when upstream merges clean
         if open_pr and not claim and self.claimed_since(tip) is not None and self.young(tip):
             return  # its agent may still push: the branch isn't moved under it, and merge says it waits
+        # Don't retry a failed claim in the same slot. Ordinary pushes don't count as sync attempts.
+        claimed_this_slot = claimed is not None and claimed[1] >= self.slot.timestamp()
+        held = open_pr and not self.force and (not due or claimed_this_slot)
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if off and other == theirs:
                 break
-            if other == theirs and not claim and not self.force and (held or not self.due()):
+            if other == theirs and not claim and not due:
                 if news and not self.is_ancestor(theirs, "HEAD"):
                     self.log("new upstream commits wait for the next sync")
                 break  # a claim is still merged with upstream here, to see whether its conflicts hold
@@ -235,11 +236,6 @@ class Job:
             self.log("nothing to sync")
         if not news or (not off and self.is_ancestor(theirs, "HEAD")):
             self.note_serviced()
-
-    def held(self, tip: str) -> bool:
-        """Whether the open sync branch, at tip, was pushed since the slot, as far as this machine saw: upstream's
-        news wait for the next one, so that its checks aren't restarted every run."""
-        return self.first_seen(tip) >= self.slot
 
     def first_seen(self, sha: str) -> datetime.datetime:
         """When the sync branch was last pushed at sha, by GitHub's events or this machine's notes: now, when
@@ -284,8 +280,7 @@ class Job:
     def resolve(self, parent: str, files: List[str], news: int, held: bool) -> None:
         """Upstream and the fork changed the same lines: an agent merges them. The machine whose claim commit, on top of
         parent, lands on sync/upstream first opens the PR as a draft and starts the agent; later runs wait for it.
-        On a branch pushed since the slot nothing is claimed anew: a claim older than CLAIM_WAIT is a warning, and
-        stays one while upstream hasn't moved; from the next slot on a new upstream commit claims again."""
+        An older claim is a warning until upstream moves and the slot allows another attempt."""
         theirs = self.rev(f"upstream/{self.theirs}")
         shown = ", ".join(map(agents.printable, files[:5])) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
         tip = self.rev(f"origin/{BRANCH}")
