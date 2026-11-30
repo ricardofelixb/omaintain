@@ -154,8 +154,8 @@ def copy_engine(target: str) -> None:
     remote(target, COPY, "install the engine", engine_tar())
 
 
-def hand_over(target: str) -> bool:
-    """This machine's config and its instructions override to a target that has no config; True when it took them."""
+def hand_over(target: str) -> str:
+    """This machine's config and its instructions override to a target that has no config; what it took."""
     try:
         with open(config.path()) as f:
             held: Any = json.load(f)
@@ -164,11 +164,13 @@ def hand_over(target: str) -> bool:
     except (OSError, ValueError) as error:
         raise Error(f"{config.path()} can't be read ({error})") from None
     payload = json.dumps({"config": held, "instructions": agents.own_instructions() or None}).encode()
-    return remote(target, f"{ENTRY} runner receive", "receive the config", payload).endswith("received")
+    answer = remote(target, f"{ENTRY} runner receive", "receive the config", payload).splitlines()
+    return answer[-1] if answer else ""
 
 
 def receive(raw: bytes) -> str:
-    """`runner receive`, on the runner: the config and instructions sent, kept only when this machine has no config."""
+    """`runner receive`, on the runner: the config and instructions sent, kept only when this machine has no config.
+    Says what it took: `config`, `instructions`, both, `nothing`, or `kept` when it has a config of its own."""
     try:
         payload = json.loads(raw)
         held, text = payload.get("config"), payload.get("instructions")
@@ -180,11 +182,14 @@ def receive(raw: bytes) -> str:
         if held is not None and (not isinstance(held, dict) or held.get("version") != config.VERSION
                                  or not isinstance(held.get("forks"), dict)):
             raise Error(f"the config sent is not a version {config.VERSION} config")
-        if isinstance(text, str) and text.strip() and not agents.own_instructions():
-            agents.put_instructions(text)  # even with no config sent: the user's instructions come before any fork
+        took = []
         if held is not None:
             config.save(held)
-    return "received"
+            took.append("config")
+        if isinstance(text, str) and text.strip() and not agents.own_instructions():
+            agents.put_instructions(text)  # even with no config sent: the user's instructions come before any fork
+            took.append("instructions")
+    return " and ".join(took) or "nothing"
 
 
 def stop_here() -> None:
@@ -234,7 +239,11 @@ def use(target: str, say: Callable[[str], None]) -> int:
     try:
         copy_engine(target)
         say(f"copied engine {version()} to {target}")
-        say(f"sent this machine's config to {target}" if hand_over(target) else f"{target} keeps its own config")
+        took = hand_over(target)
+        if took == "kept":
+            say(f"{target} keeps its own config")
+        elif took != "nothing":
+            say(f"sent this machine's {took} to {target}")
         say(f"{target}: {remote(target, f'{ENTRY} schedule install', 'install the schedule')}")
         code, user = ssh(target, LINGER)
         if code == UNREACHABLE:
