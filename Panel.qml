@@ -441,9 +441,9 @@ Panel {
             // The engine's words are shown as they come, never as rich text.
             Text {
               textFormat: Text.PlainText
-              visible: forks.error !== ""
+              visible: text !== ""
               width: parent.width
-              text: forks.error
+              text: forks.error || (forks.settingFailed ? forks.settingNote : "")
               color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall

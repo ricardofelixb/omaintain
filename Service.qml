@@ -14,7 +14,8 @@ Item {
     property string status: ""
     property string message: ""
     property string login: ""
-    property var forks: []
+    property var savedForks: []
+    readonly property var forks: Model.withSwitches(savedForks, switches)
     property string error: ""
     property string syncingSlug: ""
     // What the switched-on forks get, all alike (sync, merge, tags, agent; null until status said), the cadence, and
@@ -66,6 +67,7 @@ Item {
     // Which control the change in flight came from (setting, fork, cadence, updates or agent), so that its answer
     // shows beside it.
     property string changeTarget: ""
+    property string changeRunner: ""
     // Changes asked for while another command runs, run in order after it: a model then an effort picked fast both land.
     property var changeQueue: []
     property bool changing: false  // from its start to its answer: `running` turns true only once the process starts
@@ -141,10 +143,12 @@ Item {
         unreachable = false;
         remoteBadge = 0;
         skillsDue = true;
-        forks = [];
+        savedForks = [];
         status = "";
         message = "";
         error = "";
+        settingNote = "";
+        settingFailed = false;
         forgetListings();
         changeQueue = [];  // asked of the machine before
         switchQueue = [];
@@ -197,7 +201,7 @@ Item {
             status = data.state;
             message = String(data.message || "");
             login = String(data.login || "");
-            forks = Model.withSwitches(Model.keepState(forks, data.forks), switches);
+            savedForks = Model.keepState(savedForks, data.forks);
             if (data.settings !== undefined && !settingPending)  // one flipped since shows as flipped
                 settings = data.settings;
             if (data.cadence !== undefined)
@@ -240,7 +244,6 @@ Item {
         const flipped = Object.assign({}, switches);
         flipped[slug] = on;
         switches = flipped;
-        forks = Model.withSwitches(forks, switches);
         switchQueue = switchQueue.concat([{ slug: slug, on: on }]);
         nextSwitch();
     }
@@ -259,21 +262,35 @@ Item {
     function switched(exitCode, words) {
         const done = switching;
         switching = null;
+        if (switchedRunner === runner) {
+            if (exitCode === 0) {
+                const saved = {};
+                saved[done.slug] = done.on;
+                savedForks = Model.withSwitches(savedForks, saved);
+            } else {
+                error = words || "Could not change the switch.";
+            }
+        }
         const later = switchQueue.some(function(next) { return next.slug === done.slug; });
         if (!later) {
             const left = Object.assign({}, switches);
             delete left[done.slug];
             switches = left;
         }
-        if (exitCode !== 0) {
-            error = words || "Could not change the switch.";
-            if (!later) {
-                const back = {};
-                back[done.slug] = !done.on;
-                forks = Model.withSwitches(forks, back);
-            }
-        }
         Qt.callLater(root.continueChanges);
+    }
+
+    // A refused setting must not let a new fork run with the old one. Disabling forks is still safe.
+    function cancelEnables() {
+        const kept = switchQueue.filter(function(next) { return !next.on; });
+        if (kept.length === switchQueue.length)
+            return false;
+        const left = {};
+        for (const next of kept)
+            left[next.slug] = false;
+        switchQueue = kept;
+        switches = left;
+        return true;
     }
 
     function continueChanges() {
@@ -301,6 +318,7 @@ Item {
         const target = changeQueue[0].target;
         changeQueue = changeQueue.slice(1);
         changeTarget = target;
+        changeRunner = runner;
         pending = ({ exit: null, out: null, err: null });
         note(target, { failed: false, note: "" });
         settingProcess.command = [helperPath()].concat(command);
@@ -314,6 +332,10 @@ Item {
         let answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
         pending = ({ exit: null, out: null, err: null });
         changing = false;
+        if (changeRunner !== runner) {
+            Qt.callLater(root.continueChanges);
+            return ;
+        }
         if (answer.failed) {
             // The same control's later changes were picked against the refused one: drop them, say so, and keep its
             // reason on show. Other controls' changes go on.
@@ -321,6 +343,8 @@ Item {
             if (kept.length < changeQueue.length)
                 answer = { failed: true, note: answer.note + " (the changes after it were not made)" };
             changeQueue = kept;
+            if (changeTarget === "setting" && cancelEnables())
+                answer.note += "\nQueued forks were not switched on.";
         }
         note(changeTarget, answer);
         if (!answer.failed && answer.settings)
