@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from engine import github, seen, sync
+from engine import config, github, seen, sync
 
 PARALLEL = 6
 CONFLICT = "upstream conflicts with the fork in"  # how a run words a conflict, see sync.Job.merge_in
@@ -40,8 +40,9 @@ def observe(slug: str, sha: str) -> datetime.datetime:
 
 
 def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
-    """The open sync PR with the state of its checks (passed, failed, pending, none without any that count, or
-    unknown when GitHub can't say); None when there is none or the list can't be read."""
+    """The open sync PR with the state of its checks (passed, or ready when passed with the fork's merge setting off,
+    failed, pending, none without any that count, or unknown when GitHub can't say); None when there is none or the
+    list can't be read."""
     try:
         prs = job.prs()
     except sync.Failed:
@@ -56,6 +57,8 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     except sync.Failed:
         return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": "unknown", "failed": []}
     checks = "none" if state == "missing" or (state == "passed" and not runs) else state
+    if checks == "passed" and not job.settings["merge"]:
+        checks = "ready"  # passed, and the user's to merge
     return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": checks, "failed": failed}
 
 
@@ -86,15 +89,15 @@ def needs_you(pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]]) -> L
 def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     """What GitHub and the last run say of one switched-on fork."""
     slug, parent, branch = str(fork["slug"]), str(fork["parent"]), str(fork["defaultBranch"])
-    away, pr = None, None
+    away, pr, chosen = None, None, config.settings(slug)
     if parent and branch and not fork["archived"]:
         away = behind(slug, branch, parent)
-        job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None)
+        job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None, settings=chosen)
         job.base = branch
         job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
         pr = pull_request(job)
     last = last_run(report, slug)
-    return {"behind": away, "pr": pr, "lastRun": last, "needsYou": needs_you(pr, last)}
+    return {"behind": away, "pr": pr, "lastRun": last, "needsYou": needs_you(pr, last), "settings": chosen}
 
 
 def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
@@ -104,7 +107,8 @@ def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
         states = dict(zip((str(fork["slug"]) for fork in on), pool.map(lambda fork: fork_state(fork, report), on)))
     forks = [{**fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
     total = sum(len(state["needsYou"]) for state in states.values())
-    return {**answer, "forks": forks, "needsYouTotal": total}
+    cadence = {"cadence": config.cadence()} if answer["state"] == "ok" else {}
+    return {**answer, "forks": forks, "needsYouTotal": total, **cadence}
 
 
 def line(fork: Dict[str, Any]) -> str:

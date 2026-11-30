@@ -69,7 +69,8 @@ class Settings(SettingsCase):
 
     def test_set_answers_with_the_forks_settings(self):
         self.assertEqual(self.main("set", "me/app", "sync", "off"), 0)
-        self.assertEqual(json.loads(self.out.getvalue()), {"slug": "me/app", "settings": {"sync": False, "merge": True, "tags": False}})
+        settings = {"sync": False, "merge": True, "tags": False}
+        self.assertEqual(json.loads(self.out.getvalue()), {"slug": "me/app", "settings": settings})
 
     def test_set_refuses_what_it_does_not_know_with_one_line_and_exit_2(self):
         for argv in (("me/app", "agent", "on"), ("me/app", "tags", "maybe"), ("me/other", "tags", "on")):

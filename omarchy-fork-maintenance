@@ -4,7 +4,12 @@ checks pass.
 
   omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
   omarchy-fork-maintenance enable|disable <slug>   switch a fork on or off; the first on starts the schedule
-  omarchy-fork-maintenance run [--dry-run] [--fork <slug> [--now]]
+  omarchy-fork-maintenance set <slug> <sync|merge|tags> <on|off>
+                                                   choose what the maintenance does with a switched-on fork
+  omarchy-fork-maintenance set-cadence [--sync-days N] [--run-hours H]
+                                                   days between upstream syncs (1-30), hours between runs
+                                                   (1, 2, 3, 4, 6, 8, 12, 24); moves the timer
+  omarchy-fork-maintenance run [--dry-run] [--verbose] [--fork <slug> [--now]]
                                                    tend the switched-on forks (or the one named) now; --now
                                                    syncs that fork at once, whatever the week says
   omarchy-fork-maintenance status [--json]         per switched-on fork: behind upstream, sync PR, last run, what
@@ -34,7 +39,14 @@ def parser() -> argparse.ArgumentParser:
     forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
     for name in ("enable", "disable"):
         commands.add_parser(name, allow_abbrev=False, help=f"{name} a fork").add_argument("slug")
+    setting = commands.add_parser("set", allow_abbrev=False, help="choose what a fork gets")
+    for argument in ("slug", "setting", "value"):
+        setting.add_argument(argument)
+    cadence = commands.add_parser("set-cadence", allow_abbrev=False, help="how often syncs and runs happen")
+    cadence.add_argument("--sync-days", metavar="N", help="days between upstream syncs, 1 to 30")
+    cadence.add_argument("--run-hours", metavar="H", help="hours between runs: 1, 2, 3, 4, 6, 8, 12 or 24")
     run = commands.add_parser("run", allow_abbrev=False, help="tend the switched-on forks now")
+    run.add_argument("--verbose", action="store_true", help="say which steps a setting skipped")
     run.add_argument("--dry-run", action="store_true", help="clone and merge, but only say what would be pushed")
     run.add_argument("--fork", metavar="SLUG", help="tend only this fork")
     run.add_argument("--now", action="store_true", help="with --fork: sync it now, without waiting for the week")
@@ -94,7 +106,46 @@ def switch(slug: str, on: bool) -> int:
     return 2
 
 
-def tend(dry: bool, only: Optional[str], now: bool) -> int:
+def refuse(problem: str) -> int:
+    print(github.redact(problem), file=sys.stderr)
+    return 2
+
+
+def choose(slug: str, name: str, value: str) -> int:
+    """`set`: one setting of a fork the config holds, answered with all of its settings."""
+    if value not in ("on", "off"):
+        return refuse(f"{value} is not on or off")
+    try:
+        config.set_setting(slug, name, value == "on")
+        print(json.dumps({"slug": slug, "settings": config.settings(slug)}))
+    except config.ConfigError as error:
+        return refuse(str(error))
+    return 0
+
+
+def whole(text: Optional[str]) -> Optional[int]:
+    """A cadence value from the command line: None when absent."""
+    if text is not None and not text.isdigit():
+        raise config.ConfigError(f"{text} is not a whole number")
+    return None if text is None else int(text)
+
+
+def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
+    """`set-cadence`: validated and saved, then the timer rewritten and restarted when its hours changed."""
+    try:
+        config.set_cadence(whole(sync_days), whole(run_hours))
+    except config.ConfigError as error:
+        return refuse(str(error))
+    print(json.dumps(config.cadence()))
+    try:
+        schedule.retime()
+    except schedule.Error as error:  # the values are saved; the timer is what to fix
+        print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
     try:
         slugs = config.enabled_slugs()
     except config.ConfigError as error:
@@ -103,7 +154,7 @@ def tend(dry: bool, only: Optional[str], now: bool) -> int:
     if only and only not in slugs:
         print(f"WARN {github.redact(only)}: not switched on", flush=True)
         return 1
-    warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now)
+    warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now, verbose)
     if slugs and not dry:
         try:
             schedule.refresh()
@@ -144,14 +195,14 @@ def wait_and_refresh() -> int:
     return 0
 
 
-def run(dry: bool, only: Optional[str], now: bool) -> int:
+def run(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
     """One run at a time on this machine: a run that finds another going says so and leaves it be."""
     try:
         with schedule.run_lock() as free:
             if not free:
                 print("another run is going", flush=True)
                 return 0
-            return tend(dry, only, now)
+            return tend(dry, only, now, verbose)
     except schedule.Error as error:
         print(f"WARN {github.redact(str(error))}", flush=True)
         return 1
@@ -189,7 +240,11 @@ def main(argv: List[str]) -> int:
         refresh_schedule()
         return list_forks(args.json)
     if args.command == "run":
-        return run(args.dry_run, args.fork, args.now)
+        return run(args.dry_run, args.fork, args.now, args.verbose)
+    if args.command == "set":
+        return choose(args.slug, args.setting, args.value)
+    if args.command == "set-cadence":
+        return cadence(args.sync_days, args.run_hours)
     if args.command == "status":
         return show_status(args.json)
     if args.command == "schedule":

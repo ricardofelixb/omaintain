@@ -38,13 +38,15 @@ def service_text() -> str:
     )
 
 
-def timer_text() -> str:
+def timer_text(hours: Optional[int] = None) -> str:
+    """The timer: a run every `hours` hours of the UTC day's clock (the setting's, unless given); 24 is `daily`."""
+    hours = hours or config.cadence()["runEveryHours"]
     return (
         "[Unit]\n"
-        "Description=Run omarchy-fork-maintenance every 6 hours\n"
+        f"Description=Run omarchy-fork-maintenance every {hours} hours\n"
         "\n"
         "[Timer]\n"
-        "OnCalendar=*-*-* 00/6:00:00\n"
+        f"OnCalendar={'daily' if hours == 24 else f'*-*-* 00/{hours}:00:00'}\n"
         "Persistent=true\n"
         "RandomizedDelaySec=900\n"
         "\n"
@@ -154,6 +156,13 @@ def keep(slugs: List[str]) -> None:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(unit_dir(), name))
         call("daemon-reload")
+
+
+def retime() -> None:
+    """The installed timer runs at the hours the config says now: rewritten, and restarted when it changed."""
+    if installed() and write_units():
+        call("daemon-reload")
+        call("restart", TIMER)
 
 
 def refresh() -> None:

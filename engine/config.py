@@ -64,7 +64,7 @@ def settings(slug: str) -> Dict[str, bool]:
 
 
 def cadence() -> Dict[str, int]:
-    """`syncEveryDays` and `runEveryHours`, for all forks; the default for one the config doesn't hold or holds wrong."""
+    """`syncEveryDays` and `runEveryHours`, for all forks; the default for one the config lacks or holds wrong."""
     data = load()
     days, hours = data.get("syncEveryDays"), data.get("runEveryHours")
     days_ok = type(days) is int and SYNC_DAYS[0] <= days <= SYNC_DAYS[1]
@@ -113,7 +113,8 @@ def set_cadence(sync_days: Optional[int], run_hours: Optional[int]) -> None:
     if sync_days is not None and not SYNC_DAYS[0] <= sync_days <= SYNC_DAYS[1]:
         raise ConfigError(f"syncs every {sync_days} days is not possible; choose {SYNC_DAYS[0]} to {SYNC_DAYS[1]}")
     if run_hours is not None and run_hours not in RUN_HOURS:
-        raise ConfigError(f"runs every {run_hours} hours is not possible; choose one of {', '.join(map(str, RUN_HOURS))}")
+        choices = ", ".join(map(str, RUN_HOURS))
+        raise ConfigError(f"runs every {run_hours} hours is not possible; choose one of {choices}")
     data = load()
     for key, value in (("syncEveryDays", sync_days), ("runEveryHours", run_hours)):
         if value is not None:
