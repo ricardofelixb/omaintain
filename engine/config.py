@@ -109,7 +109,7 @@ def rescheduled(data: Dict[str, Any]) -> Dict[str, Any]:
     writes it so. A schedule the config already holds stays."""
     days = data.pop("syncEveryDays", None)
     data.pop("runEveryHours", None)
-    if days == 1 and not isinstance(data.get("schedule"), dict):
+    if type(days) is int and days == 1 and not isinstance(data.get("schedule"), dict):
         data["schedule"] = {**SCHEDULE, "every": "day"}
     return data
 
