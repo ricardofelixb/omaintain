@@ -17,10 +17,11 @@ ShellRoot {
       reset()
       forks.setTuning(false, "--model", "too-long")  // refused, so the effort picked after it is not sent
       forks.setTuning(false, "--effort", "high")
-      forks.setSetting("demo", "auto-merge", false)  // another control's change still is
+      forks.setSetting("auto-merge", false)  // another control's change still is, and its switch has flipped
+      expect(forks.settings, { "auto-merge": false }, "a setting flips at once")
     },
     function() {
-      expect(calls(), ["set-agent --model too-long", "set demo auto-merge off", "status --json"],
+      expect(calls(), ["set-agent --model too-long", "set auto-merge off", "status --json"],
         "the changes after a refused one")
       expect([forks.agentFailed, forks.agentNote],
         [true, "model name is longer than 200 characters (the changes after it were not made)"], "the refusal")
@@ -38,9 +39,113 @@ ShellRoot {
     },
     function() {
       expect([forks.otherFailed, forks.otherNote], [true, "nogit: git is missing"], "a machine without git")
+      reset()
+      forks.settings = { sync: true, merge: true }
+      forks.setSetting("sync", false)  // two switches flipped faster than the first is saved
+      forks.setSetting("merge", false)
+      shown = []
+    },
+    function() {
+      expect(calls(), ["set sync off", "set merge off", "merge saved", "status --json"], "both settings")
+      expect(shown.filter(function(settings) { return settings.merge !== false }), [],
+        "a switch still to save stays flipped when the one before it is saved")
+      expect(forks.settings, { sync: false, merge: false }, "both saved")
+      reset()
+      forks.refresh(true)
+      forks.setSetting("merge", false)  // queued behind the listing
+      forks.setEnabled("owner/fork", true)
+    },
+    function() {
+      expect(calls(), ["status --json", "set merge off", "merge saved", "enable owner/fork", "status --json"],
+        "the fork waits for a setting queued behind the listing")
+      reset()
+      forks.setSetting("merge", false)  // starts before the fork is switched on
+      forks.setEnabled("owner/fork", true)
+    },
+    function() {
+      expect(calls(), ["set merge off", "merge saved", "enable owner/fork", "status --json"],
+        "the fork waits for a setting in flight")
+      reset()
+      forks.setEnabled("owner/first", true)
+      forks.setSetting("merge", false)
+      forks.setEnabled("owner/second", true)
+    },
+    function() {
+      expect(calls(), ["enable owner/first", "set merge off", "merge saved", "enable owner/second", "status --json"],
+        "a queued setting can run between fork switches")
+      reset()
+      forks.apply('{"state":"ok","forks":[{"slug":"owner/new","enabled":false},{"slug":"owner/kept","enabled":true}]}', "")
+      forks.setSetting("tags", false)
+      forks.setEnabled("owner/new", true)
+      forks.setEnabled("owner/kept", false)
+      forks.setEnabled("owner/kept", true)
+      shownForks = []
+    },
+    function() {
+      expect(calls(), ["set tags off", "disable owner/kept", "status --json"], "skip enables, not disables, after a refused setting")
+      expect(shownForks.some(function(rows) {
+        return rows.length === 2 && rows.every(function(fork) { return !fork.enabled })
+      }), true, "roll back the optimistic enables before the next listing")
+      expect([forks.settingFailed, forks.settingNote],
+        [true, "the runner vps is unreachable\nQueued forks were not switched on."], "explain why the enables were canceled")
+      reset()
+      forks.setSetting("merge", false)  // clear the preceding save failure before testing the fork itself
+    },
+    function() {
+      expect(forks.settingFailed, false, "a saved setting clears the previous failure")
+      reset()
+      forks.apply('{"state":"ok","forks":[{"slug":"owner/pending","enabled":false}]}', "")
+      forks.setEnabled("owner/pending", true)
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls(), ["enable owner/pending", "enable saved", "status --json"], "no sync before the enable is saved")
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls(), ["enable owner/pending", "enable saved", "status --json", "run --fork owner/pending --now", "status --json"],
+        "sync now works after the enable is saved")
+      since = calls().length  // keep the saved enable in the stand-in engine's log
+      forks.refresh(true)
+      forks.setSetting("merge", false)
+      expect(forks.canSync("owner/pending"), false, "disable sync while the setting is queued behind a listing")
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls().slice(since), ["status --json", "set merge off", "merge saved", "status --json"],
+        "no run with a setting still queued")
+      expect(forks.canSync("owner/pending"), true, "allow sync once the setting saves")
+      since = calls().length
+      forks.setSetting("tags", false)
+      expect(forks.canSync("owner/pending"), false, "disable sync while the setting is saving")
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(forks.canSync("owner/pending"), false, "keep sync disabled when the setting fails")
+      forks.syncNow("owner/pending")
+      forks.setSetting("tags", false)
+    },
+    function() {
+      expect(calls().slice(since), ["set tags off", "status --json", "set tags off", "status --json"],
+        "no run while saving or after the failed save")
+      expect(forks.canSync("owner/pending"), true, "allow sync after the retry saves")
+      since = calls().length
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls().slice(since), ["run --fork owner/pending --now", "status --json"], "sync now works after the retry")
     },
   ]
   property int step: 0
+  property int since: 0
+  property var shown: []  // each value the settings took since it was emptied
+  property var shownForks: []
+
+  Connections {
+    target: forks
+    function onSettingsChanged() { shown.push(forks.settings) }
+    function onForksChanged() { shownForks.push(forks.forks) }
+  }
   property var failures: []
 
   function calls() {

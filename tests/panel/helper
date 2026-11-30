@@ -1,11 +1,37 @@
 #!/bin/bash
 # Stands in for the engine in tests/panel/shell.qml: notes each command and answers it, refusing a model named "too-long".
+listing() {
+  if grep -qx 'enable saved' "$PANEL_TEST_CALLS"; then
+    echo '{"state":"ok","forks":[{"slug":"owner/pending","enabled":true}]}'
+  else
+    echo '{"state":"ok","forks":[]}'
+  fi
+}
+
 echo "$*" >> "$PANEL_TEST_CALLS"
-case "$1 $2 $3" in
+case "$*" in
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   set-agent*) sleep 0.5; echo '{"chosen": {"preset": "claude"}}' ;;
   "updates add vps") sleep 0.3; echo "vps added; vps: 1 copy updated" ;;
   "updates add nogit") echo "nogit: git is missing" >&2; exit 1 ;;
-  status*|forks*) echo '{"state": "ok", "forks": []}' ;;
+  "set sync off") sleep 0.3; echo '{"settings": {"sync": false, "merge": true}}' ;;  # saved before merge's turn
+  "set merge off")
+    sleep 0.3
+    echo "merge saved" >> "$PANEL_TEST_CALLS"
+    echo '{"settings": {"sync": false, "merge": false}}'
+    ;;
+  "set tags off")
+    sleep 0.3
+    if [[ $(grep -xc 'set tags off' "$PANEL_TEST_CALLS") == 1 ]]; then
+      echo "the runner vps is unreachable" >&2
+      exit 1
+    fi
+    echo '{"settings": {"sync": false, "merge": false, "tags": false}}'
+    ;;
+  "enable owner/first") sleep 0.3; echo '{}' ;;
+  "enable owner/pending") sleep 0.3; echo "enable saved" >> "$PANEL_TEST_CALLS"; listing ;;
+  "run --fork owner/pending --now") grep -qx 'enable saved' "$PANEL_TEST_CALLS" || { echo "not switched on" >&2; exit 1; } ;;
+  status*) sleep 0.3; listing ;;
+  forks*) echo '{"state": "ok", "forks": []}' ;;
   *) echo '{}' ;;
 esac

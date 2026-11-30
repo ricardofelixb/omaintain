@@ -30,13 +30,14 @@ Panel {
   }
 
   onOpenedChanged: {
-    forks.runStarted = false
     if (!opened) return
     forks.skillsDue = true
     forks.forgetListings()  // the Agent section lists the roles' models again
     forks.refresh(true)
     forks.loadMachines()
-    if (panelFlick) panelFlick.contentY = 0
+    view.flipped = false
+    root.expandedSlug = ""
+    frontFlick.contentY = 0
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
@@ -44,10 +45,114 @@ Panel {
 
   property bool resetConfirmOpen: false
   property bool resetReview: false  // the reset asked for is of the reviewer's instructions
+  property string expandedSlug: ""  // the fork whose strip is open under its row
   property string copiesSlug: ""  // the fork whose copies are listed one by one
   property bool foldersEditing: false
   property bool addingMachine: false  // "Add a machine" open: the tailnet's peers and an ssh host field
   property string findingsText: ""  // the review findings on show in their popup; empty while it is closed
+
+  // A switch with its name; what it does shows on hover.
+  component SettingRow: RowLayout {
+    id: setting
+    // Inline components don't see the panel's ids: it is handed in.
+    property var owner: null
+    property string title: ""
+    property string hint: ""
+    property bool checked: false
+    signal flipped()
+    spacing: Style.space(8)
+
+    HoverHandler { id: settingHover }
+
+    PanelToolTip {
+      visible: settingHover.hovered && setting.hint !== "" && setting.owner.backShown
+      text: setting.hint
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      Layout.fillWidth: true
+      text: setting.title
+      color: setting.owner.foreground
+      font.family: setting.owner.fontFamily
+      font.pixelSize: Style.font.bodySmall
+      elide: Text.ElideRight
+    }
+
+    ToggleSwitch {
+      checked: setting.checked
+      foreground: setting.owner.foreground
+      Layout.alignment: Qt.AlignVCenter
+      onToggled: setting.flipped()
+    }
+  }
+
+  // A role's harness: a preset found on the runner, the resolver's own (for the reviewer), or a custom command, which
+  // shows its field once picked.
+  component Harness: ColumnLayout {
+    id: harness
+    // Inline components don't see the panel's ids: it and its service are handed in.
+    property var service: null
+    property var owner: null
+    property bool forReview: false
+    property bool customPicked: false
+    readonly property var choices: !service ? [] : forReview ? Model.reviewChoices(service.review, service.agent)
+      : Model.agentChoices(service.agent)
+    readonly property string current: {
+      for (var i = 0; i < choices.length; i++)
+        if (choices[i].current) return choices[i].custom ? "custom" : choices[i].id
+      return ""
+    }
+    readonly property string customText: !service ? "" : forReview ? Model.reviewCustom(service.review)
+      : Model.customCommand(service.agent)
+    spacing: Style.space(4)
+
+    Dropdown {
+      id: harnessList
+      Layout.fillWidth: true
+      label: harness.forReview ? "Reviewer" : ""
+      showLabel: harness.forReview
+      fontFamily: harness.owner.fontFamily
+      value: harness.customPicked ? "custom" : harness.current
+      options: harness.choices.map(function(choice) {
+        return { value: choice.custom ? "custom" : choice.id, label: choice.title }
+      })
+      onChanged: function(value) {
+        harness.customPicked = value === "custom"
+        if (value !== "custom" && value !== harness.current) {
+          if (harness.forReview) harness.service.setReviewer(value)
+          else harness.service.setAgent(value)
+        }
+        harnessList.value = Qt.binding(function() { return harness.customPicked ? "custom" : harness.current })
+      }
+    }
+
+    TextField {
+      visible: harness.customPicked || harness.current === "custom"
+      Layout.fillWidth: true
+      text: harness.customText
+      placeholderText: harness.forReview ? "my-review --task {prompt} --verdict {verdict}" : "my-job --task {prompt} --files {files}"
+      color: harness.owner.foreground
+      font.family: harness.owner.fontFamily
+      font.pixelSize: Style.font.caption
+      onEditingFinished: {
+        if (text.trim() === "" || text === harness.customText) return
+        if (harness.forReview) harness.service.setCustomReviewer(text)
+        else harness.service.setCustomAgent(text)
+      }
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      visible: harness.customPicked || harness.current === "custom"
+      Layout.fillWidth: true
+      text: harness.forReview ? Model.REVIEW_PLACEHOLDERS : Model.PLACEHOLDERS
+      color: harness.owner.dim
+      font.family: harness.owner.fontFamily
+      font.pixelSize: Style.font.caption
+      wrapMode: Text.WordWrap
+    }
+  }
 
   // A role's model and effort, under its harness: lists of what the harness offers, a typed model where it lists none,
   // no effort where it has no effort control or the model carries its level; a custom command's {model} and {effort}.
@@ -64,7 +169,7 @@ Panel {
     readonly property string effort: role ? role.effort : ""
     readonly property var levels: Model.effortLevels(listing, model)
     visible: role !== null
-    spacing: Style.space(4)
+    spacing: Style.space(6)
 
     function pick(flag, value, current) {
       if (value !== (current || Model.DEFAULT)) tuning.service.setTuning(forReview, flag, value)
@@ -73,78 +178,68 @@ Panel {
     Text {
       textFormat: Text.PlainText
       visible: tuning.held === "listing"
-      text: "listing models…"
+      text: "Listing models…"
       color: tuning.owner.dim
       font.family: tuning.owner.fontFamily
       font.pixelSize: Style.font.caption
     }
 
-    RowLayout {
-      visible: tuning.listing !== null
+    SearchableDropdown {
+      id: modelList
+      visible: tuning.listing !== null && tuning.listing.listed
       Layout.fillWidth: true
-      spacing: Style.space(8)
-
-      SearchableDropdown {
-        id: modelList
-        visible: tuning.listing !== null && tuning.listing.listed
-        Layout.fillWidth: true
-        label: "Model"
-        fontFamily: tuning.owner.fontFamily
-        value: tuning.model || Model.DEFAULT
-        options: Model.modelOptions(tuning.listing, tuning.model)
-        onChanged: function(value) {
-          tuning.pick("--model", value, tuning.model)
-          modelList.value = Qt.binding(function() { return tuning.model || Model.DEFAULT })
-        }
+      label: "Model"
+      fontFamily: tuning.owner.fontFamily
+      value: tuning.model || Model.DEFAULT
+      options: Model.modelOptions(tuning.listing, tuning.model)
+      onChanged: function(value) {
+        tuning.pick("--model", value, tuning.model)
+        modelList.value = Qt.binding(function() { return tuning.model || Model.DEFAULT })
       }
+    }
 
-      ColumnLayout {
-        visible: tuning.listing !== null && !tuning.listing.listed
-        Layout.fillWidth: true
-        spacing: Style.space(2)
+    Text {
+      textFormat: Text.PlainText
+      visible: tuning.listing !== null && !tuning.listing.listed
+      text: "Model"
+      color: tuning.owner.dim
+      font.family: tuning.owner.fontFamily
+      font.pixelSize: Style.font.caption
+    }
 
-        TextField {
-          Layout.fillWidth: true
-          text: tuning.model
-          placeholderText: "Model name, passed to " + (tuning.role ? tuning.role.name : "") + " as is"
-          color: tuning.owner.foreground
-          font.family: tuning.owner.fontFamily
-          font.pixelSize: Style.font.caption
-          onEditingFinished: if (text.trim() !== tuning.model) tuning.pick("--model", text.trim() || Model.DEFAULT, tuning.model)
-        }
+    TextField {
+      visible: tuning.listing !== null && !tuning.listing.listed
+      Layout.fillWidth: true
+      text: tuning.model
+      placeholderText: "Default"
+      color: tuning.owner.foreground
+      font.family: tuning.owner.fontFamily
+      font.pixelSize: Style.font.caption
+      onEditingFinished: if (text.trim() !== tuning.model) tuning.pick("--model", text.trim() || Model.DEFAULT, tuning.model)
+    }
 
-        Flow {
-          Layout.fillWidth: true
-          spacing: Style.space(4)
+    ButtonGroup {
+      visible: tuning.listing !== null && !tuning.listing.listed && tuning.listing.suggestions.length > 0
+      options: tuning.listing !== null ? tuning.listing.suggestions : []
+      value: tuning.model
+      foreground: tuning.owner.foreground
+      fontFamily: tuning.owner.fontFamily
+      fontSize: Style.font.caption
+      focusable: false
+      onChanged: function(value) { tuning.pick("--model", value, tuning.model) }
+    }
 
-          Repeater {
-            model: tuning.listing !== null ? tuning.listing.suggestions : []
-
-            Button {
-              required property string modelData
-              text: modelData
-              bordered: tuning.model === modelData
-              foreground: tuning.owner.foreground
-              fontFamily: tuning.owner.fontFamily
-              fontSize: Style.font.caption
-              tooltipText: "Use " + modelData
-              onClicked: tuning.pick("--model", modelData, tuning.model)
-            }
-          }
-        }
-      }
-
-      Dropdown {
-        id: effortList
-        visible: tuning.levels.length > 0
-        label: "Effort"
-        fontFamily: tuning.owner.fontFamily
-        value: tuning.effort || Model.DEFAULT
-        options: Model.effortOptions(tuning.listing, tuning.model)
-        onChanged: function(value) {
-          tuning.pick("--effort", value, tuning.effort)
-          effortList.value = Qt.binding(function() { return tuning.effort || Model.DEFAULT })
-        }
+    Dropdown {
+      id: effortList
+      visible: tuning.listing !== null && tuning.levels.length > 0
+      Layout.fillWidth: true
+      label: "Effort"
+      fontFamily: tuning.owner.fontFamily
+      value: tuning.effort || Model.DEFAULT
+      options: Model.effortOptions(tuning.listing, tuning.model)
+      onChanged: function(value) {
+        tuning.pick("--effort", value, tuning.effort)
+        effortList.value = Qt.binding(function() { return tuning.effort || Model.DEFAULT })
       }
     }
 
@@ -229,6 +324,30 @@ Panel {
     }
   }
 
+  // The card: the forks on its front; behind it, which the gear turns it to, the settings for all forks in tabs.
+  QtObject {
+    id: view
+    property bool flipped: false
+    property string tab: "sync"
+
+    function show() {
+      backFlick.contentY = 0
+      flipped = true
+    }
+  }
+
+  // The list's rows stay while the same forks are listed in the same order, each reading its fork by slug, so that an
+  // open strip and what is being typed in it outlive a listing.
+  readonly property var listed: forks.status === "ok" ? Model.ordered(forks.forks) : []
+  property var rowSlugs: []
+  onListedChanged: {
+    var slugs = listed.map(function(fork) { return fork.slug })
+    if (slugs.join("\n") !== rowSlugs.join("\n")) rowSlugs = slugs
+  }
+
+  // Both sides of the card take hover, so a tooltip shows only on the side in view.
+  readonly property bool backShown: view.flipped
+
   KeyboardPanel {
     id: panel
     anchorItem: button
@@ -237,179 +356,248 @@ Panel {
     open: root.opened
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(440))
-    contentHeight: panel.fittedContentHeight(content.implicitHeight, Style.space(560))
+    contentHeight: panel.fittedContentHeight(view.flipped ? back.implicitHeight : front.implicitHeight, Style.space(560))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      onCloseRequested: if (root.resetConfirmOpen) root.resetConfirmOpen = false; else if (root.findingsText !== "") root.findingsText = ""; else root.close()
+      onCloseRequested: {
+        if (root.resetConfirmOpen) root.resetConfirmOpen = false
+        else if (root.findingsText !== "") root.findingsText = ""
+        else if (view.flipped) view.flipped = false
+        else if (Model.forkOf(root.listed, root.expandedSlug).enabled) root.expandedSlug = ""
+        else root.close()
+      }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) { if (text === "r" || text === "R") forks.refresh(true) }
 
-      Flickable {
-        id: panelFlick
+      Flipable {
+        id: card
         anchors.fill: parent
-        contentWidth: width
-        contentHeight: content.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        flickableDirection: Flickable.VerticalFlick
-        interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        Column {
-          id: content
-          width: panelFlick.width
-          spacing: Style.space(10)
+        transform: Rotation {
+          origin.x: card.width / 2
+          origin.y: card.height / 2
+          axis { x: 0; y: 1; z: 0 }
+          angle: view.flipped ? 180 : 0
+          Behavior on angle { NumberAnimation { duration: Style.duration(260); easing.type: Easing.InOutCubic } }
+        }
 
-          PanelHero {
-            width: parent.width
-            title: "Fork maintenance"
-            meta: Model.summary(forks.status, forks.forks)
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            iconComponent: Component {
-              Text {
-                textFormat: Text.PlainText
-                text: root.forkGlyph
-                color: forks.badgeCount > 0 ? root.urgent : root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.display
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
+        front: Flickable {
+          id: frontFlick
+          anchors.fill: parent
+          contentWidth: width
+          contentHeight: front.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+          Column {
+            id: front
+            width: frontFlick.width
+            spacing: Style.space(10)
+
+            PanelHero {
+              width: parent.width
+              title: "Fork maintenance"
+              meta: Model.summary(forks.status, forks.forks)
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              iconComponent: Component {
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.forkGlyph
+                  color: forks.badgeCount > 0 ? root.urgent : root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.display
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                }
+              }
+              trailingControl: Component {
+                PanelActionButton {
+                  iconText: "󰒓"
+                  tooltipText: "Settings"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: view.show()
+                }
               }
             }
-          }
 
-          // Which machine every view below reads.
-          Text {
-            textFormat: Text.PlainText
-            width: parent.width
-            text: Model.runnerText(forks.runnerName, forks.unreachable, forks.unreachableSince)
-            color: forks.unreachable ? root.urgent : root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.unreachable
+              width: parent.width
+              text: Model.runnerText(forks.runnerName, true, forks.unreachableSince)
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
 
-          // The engine's words are shown as they come, never as rich text.
-          Text {
-            textFormat: Text.PlainText
-            visible: forks.error !== ""
-            width: parent.width
-            text: forks.error
-            color: root.urgent
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bodySmall
-            wrapMode: Text.WordWrap
-          }
+            // The engine's words are shown as they come, never as rich text.
+            Text {
+              textFormat: Text.PlainText
+              visible: text !== ""
+              width: parent.width
+              text: forks.error || (forks.settingFailed ? forks.settingNote : "")
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
 
-          Text {
-            textFormat: Text.PlainText
-            visible: forks.status !== "ok" && forks.message !== ""
-            width: parent.width
-            text: forks.message
-            color: forks.status === "error" ? root.urgent : root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-            wrapMode: Text.WordWrap
-          }
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.status !== "ok" && forks.message !== ""
+              width: parent.width
+              text: forks.message
+              color: forks.status === "error" ? root.urgent : root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              wrapMode: Text.WordWrap
+            }
 
-          Button {
-            visible: forks.status === "logged-out"
-            text: "Sign in to GitHub"
-            bordered: true
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            tooltipText: "Opens gh auth login in a terminal"
-            onClicked: forks.signIn()
-          }
+            Button {
+              visible: forks.status === "logged-out"
+              text: "Sign in to GitHub"
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              tooltipText: "Opens gh auth login in a terminal"
+              onClicked: forks.signIn()
+            }
 
-          Repeater {
-            model: forks.status === "ok" ? Model.needsRows(forks.forks) : []
+            Repeater {
+              model: forks.status === "ok" ? Model.needsRows(forks.forks) : []
 
-            RowLayout {
-              id: needRow
-              required property var modelData
-              width: content.width
-              spacing: Style.space(8)
+              RowLayout {
+                id: needRow
+                required property var modelData
+                width: front.width
+                spacing: Style.space(8)
 
-              Text {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                text: needRow.modelData.text
-                color: root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                wrapMode: Text.WordWrap
-              }
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: needRow.modelData.text
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                }
 
-              Button {
-                text: "Open"
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                enabled: needRow.modelData.url !== ""
-                tooltipText: "Opens it on GitHub"
-                onClicked: root.browse(needRow.modelData.url)
+                Button {
+                  text: "Open"
+                  bordered: true
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: needRow.modelData.url !== ""
+                  tooltipText: "Opens it on GitHub"
+                  onClicked: root.browse(needRow.modelData.url)
+                }
               }
             }
-          }
 
-          Repeater {
-            model: forks.status === "ok" ? Model.ordered(forks.forks) : []
-
-            RowLayout {
-              id: forkRow
-              required property var modelData
-              width: content.width
-              spacing: Style.space(8)
-              opacity: (Model.switchable(modelData) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
+            Repeater {
+              model: root.rowSlugs
 
               ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(1)
+                id: forkRow
+                required property string modelData
+                readonly property var fork: Model.forkOf(root.listed, modelData)
+                readonly property bool expanded: fork.enabled && root.expandedSlug === modelData
+                width: front.width
+                spacing: Style.space(2)
+                opacity: (Model.switchable(fork) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
 
-                Text {
-                  textFormat: Text.PlainText
+                RowLayout {
                   Layout.fillWidth: true
-                  text: forkRow.modelData.slug
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                  elide: Text.ElideRight
-                }
+                  spacing: Style.space(8)
 
-                Text {
-                  textFormat: Text.PlainText
-                  Layout.fillWidth: true
-                  text: Model.detail(forkRow.modelData)
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                }
+                  // A click on a switched-on fork's row opens its strip, and closes it.
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
 
-                Text {
-                  textFormat: Text.PlainText
-                  visible: forkRow.modelData.enabled && forkRow.modelData.needsYou !== undefined
-                  Layout.fillWidth: true
-                  text: forkRow.modelData.enabled ? Model.behindText(forkRow.modelData) + " · " + Model.lastRunText(forkRow.modelData.lastRun, Date.now()) : ""
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
+                    TapHandler {
+                      enabled: forkRow.fork.enabled
+                      onTapped: {
+                        forks.forkNote = ""
+                        root.expandedSlug = forkRow.expanded ? "" : forkRow.modelData
+                      }
+                    }
+
+                    HoverHandler {
+                      enabled: forkRow.fork.enabled
+                      cursorShape: Qt.PointingHandCursor
+                    }
+
+                    ColumnLayout {
+                      Layout.fillWidth: true
+                      spacing: Style.space(1)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: Model.shortName(forkRow.fork.slug)
+                        color: forkRow.fork.enabled ? root.foreground : root.dim
+
+                        HoverHandler { id: nameHover }
+
+                        PanelToolTip {
+                          visible: nameHover.hovered && !root.backShown
+                          text: forkRow.fork.slug + "\n" + Model.detail(forkRow.fork)
+                        }
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.body
+                        elide: Text.ElideRight
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: Model.statusText(forkRow.fork, Date.now())
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      visible: forkRow.fork.enabled
+                      text: forkRow.expanded ? "󰅃" : "󰅀"
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      Layout.alignment: Qt.AlignVCenter
+                    }
+                  }
+
+                  ToggleSwitch {
+                    checked: forkRow.fork.enabled
+                    enabled: Model.switchable(forkRow.fork)
+                    foreground: root.foreground
+                    Layout.alignment: Qt.AlignVCenter
+                    onToggled: forks.setEnabled(forkRow.fork.slug, !forkRow.fork.enabled)
+                  }
                 }
 
                 RowLayout {
-                  visible: Model.agentText(forkRow.modelData) !== ""
+                  visible: Model.agentText(forkRow.fork) !== ""
                   Layout.fillWidth: true
                   spacing: Style.space(8)
 
                   Text {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    text: Model.agentText(forkRow.modelData)
+                    text: Model.agentText(forkRow.fork)
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
@@ -417,128 +605,91 @@ Panel {
                   }
 
                   Button {
-                    visible: Model.agentLog(forkRow.modelData) !== ""
+                    visible: Model.agentLog(forkRow.fork) !== ""
                     text: "Open log"
                     foreground: root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.caption
                     tooltipText: "Opens what the agent wrote, in your editor"
-                    onClicked: forks.openLog(Model.agentLog(forkRow.modelData))
+                    onClicked: forks.openLog(Model.agentLog(forkRow.fork))
                   }
 
                   Button {
-                    visible: Model.reviewFindings(forkRow.modelData) !== ""
+                    visible: Model.reviewFindings(forkRow.fork) !== ""
                     text: "Show findings"
                     foreground: root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.caption
                     tooltipText: "What the reviewer found in the agent's merge"
-                    onClicked: root.findingsText = Model.reviewFindings(forkRow.modelData)
+                    onClicked: root.findingsText = Model.reviewFindings(forkRow.fork)
                   }
                 }
 
-                Button {
-                  visible: Model.copiesText(forkRow.modelData, forks.localCopies) !== ""
-                  text: Model.copiesText(forkRow.modelData, forks.localCopies)
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  tooltipText: forks.remote ? "This fork's copies on this machine, at its last update"
-                    : "This fork's copies on the machine that runs the maintenance, at its last update"
-                  onClicked: root.copiesSlug = root.copiesSlug === forkRow.modelData.slug ? "" : forkRow.modelData.slug
-                }
-
-                Repeater {
-                  model: root.copiesSlug === forkRow.modelData.slug ? Model.copyRows(forkRow.modelData, Quickshell.env("HOME"), forks.localCopies) : []
-
-                  Text {
-                    required property var modelData
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: modelData.text
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
-                  }
-                }
-
-                Button {
-                  visible: forkRow.modelData.enabled && forkRow.modelData.needsYou !== undefined
-                  text: forkRow.modelData.enabled ? Model.prText(forkRow.modelData.pr) : ""
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  enabled: !!forkRow.modelData.pr && Model.safeUrl(forkRow.modelData.pr.url) !== ""
-                  tooltipText: "Opens the sync PR on GitHub"
-                  onClicked: root.browse(forkRow.modelData.pr.url)
-                }
-
-                Button {
-                  visible: forkRow.modelData.enabled
-                  text: forks.settingsSlug === forkRow.modelData.slug ? "Hide settings" : "Settings"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  tooltipText: "What the maintenance does with this fork"
-                  onClicked: {
-                    forks.settingsSlug = forks.settingsSlug === forkRow.modelData.slug ? "" : forkRow.modelData.slug
-                    forks.settingNote = ""
-                  }
-                }
-
-                Column {
-                  id: settingsCard
-                  visible: forkRow.modelData.enabled && forks.settingsSlug === forkRow.modelData.slug
+                // The fork's strip: its sync PR, a sync now, its copies and what runs after an update.
+                Loader {
+                  active: forkRow.expanded
+                  visible: active
                   Layout.fillWidth: true
-                  spacing: Style.space(6)
+                  Layout.topMargin: Style.space(4)
+                  Layout.bottomMargin: Style.space(4)
 
-                  Repeater {
-                    model: settingsCard.visible ? Model.settingRows(forkRow.modelData) : []
+                  sourceComponent: ColumnLayout {
+                    id: strip
+                    readonly property string copies: Model.copiesText(forkRow.fork, forks.localCopies)
+                    spacing: Style.space(6)
 
                     RowLayout {
-                      id: settingRow
-                      required property var modelData
-                      width: settingsCard.width
                       spacing: Style.space(8)
 
-                      ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Style.space(1)
-
-                        Text {
-                          textFormat: Text.PlainText
-                          Layout.fillWidth: true
-                          text: settingRow.modelData.title
-                          color: root.foreground
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.bodySmall
-                          elide: Text.ElideRight
-                        }
-
-                        Text {
-                          textFormat: Text.PlainText
-                          Layout.fillWidth: true
-                          text: settingRow.modelData.hint
-                          color: root.dim
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.caption
-                          wrapMode: Text.WordWrap
-                        }
+                      Button {
+                        text: Model.prText(forkRow.fork.pr)
+                        bordered: true
+                        foreground: root.foreground
+                        fontFamily: root.fontFamily
+                        visible: !!forkRow.fork.pr && Model.safeUrl(forkRow.fork.pr.url) !== ""
+                        tooltipText: "Opens the sync PR on GitHub"
+                        onClicked: root.browse(forkRow.fork.pr.url)
                       }
 
-                      ToggleSwitch {
-                        checked: settingRow.modelData.on
+                      Button {
+                        id: syncButton
+                        readonly property string slug: forkRow.modelData
+                        text: forks.syncingSlug === slug ? "Syncing…" : "Sync now"
+                        bordered: true
                         foreground: root.foreground
-                        Layout.alignment: Qt.AlignVCenter
-                        onToggled: forks.setSetting(forkRow.modelData.slug, settingRow.modelData.name, !settingRow.modelData.on)
+                        fontFamily: root.fontFamily
+                        enabled: forks.canSync(slug)
+                        tooltipText: "Merge upstream's news into the sync PR now, without waiting for the week"
+                        onClicked: forks.syncNow(syncButton.slug)
                       }
                     }
-                  }
 
-                  ColumnLayout {
-                    width: settingsCard.width
-                    spacing: Style.space(2)
+                    Button {
+                      visible: strip.copies !== ""
+                      text: strip.copies
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      fontSize: Style.font.caption
+                      tooltipText: forks.remote ? "This fork's copies on this machine, at its last update"
+                        : "This fork's copies on the machine that runs the maintenance, at its last update"
+                      onClicked: root.copiesSlug = root.copiesSlug === forkRow.modelData ? "" : forkRow.modelData
+                    }
+
+                    Repeater {
+                      model: root.copiesSlug === forkRow.modelData
+                        ? Model.copyRows(forkRow.fork, Quickshell.env("HOME"), forks.localCopies) : []
+
+                      Text {
+                        required property var modelData
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: modelData.text
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
+                      }
+                    }
 
                     Text {
                       textFormat: Text.PlainText
@@ -549,882 +700,637 @@ Panel {
                     }
 
                     TextField {
+                      readonly property string saved: String(forkRow.fork.updateCommand || "")
                       Layout.fillWidth: true
-                      text: String(forkRow.modelData.updateCommand || "")
-                      placeholderText: "make install"
+                      text: saved
+                      placeholderText: "Nothing, or e.g. make install"
                       color: root.foreground
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
-                      onEditingFinished: if (text.trim() !== String(forkRow.modelData.updateCommand || "")) forks.setUpdateCommand(forkRow.modelData.slug, text)
+                      onEditingFinished: if (text.trim() !== saved) forks.setUpdateCommand(forkRow.modelData, text)
                     }
 
                     Text {
                       textFormat: Text.PlainText
+                      visible: forks.forkNote !== ""
                       Layout.fillWidth: true
-                      text: "Runs in each copy of this fork that updated, in its folder: a rebuild or a reinstall. Empty runs nothing."
-                      color: root.dim
+                      text: forks.forkNote
+                      color: forks.forkFailed ? root.urgent : root.dim
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                       wrapMode: Text.WordWrap
                     }
                   }
-
-                  Text {
-                    textFormat: Text.PlainText
-                    visible: forks.settingNote !== ""
-                    width: settingsCard.width
-                    text: forks.settingNote
-                    color: forks.settingFailed ? root.urgent : root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
-                  }
                 }
               }
+            }
 
-              Button {
-                visible: forkRow.modelData.enabled
-                text: forks.syncingSlug === forkRow.modelData.slug ? "Syncing…" : "Sync now"
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                enabled: forks.syncingSlug === ""
-                tooltipText: "Merge upstream's news into the sync PR now, without waiting for the week"
-                Layout.alignment: Qt.AlignVCenter
-                onClicked: forks.syncNow(forkRow.modelData.slug)
-              }
-
-              ToggleSwitch {
-                checked: forkRow.modelData.enabled
-                busy: forks.busySlug !== ""
-                enabled: Model.switchable(forkRow.modelData)
-                foreground: root.foreground
-                Layout.alignment: Qt.AlignVCenter
-                onToggled: forks.setEnabled(forkRow.modelData.slug, !forkRow.modelData.enabled)
-              }
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.forks.length === 0 || forks.status !== "ok"
+              width: parent.width
+              text: Model.emptyText(forks.status, forks.loading)
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
             }
           }
+        }
 
-          Text {
-            textFormat: Text.PlainText
-            visible: forks.forks.length === 0 || forks.status !== "ok"
-            width: parent.width
-            text: Model.emptyText(forks.status, forks.loading)
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-          }
+        back: Flickable {
+          id: backFlick
+          anchors.fill: parent
+          contentWidth: width
+          contentHeight: back.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
           Column {
-            id: cadenceSection
-            visible: forks.status === "ok" && forks.enabledCount > 0
-            width: parent.width
-            spacing: Style.space(4)
+            id: back
+            width: backFlick.width
+            spacing: Style.space(10)
 
-            Text {
-              textFormat: Text.PlainText
-              text: "Cadence, for all forks"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
+            PanelHero {
+              width: parent.width
+              title: "Settings"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              iconComponent: Component {
+                Text {
+                  textFormat: Text.PlainText
+                  text: "󰒓"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.display
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                }
+              }
+              trailingControl: Component {
+                PanelActionButton {
+                  iconText: "󰅖"
+                  tooltipText: "Back to the forks"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: view.flipped = false
+                }
+              }
             }
 
-            RowLayout {
-              width: cadenceSection.width
-              spacing: Style.space(8)
+            // The settings of all forks, in tabs.
+            ButtonGroup {
+              options: [
+                { value: "sync", label: "Sync" },
+                { value: "agent", label: "Agent" },
+                { value: "review", label: "Review" },
+                { value: "machines", label: "Machines" }
+              ]
+              value: view.tab
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              focusable: false
+              onChanged: function(value) { view.tab = value }
+            }
 
-              Text {
-                textFormat: Text.PlainText
-                text: "Sync every"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-
-              TextField {
-                id: daysField
-                Layout.preferredWidth: Style.space(48)
-                text: String(forks.cadence.syncEveryDays)
-                inputMethodHints: Qt.ImhDigitsOnly
-                validator: IntValidator { bottom: 0; top: 99 }
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                onEditingFinished: if (text !== String(forks.cadence.syncEveryDays)) forks.setCadence(text, hoursField.text)
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: "days · run every"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-
-              TextField {
-                id: hoursField
-                Layout.preferredWidth: Style.space(48)
-                text: String(forks.cadence.runEveryHours)
-                inputMethodHints: Qt.ImhDigitsOnly
-                validator: IntValidator { bottom: 0; top: 99 }
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                onEditingFinished: if (text !== String(forks.cadence.runEveryHours)) forks.setCadence(daysField.text, text)
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: "hours (1, 2, 3, 4, 6, 8, 12, 24)"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-              }
+            PanelSeparator {
+              width: parent.width
+              foreground: root.foreground
             }
 
             Text {
               textFormat: Text.PlainText
-              visible: forks.cadenceNote !== ""
-              width: cadenceSection.width
-              text: forks.cadenceNote
-              color: forks.cadenceFailed ? root.urgent : root.dim
+              visible: view.tab !== "machines"
+                && (forks.status !== "ok" || (view.tab !== "sync" && (forks.enabledCount === 0 || forks.agent === null)))
+              width: parent.width
+              text: forks.status !== "ok" ? Model.emptyText(forks.status, forks.loading) || forks.message
+                : forks.enabledCount === 0 ? "Switch a fork on first." : "Reading the settings…"
+              color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
             }
-          }
 
-          Column {
-            id: updatesSection
-            visible: forks.status === "ok" && forks.enabledCount > 0 && forks.updates !== null
-            width: parent.width
-            spacing: Style.space(4)
+            // What the forks get is for all of them, so it can be chosen before the first is switched on.
+            Column {
+              id: switchesSide
+              visible: view.tab === "sync" && forks.status === "ok" && forks.settings !== null
+              width: parent.width
+              spacing: Style.space(10)
 
-            Text {
-              textFormat: Text.PlainText
-              text: "Updates, for all forks"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
+              Repeater {
+                model: forks.settings !== null ? Model.settingRows(forks.settings) : []
+
+                SettingRow {
+                  required property var modelData
+                  owner: root
+                  width: switchesSide.width
+                  title: modelData.title
+                  hint: modelData.hint
+                  checked: modelData.on
+                  onFlipped: forks.setSetting(modelData.name, !modelData.on)
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                visible: forks.settingNote !== ""
+                width: switchesSide.width
+                text: forks.settingNote
+                color: forks.settingFailed ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
             }
 
-            RowLayout {
-              width: updatesSection.width
-              spacing: Style.space(8)
+            Column {
+              id: syncTab
+              visible: view.tab === "sync" && forks.status === "ok" && forks.enabledCount > 0
+              width: parent.width
+              spacing: Style.space(10)
 
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(1)
+              NumberField {
+                width: syncTab.width
+                label: "Sync every, in days"
+                value: forks.cadence.syncEveryDays
+                from: 0
+                to: 99
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                onModified: function(value) {
+                  if (value !== forks.cadence.syncEveryDays) forks.setCadence(String(value), forks.cadence.runEveryHours)
+                }
+              }
 
-                Text {
-                  textFormat: Text.PlainText
-                  Layout.fillWidth: true
-                  text: "Update my machines after a merge"
+              Dropdown {
+                id: hoursList
+                width: syncTab.width
+                label: "Check every"
+                fontFamily: root.fontFamily
+                value: String(forks.cadence.runEveryHours)
+                options: [1, 2, 3, 4, 6, 8, 12, 24].map(function(hours) {
+                  return { value: String(hours), label: hours === 1 ? "hour" : hours + " hours" }
+                })
+                onChanged: function(value) {
+                  if (value !== String(forks.cadence.runEveryHours)) forks.setCadence(String(forks.cadence.syncEveryDays), value)
+                  hoursList.value = Qt.binding(function() { return String(forks.cadence.runEveryHours) })
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                visible: forks.cadenceNote !== ""
+                width: syncTab.width
+                text: forks.cadenceNote
+                color: forks.cadenceFailed ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Column {
+                id: updatesSection
+                visible: forks.updates !== null
+                width: syncTab.width
+                spacing: Style.space(6)
+
+                SettingRow {
+                  owner: root
+                  width: updatesSection.width
+                  title: "Update my copies"
+                  hint: "After a merge, installed plugins and clean clones of the fork update"
+                  checked: !!forks.updates && forks.updates.enabled === true
+                  onFlipped: forks.setUpdates(!(forks.updates && forks.updates.enabled))
+                }
+
+                RowLayout {
+                  width: updatesSection.width
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: Model.foldersText(forks.updates)
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+
+                  Button {
+                    text: root.foldersEditing ? "Done" : "Change"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    tooltipText: "Folders with your clones, comma separated; empty restores the usual places"
+                    Layout.alignment: Qt.AlignTop
+                    onClicked: root.foldersEditing = !root.foldersEditing
+                  }
+                }
+
+                TextField {
+                  visible: root.foldersEditing
+                  width: updatesSection.width
+                  text: Model.foldersField(forks.updates)
+                  placeholderText: "~/Work, /srv/code"
                   color: root.foreground
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
+                  font.pixelSize: Style.font.caption
+                  onEditingFinished: if (text.trim() !== Model.foldersField(forks.updates)) forks.setFolders(text)
                 }
 
                 Text {
                   textFormat: Text.PlainText
-                  Layout.fillWidth: true
-                  text: "After each run, Omarchy plugins installed from a fork update, and clean clones on its default branch fast-forward; any other copy is left alone"
-                  color: root.dim
+                  visible: forks.updatesNote !== ""
+                  width: updatesSection.width
+                  text: forks.updatesNote
+                  color: forks.updatesFailed ? root.urgent : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.WordWrap
                 }
               }
-
-              ToggleSwitch {
-                checked: !!forks.updates && forks.updates.enabled === true
-                foreground: root.foreground
-                Layout.alignment: Qt.AlignTop
-                onToggled: forks.setUpdates(!(forks.updates && forks.updates.enabled))
-              }
-            }
-
-            RowLayout {
-              width: updatesSection.width
-              spacing: Style.space(8)
-
-              Text {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                text: Model.foldersText(forks.updates)
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-
-              Button {
-                text: root.foldersEditing ? "Done" : "Change"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.caption
-                tooltipText: "Folders with your clones, comma separated; empty restores the usual places"
-                Layout.alignment: Qt.AlignTop
-                onClicked: root.foldersEditing = !root.foldersEditing
-              }
-            }
-
-            TextField {
-              visible: root.foldersEditing
-              width: updatesSection.width
-              text: Model.foldersField(forks.updates)
-              placeholderText: "~/Work, /srv/code"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              onEditingFinished: if (text.trim() !== Model.foldersField(forks.updates)) forks.setFolders(text)
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              visible: forks.updatesNote !== ""
-              width: updatesSection.width
-              text: forks.updatesNote
-              color: forks.updatesFailed ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              text: "Other machines"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            RowLayout {
-              width: updatesSection.width
-              spacing: Style.space(8)
-
-              Text {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                text: "Also keep machines without the plugin updated (they need python3, git and ssh)"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-
-              Button {
-                text: root.addingMachine ? "Done" : "Add a machine"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.caption
-                tooltipText: "The runner updates its copies of the forks over ssh after each merge; nothing is installed there"
-                Layout.alignment: Qt.AlignTop
-                onClicked: {
-                  root.addingMachine = !root.addingMachine
-                  if (root.addingMachine)
-                    forks.loadPeers()
-                }
-              }
-            }
-
-            Flow {
-              visible: root.addingMachine
-              width: updatesSection.width
-              spacing: Style.space(6)
-
-              Repeater {
-                model: root.addingMachine ? Model.peerChoices(forks.peers, forks.runner, forks.updates) : []
-
-                Button {
-                  required property var modelData
-                  text: modelData.name + " · " + modelData.os + (modelData.online ? "" : " · offline")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  enabled: forks.otherBusy === ""
-                  tooltipText: "Check " + modelData.target + " over ssh, add it and update its copies now"
-                  onClicked: forks.changeMachine("add", modelData.target)
-                }
-              }
-            }
-
-            RowLayout {
-              visible: root.addingMachine
-              width: updatesSection.width
-              spacing: Style.space(8)
-
-              TextField {
-                id: otherHostField
-                Layout.fillWidth: true
-                placeholderText: "ssh host (user@host)"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                onAccepted: if (text.trim() !== "") forks.changeMachine("add", text.trim())
-              }
-
-              Button {
-                text: "Add"
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.caption
-                enabled: forks.otherBusy === "" && otherHostField.text.trim() !== ""
-                tooltipText: "Check this ssh host, add it and update its copies now"
-                onClicked: forks.changeMachine("add", otherHostField.text.trim())
-              }
-            }
-
-            Repeater {
-              model: Model.otherMachineRows(forks.updates, Date.now())
-
-              ColumnLayout {
-                id: otherRow
-                required property var modelData
-                width: updatesSection.width
-                spacing: Style.space(1)
-
-                RowLayout {
-                  Layout.fillWidth: true
-                  spacing: Style.space(8)
-
-                  Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: otherRow.modelData.target + " · " + otherRow.modelData.line
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
-                  }
-
-                  Button {
-                    text: "Remove"
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.caption
-                    enabled: forks.otherBusy === ""
-                    tooltipText: "Stop keeping " + otherRow.modelData.target + " updated; its copies stay as they are"
-                    Layout.alignment: Qt.AlignTop
-                    onClicked: forks.changeMachine("remove", otherRow.modelData.target)
-                  }
-                }
-
-                Repeater {
-                  model: otherRow.modelData.rows
-
-                  Text {
-                    required property var modelData
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: modelData.text
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
-                  }
-                }
-              }
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              visible: forks.otherNote !== ""
-              width: updatesSection.width
-              text: forks.otherNote
-              color: forks.otherFailed ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-          }
-
-          Column {
-            id: agentSection
-            visible: forks.status === "ok" && forks.agent !== null
-            width: parent.width
-            spacing: Style.space(4)
-
-            Text {
-              textFormat: Text.PlainText
-              text: "Agent, for all forks"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              visible: Model.noAgent(forks.agent)
-              width: agentSection.width
-              text: "No agent installed: conflicts wait for you"
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-
-            Repeater {
-              model: agentSection.visible ? Model.agentChoices(forks.agent) : []
-
-              RowLayout {
-                id: agentRow
-                required property var modelData
-                width: agentSection.width
-                spacing: Style.space(8)
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: agentRow.modelData.current ? "●" : "○"
-                  color: agentRow.modelData.current ? root.foreground : root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Button {
-                  visible: !agentRow.modelData.custom
-                  text: agentRow.modelData.title
-                  bordered: agentRow.modelData.current
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  tooltipText: agentRow.modelData.hint
-                  onClicked: if (!agentRow.modelData.current) forks.setAgent(agentRow.modelData.id)
-                }
-
-                ColumnLayout {
-                  visible: agentRow.modelData.custom
-                  Layout.fillWidth: true
-                  spacing: Style.space(2)
-
-                  Text {
-                    textFormat: Text.PlainText
-                    text: "Custom command"
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                  }
-
-                  TextField {
-                    id: customField
-                    Layout.fillWidth: true
-                    text: Model.customCommand(forks.agent)
-                    placeholderText: "my-job --task {prompt} --files {files}"
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    onEditingFinished: if (text.trim() !== "" && text !== Model.customCommand(forks.agent)) forks.setCustomAgent(text)
-                  }
-
-                  Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: Model.PLACEHOLDERS
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.WordWrap
-                  }
-                }
-
-                Item { visible: !agentRow.modelData.custom; Layout.fillWidth: true }
-              }
-            }
-
-            Tuning {
-              service: forks
-              owner: root
-              width: agentSection.width
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              width: agentSection.width
-              text: Model.instructionsText(forks.agent)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-
-            Row {
-              spacing: Style.space(8)
-
-              Button {
-                text: "Edit instructions"
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                tooltipText: "Open your copy of the agent's instructions in your editor"
-                onClicked: forks.instructions("edit")
-              }
-
-              Button {
-                visible: forks.agent !== null && forks.agent.instructions === "user"
-                text: "Reset to shipped"
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                tooltipText: "Remove your copy and use the shipped instructions"
-                onClicked: { root.resetReview = false; root.resetConfirmOpen = true }
-              }
-            }
-
-            RowLayout {
-              width: agentSection.width
-              spacing: Style.space(8)
-
-              Text {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                text: "Review the agent's merge"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                elide: Text.ElideRight
-              }
-
-              ToggleSwitch {
-                checked: forks.review === null || forks.review.enabled !== false
-                foreground: root.foreground
-                onToggled: forks.setReview(!(forks.review === null || forks.review.enabled !== false))
-              }
             }
 
             Column {
-              id: reviewSection
-              visible: forks.review !== null && forks.review.enabled !== false
-              width: agentSection.width
-              spacing: Style.space(4)
+              id: agentSection
+              visible: view.tab === "agent" && forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null
+              width: parent.width
+              spacing: Style.space(6)
 
               Text {
                 textFormat: Text.PlainText
-                width: reviewSection.width
-                text: "A second agent reviews each merge the agent pushes; its findings go back to the agent until it is clean"
+                visible: Model.noAgent(forks.agent)
+                width: agentSection.width
+                text: "No agent installed, so conflicts wait for you"
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
               }
 
-              Repeater {
-                model: reviewSection.visible ? Model.reviewChoices(forks.review, forks.agent) : []
-
-                RowLayout {
-                  id: reviewerRow
-                  required property var modelData
-                  width: reviewSection.width
-                  spacing: Style.space(8)
-
-                  Text {
-                    textFormat: Text.PlainText
-                    text: reviewerRow.modelData.current ? "●" : "○"
-                    color: reviewerRow.modelData.current ? root.foreground : root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                  }
-
-                  Button {
-                    visible: !reviewerRow.modelData.custom
-                    text: reviewerRow.modelData.title
-                    bordered: reviewerRow.modelData.current
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    tooltipText: reviewerRow.modelData.hint
-                    onClicked: if (!reviewerRow.modelData.current) forks.setReviewer(reviewerRow.modelData.id)
-                  }
-
-                  ColumnLayout {
-                    visible: reviewerRow.modelData.custom
-                    Layout.fillWidth: true
-                    spacing: Style.space(2)
-
-                    Text {
-                      textFormat: Text.PlainText
-                      text: "Custom command"
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-
-                    TextField {
-                      Layout.fillWidth: true
-                      text: Model.reviewCustom(forks.review)
-                      placeholderText: "my-review --task {prompt} --verdict {verdict}"
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      onEditingFinished: if (text.trim() !== "" && text !== Model.reviewCustom(forks.review)) forks.setCustomReviewer(text)
-                    }
-
-                    Text {
-                      textFormat: Text.PlainText
-                      Layout.fillWidth: true
-                      text: Model.REVIEW_PLACEHOLDERS
-                      color: root.dim
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      wrapMode: Text.WordWrap
-                    }
-                  }
-
-                  Item { visible: !reviewerRow.modelData.custom; Layout.fillWidth: true }
-                }
+              Harness {
+                service: forks
+                owner: root
+                width: agentSection.width
               }
 
               Tuning {
                 service: forks
                 owner: root
-                forReview: true
-                width: reviewSection.width
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                width: reviewSection.width
-                text: "A model of another family than the resolver's gives a second opinion"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-
-              Row {
-                spacing: Style.space(4)
-
-                Text {
-                  textFormat: Text.PlainText
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: "Rounds"
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Repeater {
-                  model: [1, 2, 3, 4, 5]
-
-                  Button {
-                    required property int modelData
-                    text: String(modelData)
-                    bordered: forks.review !== null && forks.review.rounds === modelData
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.caption
-                    tooltipText: "Review rounds before the fork needs you"
-                    onClicked: if (forks.review === null || forks.review.rounds !== modelData) forks.setReviewRounds(modelData)
-                  }
-                }
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                width: reviewSection.width
-                text: forks.review !== null && forks.review.instructions === "user"
-                  ? "Your own review instructions are in use" : "The shipped review instructions are in use"
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
+                width: agentSection.width
               }
 
               Row {
                 spacing: Style.space(8)
 
                 Button {
-                  text: "Edit review instructions"
+                  text: "Edit instructions"
                   bordered: true
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  tooltipText: "Open your copy of the reviewer's instructions in your editor"
-                  onClicked: forks.instructions("edit", true)
+                  tooltipText: "Opens the agent's instructions in your editor"
+                  onClicked: forks.instructions("edit")
                 }
 
                 Button {
-                  visible: forks.review !== null && forks.review.instructions === "user"
-                  text: "Reset to shipped"
+                  visible: forks.agent !== null && forks.agent.instructions === "user"
+                  text: "Reset"
                   bordered: true
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  tooltipText: "Remove your copy and use the shipped review instructions"
-                  onClicked: { root.resetReview = true; root.resetConfirmOpen = true }
+                  tooltipText: "Remove your copy and use the shipped instructions"
+                  onClicked: { root.resetReview = false; root.resetConfirmOpen = true }
                 }
+              }
+
+              SettingRow {
+                owner: root
+                width: agentSection.width
+                title: "Fork conventions"
+                hint: Model.conventionsText(forks.skills)
+                checked: forks.conventions
+                onFlipped: forks.setConventions(!forks.conventions)
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                visible: forks.agentNote !== ""
+                width: agentSection.width
+                text: forks.agentNote
+                color: forks.agentFailed ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
               }
             }
 
-            RowLayout {
-              width: agentSection.width
-              spacing: Style.space(8)
+            Column {
+              id: reviewTab
+              visible: view.tab === "review" && forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null
+              width: parent.width
+              spacing: Style.space(6)
 
-              ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(1)
+              SettingRow {
+                owner: root
+                width: reviewTab.width
+                title: "Review the agent's merge"
+                hint: "A second agent reviews each merge the agent pushes until it is clean"
+                checked: forks.review === null || forks.review.enabled !== false
+                onFlipped: forks.setReview(!(forks.review === null || forks.review.enabled !== false))
+              }
 
-                Text {
-                  textFormat: Text.PlainText
+              Column {
+                id: reviewSection
+                visible: forks.review !== null && forks.review.enabled !== false
+                width: reviewTab.width
+                spacing: Style.space(6)
+
+                Harness {
+                  service: forks
+                  owner: root
+                  forReview: true
+                  width: reviewSection.width
+                }
+
+                Tuning {
+                  service: forks
+                  owner: root
+                  forReview: true
+                  width: reviewSection.width
+                }
+
+                RowLayout {
+                  width: reviewSection.width
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: "Rounds"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+
+                  ButtonGroup {
+                    options: ["1", "2", "3", "4", "5"]
+                    value: forks.review !== null ? String(forks.review.rounds) : ""
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    focusable: false
+                    onChanged: function(value) { if (forks.review === null || String(forks.review.rounds) !== value) forks.setReviewRounds(Number(value)) }
+                  }
+                }
+
+                Row {
+                  spacing: Style.space(8)
+
+                  Button {
+                    text: "Edit instructions"
+                    bordered: true
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    tooltipText: "Opens the reviewer's instructions in your editor"
+                    onClicked: forks.instructions("edit", true)
+                  }
+
+                  Button {
+                    visible: forks.review !== null && forks.review.instructions === "user"
+                    text: "Reset"
+                    bordered: true
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    tooltipText: "Remove your copy and use the shipped review instructions"
+                    onClicked: { root.resetReview = true; root.resetConfirmOpen = true }
+                  }
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                visible: forks.agentNote !== ""
+                width: reviewTab.width
+                text: forks.agentNote
+                color: forks.agentFailed ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            Column {
+              id: machineSection
+              visible: view.tab === "machines"
+              width: parent.width
+              spacing: Style.space(6)
+
+              Dropdown {
+                id: runnerList
+                width: machineSection.width
+                label: "Runs on"
+                fontFamily: root.fontFamily
+                enabled: forks.choosing === ""
+                value: forks.runner
+                options: Model.machineRows(forks.machines, forks.runner).map(function(machine) {
+                  return { value: machine.target,
+                           label: machine.name + (machine.self ? " (this machine)" : "") + (machine.online ? "" : " · offline") }
+                })
+                onChanged: function(value) {
+                  if (value !== forks.runner) forks.chooseRunner(value)
+                  runnerList.value = Qt.binding(function() { return forks.runner })
+                }
+              }
+
+              RowLayout {
+                width: machineSection.width
+                spacing: Style.space(8)
+
+                TextField {
+                  id: hostField
                   Layout.fillWidth: true
-                  text: "Recommended fork conventions (recommended)"
+                  placeholderText: "Other ssh host"
                   color: root.foreground
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideRight
+                  font.pixelSize: Style.font.caption
+                  onAccepted: if (text.trim() !== "") forks.chooseRunner(text.trim())
+                }
+
+                Button {
+                  text: "Use"
+                  bordered: true
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: forks.choosing === "" && hostField.text.trim() !== ""
+                  tooltipText: "Set it up on this ssh host and run it there"
+                  onClicked: forks.chooseRunner(hostField.text.trim())
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                visible: forks.machineNote !== ""
+                width: machineSection.width
+                text: forks.machineNote
+                color: forks.machineFailed ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Column {
+                id: othersSection
+                visible: forks.status === "ok" && forks.enabledCount > 0 && forks.updates !== null
+                width: machineSection.width
+                spacing: Style.space(6)
+
+                RowLayout {
+                  width: othersSection.width
+                  spacing: Style.space(8)
+
+                  PanelSectionHeader {
+                    Layout.fillWidth: true
+                    text: "Other machines"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                  }
+
+                  Button {
+                    text: root.addingMachine ? "Done" : "Add"
+                    bordered: true
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    tooltipText: "Keep a machine without the plugin updated over ssh after each merge; it needs python3 and git"
+                    Layout.alignment: Qt.AlignVCenter
+                    onClicked: {
+                      root.addingMachine = !root.addingMachine
+                      if (root.addingMachine)
+                        forks.loadPeers()
+                    }
+                  }
+                }
+
+                Flow {
+                  visible: root.addingMachine
+                  width: othersSection.width
+                  spacing: Style.space(6)
+
+                  Repeater {
+                    model: root.addingMachine ? Model.peerChoices(forks.peers, forks.runner, forks.updates) : []
+
+                    Button {
+                      required property var modelData
+                      text: modelData.name + " · " + modelData.os + (modelData.online ? "" : " · offline")
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      fontSize: Style.font.caption
+                      enabled: forks.otherBusy === ""
+                      tooltipText: "Check " + modelData.target + " over ssh, add it and update its copies now"
+                      onClicked: forks.changeMachine("add", modelData.target)
+                    }
+                  }
+                }
+
+                RowLayout {
+                  visible: root.addingMachine
+                  width: othersSection.width
+                  spacing: Style.space(8)
+
+                  TextField {
+                    id: otherHostField
+                    Layout.fillWidth: true
+                    placeholderText: "ssh host (user@host)"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    onAccepted: if (text.trim() !== "") forks.changeMachine("add", text.trim())
+                  }
+
+                  Button {
+                    text: "Add"
+                    bordered: true
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    enabled: forks.otherBusy === "" && otherHostField.text.trim() !== ""
+                    tooltipText: "Check this ssh host, add it and update its copies now"
+                    onClicked: forks.changeMachine("add", otherHostField.text.trim())
+                  }
+                }
+
+                Repeater {
+                  model: Model.otherMachineRows(forks.updates, Date.now())
+
+                  ColumnLayout {
+                    id: otherRow
+                    required property var modelData
+                    width: othersSection.width
+                    spacing: Style.space(1)
+
+                    RowLayout {
+                      Layout.fillWidth: true
+                      spacing: Style.space(8)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: otherRow.modelData.target + " · " + otherRow.modelData.line
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
+                      }
+
+                      Button {
+                        text: "Remove"
+                        foreground: root.foreground
+                        fontFamily: root.fontFamily
+                        fontSize: Style.font.caption
+                        enabled: forks.otherBusy === ""
+                        tooltipText: "Stop keeping " + otherRow.modelData.target + " updated; its copies stay as they are"
+                        Layout.alignment: Qt.AlignTop
+                        onClicked: forks.changeMachine("remove", otherRow.modelData.target)
+                      }
+                    }
+
+                    Repeater {
+                      model: otherRow.modelData.rows
+
+                      Text {
+                        required property var modelData
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: modelData.text
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
+                      }
+                    }
+                  }
                 }
 
                 Text {
                   textFormat: Text.PlainText
-                  Layout.fillWidth: true
-                  text: Model.conventionsText(forks.skills)
-                  color: root.dim
+                  visible: forks.otherNote !== ""
+                  width: othersSection.width
+                  text: forks.otherNote
+                  color: forks.otherFailed ? root.urgent : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.WordWrap
                 }
-
-                Repeater {
-                  model: agentSection.visible ? Model.skillRows(forks.skills, Quickshell.env("HOME")) : []
-
-                  Text {
-                    required property var modelData
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: modelData.text
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    elide: Text.ElideMiddle
-                  }
-                }
-              }
-
-              ToggleSwitch {
-                checked: forks.conventions
-                foreground: root.foreground
-                Layout.alignment: Qt.AlignTop
-                onToggled: forks.setConventions(!forks.conventions)
               }
             }
-
-            Text {
-              textFormat: Text.PlainText
-              visible: forks.agentNote !== ""
-              width: agentSection.width
-              text: forks.agentNote
-              color: forks.agentFailed ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-          }
-
-          Column {
-            id: machineSection
-            width: parent.width
-            spacing: Style.space(4)
-
-            Text {
-              textFormat: Text.PlainText
-              text: "Machine that runs the maintenance"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            Repeater {
-              model: Model.machineRows(forks.machines, forks.runner)
-
-              RowLayout {
-                id: machineRow
-                required property var modelData
-                width: machineSection.width
-                spacing: Style.space(8)
-                opacity: machineRow.modelData.online ? 1 : 0.5
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: machineRow.modelData.current ? "●" : "○"
-                  color: machineRow.modelData.current ? root.foreground : root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Button {
-                  text: machineRow.modelData.name + (machineRow.modelData.self ? " (this machine)" : "")
-                    + (machineRow.modelData.online ? "" : " · offline")
-                  bordered: machineRow.modelData.current
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  enabled: forks.choosing === ""
-                  tooltipText: machineRow.modelData.self ? "Run the maintenance here"
-                    : "Set it up on " + machineRow.modelData.target + " over ssh and run it there"
-                  onClicked: if (!machineRow.modelData.current) forks.chooseRunner(machineRow.modelData.target)
-                }
-
-                Item { Layout.fillWidth: true }
-              }
-            }
-
-            RowLayout {
-              width: machineSection.width
-              spacing: Style.space(8)
-
-              TextField {
-                id: hostField
-                Layout.fillWidth: true
-                placeholderText: "Other ssh host (user@host)"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                onAccepted: if (text.trim() !== "") forks.chooseRunner(text.trim())
-              }
-
-              Button {
-                text: "Use"
-                bordered: true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                enabled: forks.choosing === "" && hostField.text.trim() !== ""
-                tooltipText: "Set it up on this ssh host and run it there"
-                onClicked: forks.chooseRunner(hostField.text.trim())
-              }
-            }
-
-            Text {
-              textFormat: Text.PlainText
-              visible: forks.machineNote !== ""
-              width: machineSection.width
-              text: forks.machineNote
-              color: forks.machineFailed ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
-            }
-          }
-
-          Button {
-            visible: forks.status === "ok"
-            text: "Run now"
-            bordered: true
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            enabled: forks.enabledCount > 0 && !forks.runStarted
-            tooltipText: forks.enabledCount > 0 ? "Open the sync PRs of the forks that are switched on" : "Switch a fork on first"
-            onClicked: forks.runNow()
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            visible: forks.runStarted
-            width: parent.width
-            text: "Started. The sync PRs show up on GitHub."
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
           }
         }
       }

@@ -1,5 +1,5 @@
-"""`status --json`: for each switched-on fork how far behind upstream it is, its open sync PR and the state of its
-checks, what its last run said, and what needs the user.
+"""`status --json`: for each fork how far behind upstream it is; for each switched-on fork also its open sync PR and
+the state of its checks, what its last run said, and what needs the user.
 
 GitHub is read when asked, one compare, one PR list and one checks read per fork, up to PARALLEL forks at a time. A
 read that fails leaves its field null: the panel says it is unknown. The checks that count are the ones a sync run
@@ -43,7 +43,7 @@ def observe(slug: str, sha: str) -> datetime.datetime:
 
 
 def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
-    """The open sync PR with the state of its checks (passed, or ready when passed with the fork's merge setting off,
+    """The open sync PR with the state of its checks (passed, or ready when passed with the merge setting off,
     failed, pending, none without any that count, or unknown when GitHub can't say); None when there is none or the
     list can't be read. An agent's PR, one with a claim among its commits, is judged by the agent's rules."""
     try:
@@ -135,30 +135,40 @@ def needs_you(
 def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """What GitHub and the last run say of one switched-on fork, and what became of its copies on this machine."""
     slug, parent, branch = str(fork["slug"]), str(fork["parent"]), str(fork["defaultBranch"])
-    away, pr, chosen = None, None, config.settings(slug)
+    away, pr = None, None
     if parent and branch and not fork["archived"]:
         away = behind(slug, branch, parent)
-        job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None, settings=chosen)
+        job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None, settings=config.settings())
         job.base = branch
         job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
         pr = pull_request(job)
     last, loop = last_run(report, slug), review_of(slug)
     return {
         "behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "review": loop,
-        "needsYou": needs_you(pr, last, loop), "settings": chosen, "updateCommand": config.update_command(slug),
+        "needsYou": needs_you(pr, last, loop), "updateCommand": config.update_command(slug),
         "copies": (copies or {}).get(slug),  # left alone or a failed command shows, but needs no one: the fork is fine
     }  # fmt: skip
 
 
+def off_state(fork: Dict[str, Any]) -> Dict[str, Any]:
+    """A switched-off fork: only how far behind upstream it is, so the list shows which ones are worth switching on."""
+    parent, branch = str(fork["parent"]), str(fork["defaultBranch"])
+    return {"behind": behind(str(fork["slug"]), branch, parent) if parent and branch and not fork["archived"] else None}
+
+
 def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
-    """`forks --json` with the state of each switched-on fork added, and how many things need the user."""
-    on = [fork for fork in answer["forks"] if fork["enabled"]]
+    """`forks --json` with the state of each switched-on fork and how far behind each other fork is, how many things
+    need the user, and what is chosen for all forks."""
     held = sync.load_copies()["forks"]
+
+    def state(fork: Dict[str, Any]) -> Dict[str, Any]:
+        return fork_state(fork, report, held) if fork["enabled"] else off_state(fork)
+
     with ThreadPoolExecutor(PARALLEL) as pool:
-        states = dict(zip((str(fork["slug"]) for fork in on), pool.map(lambda fork: fork_state(fork, report, held), on)))
-    forks = [{"review": None, **fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
-    total = sum(len(state["needsYou"]) for state in states.values())
-    cadence = {"cadence": config.cadence()} if answer["state"] == "ok" else {}
+        states = dict(zip((str(fork["slug"]) for fork in answer["forks"]), pool.map(state, answer["forks"])))
+    forks = [{"review": None, **fork, **states[str(fork["slug"])]} for fork in answer["forks"]]
+    total = sum(len(state.get("needsYou", [])) for state in states.values())
+    cadence = {"cadence": config.cadence(), "settings": config.settings()} if answer["state"] == "ok" else {}
     updates = {**config.updates(), "searched": sync.searched()} if answer["state"] == "ok" else {}
     if updates:  # each machine kept updated over ssh with what its last push did, null before the first
         records = sync.load_copies()["machines"]

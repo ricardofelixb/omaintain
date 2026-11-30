@@ -14,15 +14,18 @@ Item {
     property string status: ""
     property string message: ""
     property string login: ""
-    property var forks: []
+    property var savedForks: []
+    readonly property var forks: Model.withSwitches(savedForks, switches)
     property string error: ""
-    property string busySlug: ""
     property string syncingSlug: ""
-    // The settings card that is open (a fork's slug), the cadence, and the engine's last word on a change.
-    property string settingsSlug: ""
+    // What the switched-on forks get, all alike (sync, merge, tags, agent; null until status said), the cadence, and
+    // the engine's last word on a change of each, and of a fork's update command.
+    property var settings: null
     property var cadence: Model.cadenceOf(null)
     property string settingNote: ""
     property bool settingFailed: false
+    property string forkNote: ""
+    property bool forkFailed: false
     property string cadenceNote: ""
     property bool cadenceFailed: false
     // The agent: the choice a run makes, the presets installed and whose instructions are in use, as status said.
@@ -61,17 +64,26 @@ Item {
     // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
     property bool skillsDue: false
     property string skillsNext: ""
-    // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
+    // Which control the change in flight came from (setting, fork, cadence, updates or agent), so that its answer
+    // shows beside it.
     property string changeTarget: ""
+    property string changeRunner: ""
     // Changes asked for while another command runs, run in order after it: a model then an effort picked fast both land.
     property var changeQueue: []
     property bool changing: false  // from its start to its answer: `running` turns true only once the process starts
+    readonly property bool settingPending: (changing && changeTarget === "setting")
+        || changeQueue.some(function(c) { return c.target === "setting" })
     property var pending: ({ exit: null, out: null, err: null })
     property var listing: ({ exit: null, out: null, err: null })
     // The runner the listing and the switch in flight were asked of: an answer that arrives after another machine was
     // chosen is not that machine's, and is dropped.
     property string listedRunner: ""
     property string switchedRunner: ""
+    // A switch flips at once and is saved behind it: the ones still to save, in order, the one being saved, and the
+    // value each flipped fork shows until its last switch is saved.
+    property var switchQueue: []
+    property var switching: null
+    property var switches: ({})
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -96,7 +108,6 @@ Item {
     property bool machineFailed: false
     readonly property string runnerName: Model.runnerName(machines, runner)
     readonly property int badgeCount: remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)
-    property bool runStarted: false
     property bool detailedQueued: false
     readonly property int enabledCount: remote ? Model.enabledCount(forks) : enabledSlugs.length
 
@@ -132,12 +143,16 @@ Item {
         unreachable = false;
         remoteBadge = 0;
         skillsDue = true;
-        forks = [];
+        savedForks = [];
         status = "";
         message = "";
         error = "";
+        settingNote = "";
+        settingFailed = false;
         forgetListings();
         changeQueue = [];  // asked of the machine before
+        switchQueue = [];
+        switches = ({});
         refresh(true);
     }
 
@@ -186,7 +201,9 @@ Item {
             status = data.state;
             message = String(data.message || "");
             login = String(data.login || "");
-            forks = Model.keepState(forks, data.forks);
+            savedForks = Model.keepState(savedForks, data.forks);
+            if (data.settings !== undefined && !settingPending)  // one flipped since shows as flipped
+                settings = data.settings;
             if (data.cadence !== undefined)
                 cadence = Model.cadenceOf(data.cadence);
             if (data.agent !== undefined)
@@ -219,15 +236,69 @@ Item {
         }
     }
 
-    // The switch shows what the engine saved: its answer is the new list.
+    // The switch flips at once; the engine saves the switches one after another, and a refused one flips back.
     function setEnabled(slug, on) {
-        if (!ready || switchProcess.running || listProcess.running)
+        if (!ready)
             return ;
-        busySlug = slug;
         error = "";
+        const flipped = Object.assign({}, switches);
+        flipped[slug] = on;
+        switches = flipped;
+        switchQueue = switchQueue.concat([{ slug: slug, on: on }]);
+        nextSwitch();
+    }
+
+    function nextSwitch() {
+        // Enabling a fork can start its timer: save the global settings before the run can read them.
+        if (switching !== null || switchQueue.length === 0 || settingPending)
+            return ;
+        switching = switchQueue[0];
+        switchQueue = switchQueue.slice(1);
         switchedRunner = runner;
-        switchProcess.command = [helperPath(), on ? "enable" : "disable", slug];
+        switchProcess.command = [helperPath(), switching.on ? "enable" : "disable", switching.slug];
         switchProcess.running = true;
+    }
+
+    function switched(exitCode, words) {
+        const done = switching;
+        switching = null;
+        if (switchedRunner === runner) {
+            if (exitCode === 0) {
+                const saved = {};
+                saved[done.slug] = done.on;
+                savedForks = Model.withSwitches(savedForks, saved);
+            } else {
+                error = words || "Could not change the switch.";
+            }
+        }
+        const later = switchQueue.some(function(next) { return next.slug === done.slug; });
+        if (!later) {
+            const left = Object.assign({}, switches);
+            delete left[done.slug];
+            switches = left;
+        }
+        Qt.callLater(root.continueChanges);
+    }
+
+    // A refused setting must not let a new fork run with the old one. Disabling forks is still safe.
+    function cancelEnables() {
+        const kept = switchQueue.filter(function(next) { return !next.on; });
+        if (kept.length === switchQueue.length)
+            return false;
+        const left = {};
+        for (const next of kept)
+            left[next.slug] = false;
+        switchQueue = kept;
+        switches = left;
+        return true;
+    }
+
+    function continueChanges() {
+        nextSwitch();
+        nextChange();
+        // Read the state of a fork just switched on once the queued changes are saved.
+        if (switching === null && switchQueue.length === 0 && !changing && changeQueue.length === 0)
+            refresh(true);
     }
 
     // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
@@ -239,13 +310,15 @@ Item {
     }
 
     function nextChange() {
-        if (!ready || changeQueue.length === 0 || changing || settingProcess.running || switchProcess.running || listProcess.running)
+        if (!ready || changeQueue.length === 0 || changing || settingProcess.running
+                || switching !== null || switchProcess.running || listProcess.running)
             return ;
         changing = true;
         const command = changeQueue[0].command;
         const target = changeQueue[0].target;
         changeQueue = changeQueue.slice(1);
         changeTarget = target;
+        changeRunner = runner;
         pending = ({ exit: null, out: null, err: null });
         note(target, { failed: false, note: "" });
         settingProcess.command = [helperPath()].concat(command);
@@ -259,6 +332,10 @@ Item {
         let answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
         pending = ({ exit: null, out: null, err: null });
         changing = false;
+        if (changeRunner !== runner) {
+            Qt.callLater(root.continueChanges);
+            return ;
+        }
         if (answer.failed) {
             // The same control's later changes were picked against the refused one: drop them, say so, and keep its
             // reason on show. Other controls' changes go on.
@@ -266,14 +343,15 @@ Item {
             if (kept.length < changeQueue.length)
                 answer = { failed: true, note: answer.note + " (the changes after it were not made)" };
             changeQueue = kept;
+            if (changeTarget === "setting" && cancelEnables())
+                answer.note += "\nQueued forks were not switched on.";
         }
         note(changeTarget, answer);
+        if (!answer.failed && answer.settings)
+            settings = Model.withQueued(answer.settings, changeQueue);
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
-        if (changeQueue.length > 0)
-            Qt.callLater(function() { root.nextChange() });  // the last one's answer is listed
-        else
-            Qt.callLater(function() { root.refresh(true) });
+        Qt.callLater(root.continueChanges);
     }
 
     function note(target, answer) {
@@ -286,19 +364,27 @@ Item {
         } else if (target === "agent") {
             agentNote = answer.note;
             agentFailed = answer.failed;
+        } else if (target === "fork") {
+            forkNote = answer.note;
+            forkFailed = answer.failed;
         } else {
             settingNote = answer.note;
             settingFailed = answer.failed;
         }
     }
 
-    function setSetting(slug, name, on) {
-        change(["set", slug, name, on ? "on" : "off"], "setting");
+    // A setting flips at once, as a fork's switch does, and is saved behind it; a refused one comes back with the
+    // status read after it.
+    function setSetting(name, on) {
+        const flipped = Object.assign({}, settings);
+        flipped[name] = on;
+        settings = flipped;
+        change(["set", name, on ? "on" : "off"], "setting");
     }
 
     // An empty command runs nothing after an update.
     function setUpdateCommand(slug, command) {
-        change(["set", slug, "update-command", command.trim() === "" ? "none" : command.trim()], "setting");
+        change(["set", slug, "update-command", command.trim() === "" ? "none" : command.trim()], "fork");
     }
 
     function setUpdates(on) {
@@ -407,18 +493,19 @@ Item {
         instructionsProcess.running = true;
     }
 
+    function canSync(slug) {
+        // The run reads saved settings; it must not act on a setting the user tried to change.
+        return ready && syncingSlug === "" && !syncProcess.running && !settingPending && !settingFailed
+            && !(slug in switches) && Model.forkOf(savedForks, slug).enabled;
+    }
+
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
     function syncNow(slug) {
-        if (!ready || syncProcess.running)
+        if (!canSync(slug))
             return ;
         syncingSlug = slug;
         syncProcess.command = ["setsid", "-w", helperPath(), "run", "--fork", slug, "--now"];
         syncProcess.running = true;
-    }
-
-    function runNow() {
-        Quickshell.execDetached([helperPath(), "run"]);
-        runStarted = true;
     }
 
     // The log is on the runner: a remote one's opens in a terminal over ssh. Model.agentLog let only plain path
@@ -771,12 +858,7 @@ Item {
         running: false
         command: []
         onExited: function(exitCode) {
-            root.busySlug = "";
-            if (exitCode !== 0)
-                root.error = String(switchErrors.text || "").trim() || "Could not change the switch.";
-            if (exitCode === 0 || root.detailedQueued)
-                Qt.callLater(function() { root.refresh(true) });
-            Qt.callLater(function() { root.nextChange() });
+            root.switched(exitCode, String(switchErrors.text || "").trim());
         }
 
         stdout: StdioCollector {
