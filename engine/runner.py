@@ -232,6 +232,8 @@ def use(target: str, say: Callable[[str], None]) -> int:
         say(f"sent this machine's config to {target}" if hand_over(target) else f"{target} keeps its own config")
         say(f"{target}: {remote(target, f'{ENTRY} schedule install', 'install the schedule')}")
         code, user = ssh(target, LINGER)
+        if code == UNREACHABLE:
+            raise Unreachable(f"{target} is unreachable over ssh")
         stop_here()
         say("stopped this machine's timer")
         if old not in (tailnet.LOCAL, target) and stop_there(old):
@@ -240,7 +242,8 @@ def use(target: str, say: Callable[[str], None]) -> int:
         print(github.redact(str(error)), file=sys.stderr)
         return 1
     save(target)
-    user = github.last(user.strip())
+    named = github.last(user.strip())
+    user = named if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", named) else "<user>"
     refused = f"; run sudo loginctl enable-linger {user} there so its timer runs while you are logged out"
     say(f"{target} runs the maintenance{refused if code and user else ''}")
     return 0

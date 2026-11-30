@@ -253,8 +253,12 @@ Item {
         runnerProcess.running = true;
     }
 
+    // gh signs in on the machine that runs the maintenance.
     function signIn() {
-        Quickshell.execDetached(["omarchy-launch-terminal", "gh", "auth", "login"]);
+        if (remote && Model.validTarget(runner))
+            Quickshell.execDetached(["omarchy-launch-terminal", "ssh", "-t", "--", runner, "gh", "auth", "login"]);
+        else if (!remote)
+            Quickshell.execDetached(["omarchy-launch-terminal", "gh", "auth", "login"]);
     }
 
     visible: false
