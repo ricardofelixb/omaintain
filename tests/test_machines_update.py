@@ -113,8 +113,9 @@ class Job(MachinesCase):
 class Due(unittest.TestCase):
     HEADS = {"me/app": {"branch": "main", "head": "b" * 40}}
 
-    def record(self, head="b" * 40, reached=True, error=""):
-        return {"at": "t", "reached": reached, "error": error, "forks": {"me/app": {"head": head, "copies": []}}}
+    def record(self, head="b" * 40, reached=True, error="", copies=()):
+        forks = {"me/app": {"head": head, "copies": [{"path": "~/app", "state": state} for state in copies]}}
+        return {"at": "t", "reached": reached, "error": error, "forks": forks}
 
     def test_which_machines_a_run_pushes_to(self):
         records = {
@@ -122,9 +123,11 @@ class Due(unittest.TestCase):
             "moved": self.record(head="a" * 40),
             "off": self.record(reached=False),
             "failed": self.record(error="python3 failed"),
+            "left": self.record(copies=["updated", "left-alone"]),
+            "fetch": self.record(copies=["updated", "failed"]),
         }
-        listed = ["current", "moved", "off", "failed", "new"]
-        self.assertEqual(sync.due(listed, self.HEADS, records), ["moved", "off", "failed", "new"])
+        listed = ["current", "moved", "off", "failed", "left", "fetch", "new"]
+        self.assertEqual(sync.due(listed, self.HEADS, records), ["moved", "off", "failed", "fetch", "new"])
 
     def test_no_head_known_pushes_nothing(self):
         self.assertEqual(sync.due(["new"], {}, {}), [])
@@ -191,6 +194,21 @@ class Push(MachinesCase):
         (self.far / "vps/bin").rmdir()
         self.assertEqual(self.update(), [])
         self.assertEqual(self.head(clone), head)
+
+    def test_a_copy_that_failed_there_is_retried_at_the_next_run(self):
+        clone = self.far_clone("vps")
+        self.listed("vps")
+        self.break_fetch(clone)
+        head = self.moved()
+        self.update()
+        record = self.held()["machines"]["vps"]
+        self.assertEqual(record["error"], "")
+        self.assertEqual([c["state"] for c in record["forks"]["me/app"]["copies"]], ["failed"])
+        self.git("config", "--remove-section", f"url.{self.base / 'gone.git'}", cwd=clone)
+        self.git("config", f"url.{self.origin}.insteadOf", URL, cwd=clone)
+        self.update()
+        self.assertEqual(self.head(clone), head)
+        self.assertEqual(self.ssh_targets(), ["vps", "vps"])
 
     def test_updates_off_pushes_nothing(self):
         clone = self.far_clone("vps")

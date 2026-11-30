@@ -1083,7 +1083,8 @@ PUSH_TIMEOUT = 20 * 60  # seconds a listed machine has to update its copies
 
 def due(listed: List[str], heads_: Dict[str, Any], records: Dict[str, Any]) -> List[str]:
     """The machines listed that a run pushes to: none while no head is known; else each never reached, unreachable
-    or failed the last time, or whose last push brought a fork to another head than its head now."""
+    or failed the last time, a copy there included, or whose last push brought a fork to another head than its head
+    now. A copy left alone waits for the fork's next head."""
     if not heads_:
         return []
     found = []
@@ -1091,9 +1092,16 @@ def due(listed: List[str], heads_: Dict[str, Any], records: Dict[str, Any]) -> L
         record = records.get(target)
         got = record.get("forks") if isinstance(record, dict) and isinstance(record.get("forks"), dict) else {}
         moved = any((got.get(slug) or {}).get("head") != head.get("head") for slug, head in heads_.items())
-        if not isinstance(record, dict) or record.get("reached") is not True or record.get("error") or moved:
+        failed = any(copy.get("state") == "failed" for fork in got.values() for copy in _copies_of(fork))
+        if not isinstance(record, dict) or record.get("reached") is not True or record.get("error") or moved or failed:
             found.append(target)
     return found
+
+
+def _copies_of(fork: Any) -> List[Dict[str, Any]]:
+    """A recorded fork's copies, as far as a machine's answer gave them."""
+    copies_ = fork.get("copies") if isinstance(fork, dict) else None
+    return [copy for copy in copies_ if isinstance(copy, dict)] if isinstance(copies_, list) else []
 
 
 def push(say: Callable[[str], object], warn: Callable[[str], None]) -> None:
