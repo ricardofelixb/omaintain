@@ -173,7 +173,8 @@ class Job:
         args = ["--head", BRANCH, "--base", self.base, "--title", TITLE, "--body", body]
         code, out = github.gh(self.fork.slug, "pr", "create", *args)
         if code == 0:
-            self.log(f"opened PR {github.last(out)}")
+            urls = [line for line in out.splitlines() if line.startswith("https://")]
+            self.log(f"opened PR {urls[0] if urls else ''}".rstrip())
         elif not self.prs():  # else another machine opened it first
             raise Failed(f"gh pr create failed (exit {code}): {github.last(out)}")
 

@@ -53,6 +53,7 @@ class FakeGh:
         self.merged = []  # when each merged one was, as GitHub prints it
         self.races = False  # another machine opens the PR first
         self.down = False
+        self.notice = ""  # what gh prints after the URL, as on a gh that has news for its user
         self.calls = []
         self.number = 0
 
@@ -76,7 +77,7 @@ class FakeGh:
             )
             if self.races:
                 return 1, "a pull request for branch already exists"
-            return 0, f"https://github.com/{slug}/pull/{self.number}"
+            return 0, f"https://github.com/{slug}/pull/{self.number}{self.notice}"
         return 1, f"unexpected gh {' '.join(args)}"
 
 
@@ -285,6 +286,12 @@ class Sync(SyncCase):
         self.assertEqual(self.git("log", "-1", "--format=%s", self.tip("sync/upstream"), cwd=self.origin), "merged elsewhere")
         self.assertIn("me/app: sync/upstream was pushed by another machine", self.said)
         self.assertEqual(len(self.gh.prs), 1)
+
+    def test_the_line_for_an_opened_pr_names_its_url_whatever_gh_adds_after_it(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.gh.notice = "\n - Event subscriptions are in preview and may not be enabled for your account."
+        self.assertEqual(self.run_forks(), [])
+        self.assertIn("me/app: opened PR https://github.com/me/app/pull/1", self.said)
 
     def test_a_pr_another_machine_opened_first_is_not_an_error(self):
         self.commit_to(self.upstream, "a.txt", "1")
