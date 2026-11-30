@@ -168,8 +168,9 @@ def why(said: str) -> str:
     return lines[-1].strip() if lines else ""
 
 
-def update_clone(copy: Dict[str, Any], branch: str) -> Tuple[str, str]:
-    """(state, reason) of a clone brought to its fork's head by fast-forward only."""
+def update_clone(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, str]:
+    """(state, reason) of a clone brought to its fork's head by fast-forward only: the head read, not a later one
+    pushed since, so that what is reported is where the clone is."""
     path = copy["path"]
     current = out(path, "symbolic-ref", "--short", "-q", "HEAD")
     tracked = out(path, "config", f"branch.{current}.remote") if current else ""
@@ -180,9 +181,11 @@ def update_clone(copy: Dict[str, Any], branch: str) -> Tuple[str, str]:
         return "left-alone", reason
     if git(path, "fetch", "--quiet", "--no-tags", remote, branch)[0]:
         return "failed", "fetch failed"
-    if git(path, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")[0]:
+    if git(path, "merge-base", "--is-ancestor", head, "FETCH_HEAD")[0]:
+        return "left-alone", f"{branch} moved since its head was read"
+    if git(path, "merge-base", "--is-ancestor", "HEAD", head)[0]:
         return "left-alone", "has commits the fork lacks"
-    code, said = git(path, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", "FETCH_HEAD")
+    code, said = git(path, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", head)
     return ("updated", "") if code == 0 else ("left-alone", why(said) or "git refused the merge")
 
 
@@ -288,7 +291,7 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
             elif copy["kind"] == "plugin":
                 state, reason = update_plugin(copy, task["branch"], head)
             else:
-                state, reason = update_clone(copy, task["branch"])
+                state, reason = update_clone(copy, task["branch"], head)
             if state == "updated":
                 moved[real] = head
             if state == "updated" and command:
