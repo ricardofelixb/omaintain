@@ -289,6 +289,42 @@ class Choice(SyncCase):
             self.assertEqual(len(self.err.splitlines()), 1, self.err)
         self.assertNotIn("agent", config.load())
 
+    def test_set_agent_custom_refuses_a_placeholder_that_is_not_written_bare(self):
+        """A value is quoted for the command; inside the user's own quotes, backticks or ${...} it would arrive wrong."""
+        self.login_shell()
+        for command in (
+            "cat '{prompt}'",
+            'my-job {prompt} "{files}"',
+            "my-job {prompt} \"a $(echo 'x') {files}\"",
+            "my-job `cat {prompt}`",
+            "my-job \\{prompt}",
+            "my-job ${X:-{prompt}}",
+            "my-job $'{prompt}'",
+        ):
+            self.assertEqual(self.main("set-agent", "--custom", command), 2, command)
+            self.assertIn("bare", self.err, command)
+            self.assertEqual(len(self.err.splitlines()), 1, self.err)
+        self.assertNotIn("agent", config.load())
+
+    def test_set_agent_custom_takes_placeholders_written_bare_and_inside_a_command_substitution(self):
+        self.login_shell()
+        for command in (
+            'pi -p "$(cat {prompt})"',
+            "job --files {files} -- {prompt} 'literal {braces}' \"it's\" \\' {checkout}",
+            "job $( (cat {prompt}) ) {fork}",
+            *(preset.command for preset in agents.PRESETS),
+        ):
+            self.assertEqual(agents.custom_problem(command), "", command)
+
+    def test_a_stored_custom_command_with_a_quoted_placeholder_warns_and_claims_nothing(self):
+        self.login_shell("claude")
+        config.set_agent({"custom": "cat '{prompt}'"})  # saved by hand, or by an older engine
+        self.conflict()
+        before = self.refs()
+        (warning,) = self.run_forks()
+        self.assertTrue(warning.startswith("me/app: the custom agent command can't start: {prompt} "), warning)
+        self.assertEqual((self.refs(), self.creates(), self.spawned), (before, [], []))
+
     def test_the_custom_command_gets_each_placeholder_as_one_quoted_argument(self):
         self.login_shell()
         names = ('"quoted".md', "$(touch pwned)", "a'b.md")
@@ -324,7 +360,7 @@ class Choice(SyncCase):
         preset = agents.Preset("custom", "the custom command", "", "job {prompt} ${HOME} {a,b} { x; }")
         self.assertTrue(agents.command(preset, "/p q").endswith('job "${__ofm_prompt_0}" ${HOME} {a,b} { x; }'))
 
-    def test_a_value_runs_nothing_whatever_quotes_the_user_put_around_it(self):
+    def test_a_value_runs_nothing_even_inside_quotes_set_agent_refuses(self):
         template = "printf '<%s>' {files} \"{files}\" \"$(printf %s {files})\" '{files}' {prompt}"
         name = "$(touch pwned)`touch pwned2`"
         facts = agents.Facts("me/app", "main", "main", "abc", [name], "sync/upstream", None, "/c")

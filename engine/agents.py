@@ -105,24 +105,63 @@ def chosen() -> Optional[Preset]:
     return first()
 
 
+def placeholders(text: str) -> List[Tuple[re.Match[str], bool]]:
+    """Each {name} in a command line and whether it is written bare: in the shell's code, at the top or inside $( ),
+    not inside quotes, backticks, ${...} or after a backslash, where a quoted value would arrive wrong."""
+    found: List[Tuple[re.Match[str], bool]] = []
+    stack, i = ["code"], 0
+    while i < len(text):
+        top, two = stack[-1], text[i : i + 2]
+        match = PLACEHOLDER.match(text, i)
+        if match:
+            found.append((match, top == "code"))
+            i = match.end()
+        elif text[i] == "\\" and top not in ("'",):
+            escaped = PLACEHOLDER.match(text, i + 1)
+            if escaped:
+                found.append((escaped, False))
+            i = escaped.end() if escaped else i + 2
+        elif top == "'" or top == "$'":
+            stack.pop() if text[i] == "'" else None
+            i += 1
+        elif top in ("code", '"', "${") and two in ("$(", "${", "$'") and not (top == '"' and two == "$'"):
+            stack.append("code" if two == "$(" else two)
+            i += 2
+        elif top == "code" and text[i] in "'\"`(":
+            stack.append("code" if text[i] == "(" else text[i])
+            i += 1
+        elif top == '"' and text[i] == "`":
+            stack.append("`")
+            i += 1
+        elif (top, text[i]) in (('"', '"'), ("`", "`"), ("${", "}")) or (top == "code" and text[i] == ")" and len(stack) > 1):
+            stack.pop()
+            i += 1
+        else:
+            i += 1
+    return found
+
+
 def custom_problem(text: str) -> str:
     """Why a custom command can't be the agent, '' when it can."""
     if not text.strip():
         return "the command is empty"
     if len(text.splitlines()) != 1 or text != text.splitlines()[0] or "\0" in text:
         return "the command must be one line without NULs"
-    names = PLACEHOLDER.findall(text)
-    unknown = [name for name in names if name not in PLACEHOLDERS]
+    found = [(match.group(1), bare) for match, bare in placeholders(text)]
+    unknown = [name for name, bare in found if bare and name not in PLACEHOLDERS]
     if unknown:
         return f"{{{unknown[0]}}} is not a placeholder; they are " + ", ".join(f"{{{name}}}" for name in PLACEHOLDERS)
-    if "prompt" not in names:
+    quoted = [name for name, bare in found if not bare and name in PLACEHOLDERS]
+    if quoted:
+        return f"{{{quoted[0]}}} is inside quotes, backticks or ${{...}}: write placeholders bare, each value is quoted for you"
+    if "prompt" not in [name for name, _ in found]:
         return "the command needs {prompt}, the prompt file"
     return ""
 
 
 def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> str:
-    """The agent's command line, each placeholder replaced by its value shell-quoted: {files} by each file quoted, a
-    value that isn't known by an empty argument."""
+    """The agent's command line, each bare placeholder replaced by its value shell-quoted: {files} by each file
+    quoted, a value that isn't known by an empty argument. Braces custom_problem would refuse are left as written."""
     if preset.id != CUSTOM:
         return preset.command.replace("{prompt}", shlex.quote(prompt_path))
     values: Dict[str, Sequence[str]] = {"prompt": [prompt_path]}
@@ -132,12 +171,11 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> 
             pr=[str(facts.pr) if facts.pr else ""], files=facts.files,
         )  # fmt: skip
 
-    # Quote only in a context we control. Putting shell-quoted data directly inside a user's double quotes
-    # (or backticks) can make metacharacters active again. The template sees only variable expansions.
+    # The values are bound to shell variables, quoted once, and the command line sees only "${var}": a quoted value
+    # placed straight into the text could be re-read by the shell (inside backticks, say).
     bindings: Dict[str, str] = {}
 
-    def value(match: re.Match[str]) -> str:
-        name = match.group(1)
+    def value(name: str) -> str:
         refs = []
         for index, part in enumerate(values.get(name, [""])):
             key = f"__ofm_{name}_{index}"
@@ -145,7 +183,12 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> 
             refs.append(f'"${{{key}}}"')
         return " ".join(refs)
 
-    text = PLACEHOLDER.sub(value, preset.command)
+    pieces, at = [], 0
+    for match, bare in placeholders(preset.command):
+        if bare and match.group(1) in PLACEHOLDERS:
+            pieces += [preset.command[at : match.start()], value(match.group(1))]
+            at = match.end()
+    text = "".join(pieces) + preset.command[at:]
     return "".join(f"{key}={word}; " for key, word in bindings.items()) + text
 
 
