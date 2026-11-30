@@ -54,11 +54,11 @@ class SettingsCase(SyncCase):
 
 class Settings(SettingsCase):
     def test_a_fork_switched_on_for_the_first_time_syncs_and_merges_but_does_not_tag(self):
-        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False})
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False, "agent": True})
 
     def test_a_config_without_settings_reads_as_the_defaults(self):
         self.config_file().write_text(json.dumps({"version": 1, "forks": {"me/app": {"enabled": True}}}))
-        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False})
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False, "agent": True})
         self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
 
     def test_what_was_chosen_is_kept_when_the_fork_is_switched_off_and_on(self):
@@ -66,22 +66,22 @@ class Settings(SettingsCase):
         self.assertEqual(self.main("set", "me/app", "merge", "off"), 0)
         config.set_enabled("me/app", False)
         config.set_enabled("me/app", True)
-        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": False, "tags": True})
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": False, "tags": True, "agent": True})
 
     def test_set_answers_with_the_forks_settings(self):
         self.assertEqual(self.main("set", "me/app", "sync", "off"), 0)
-        settings = {"sync": False, "merge": True, "tags": False}
+        settings = {"sync": False, "merge": True, "tags": False, "agent": True}
         self.assertEqual(json.loads(self.out.getvalue()), {"slug": "me/app", "settings": settings})
 
     def test_set_refuses_what_it_does_not_know_with_one_line_and_exit_2(self):
-        for argv in (("me/app", "agent", "on"), ("me/app", "tags", "maybe"), ("me/other", "tags", "on")):
+        for argv in (("me/app", "colour", "on"), ("me/app", "tags", "maybe"), ("me/other", "tags", "on")):
             self.assertEqual(self.main("set", *argv), 2)
             self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
-        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False})
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False, "agent": True})
 
     def test_status_carries_the_settings_of_a_switched_on_fork(self):
         self.main("set", "me/app", "tags", "on")
-        self.assertEqual(self.status_fork()["settings"], {"sync": True, "merge": True, "tags": True})
+        self.assertEqual(self.status_fork()["settings"], {"sync": True, "merge": True, "tags": True, "agent": True})
 
     def test_with_sync_off_no_pr_is_opened_and_with_verbose_the_run_says_so(self):
         self.main("set", "me/app", "sync", "off")
@@ -134,6 +134,26 @@ class Settings(SettingsCase):
         self.assertIn("me/app: merge is off: sync PR #1 left for you to merge", self.said)
         self.gh.runs[head] = ["completed failure CI"]
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: CI"])
+
+    def test_the_agent_switch_is_kept_when_the_fork_is_switched_off_and_on(self):
+        self.assertEqual(self.main("set", "me/app", "agent", "off"), 0)
+        config.set_enabled("me/app", False)
+        config.set_enabled("me/app", True)
+        self.assertFalse(config.settings("me/app")["agent"])
+
+    def test_with_the_agent_off_a_conflict_is_not_claimed_and_status_lists_it_as_a_conflict(self):
+        self.main("set", "me/app", "agent", "off")
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        self.commit_to(self.upstream, "README", "their line\n")
+        before, spawned = self.refs(), []
+        with mock.patch.object(sync, "spawn", lambda *a, **k: spawned.append(a)), mock.patch.object(
+            sync.agents, "chosen", lambda: self.fail("the agent was looked for")
+        ):
+            warning = "me/app: upstream sync conflicts in README: resolve them by hand (agent off)"
+            self.assertEqual(self.run_forks(), [warning])
+        self.assertEqual((self.refs(), self.creates(), spawned), (before, [], []))
+        needs = self.status_fork()["needsYou"]
+        self.assertEqual(needs, [{"kind": "conflict", "text": "upstream sync conflicts in README: resolve them by hand (agent off)"}])
 
     def test_a_shorter_sync_cadence_makes_the_next_sync_due_sooner(self):
         self.commit_to(self.upstream, "a.txt", "1")
