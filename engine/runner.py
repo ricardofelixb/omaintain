@@ -328,12 +328,18 @@ def call(target: str, args: List[str], data: Optional[bytes] = None, stream: boo
          detach: bool = False) -> Tuple[int, str]:
     """The runner's engine with these arguments, each shell-quoted. An engine there of another version than this one
     is replaced first, so that a plugin update reaches the runner; `detach` runs it as a transient user unit, which
-    outlives the ssh connection, and waits for it to end, so that the panel refreshes when the run is done."""
-    start = "systemd-run --user --collect --quiet --wait -- " if detach else ""
-    script = (
-        f'd={FOLDER}; [ "$(cat "$d/VERSION" 2>/dev/null)" = {shlex.quote(version())} ] || exit {STALE}; '
-        f'exec {start}"$d/{config.NAME}" --here {" ".join(shlex.quote(arg) for arg in args)}'
-    )
+    outlives the ssh connection, and waits for it to end, so that the panel refreshes when the run is done. A unit's
+    two streams go to the journal, so they are sent to files that are printed when it ends."""
+    engine = f'"$d/{config.NAME}" --here {" ".join(shlex.quote(arg) for arg in args)}'
+    if detach:
+        engine = (
+            'o=$(mktemp -d) || exit 1; systemd-run --user --collect --quiet --wait -p "StandardOutput=file:$o/out" '
+            f'-p "StandardError=file:$o/err" -- {engine}; s=$?; cat "$o/out" 2>/dev/null; cat "$o/err" >&2 2>/dev/null; '
+            'rm -rf "$o"; exit $s'
+        )
+    else:
+        engine = f"exec {engine}"
+    script = f'd={FOLDER}; [ "$(cat "$d/VERSION" 2>/dev/null)" = {shlex.quote(version())} ] || exit {STALE}; {engine}'
     code, out = ssh(target, script, data, stream)
     if code == STALE:
         copy_engine(target)

@@ -28,12 +28,15 @@ from support import ROOT, load_entry
 TIMER = "omarchy-fork-maintenance.timer"
 VERSION = (ROOT / "VERSION").read_text().strip()
 USER = pwd.getpwuid(os.getuid()).pw_name
-TOOLS = ("sh", "python3", "git", "tar", "cat", "mkdir", "rm", "id", "env", "dirname")
+TOOLS = ("sh", "python3", "git", "tar", "cat", "mkdir", "mktemp", "rm", "id", "env", "dirname")
 FAKES = {  # the far side's own commands: each logs what it was asked
     "gh": '[ "$1 $2" = "auth status" ] && [ -e "$HOME/.gh-logged-in" ]',
     "systemctl": 'echo "$*" >> "$HOME/systemctl.log"',
     "loginctl": 'echo "$*" >> "$HOME/loginctl.log"; [ ! -e "$HOME/.linger-refused" ]',
-    "systemd-run": 'echo "$*" >> "$HOME/systemd-run.log"',
+    # as the real one: the command runs with its two streams where the unit's properties say, the journal otherwise
+    "systemd-run": 'echo "$*" >> "$HOME/systemd-run.log"; out=/dev/null err=/dev/null\n'
+    'while [ "$1" != -- ]; do case "$1" in StandardOutput=file:*) out=${1#*file:} ;; StandardError=file:*) err=${1#*file:} ;; esac; shift; done\n'
+    'shift; "$@" >"$out" 2>"$err"',
 }
 
 
@@ -70,6 +73,7 @@ class RunnerCase(unittest.TestCase):
         home = self.base / name
         tools = home / "bin"
         tools.mkdir(parents=True)
+        (home / "tmp").mkdir()
         for tool in TOOLS:
             (tools / tool).symlink_to(shutil.which(tool))
         for tool, body in FAKES.items():
@@ -88,7 +92,8 @@ class RunnerCase(unittest.TestCase):
         if target in self.down:
             return 255, "ssh: connect to host vps port 22: Connection refused"
         home = self.base / target
-        env = {"HOME": str(home), "PATH": str(home / "bin"), "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+        env = {"HOME": str(home), "PATH": str(home / "bin"), "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8",
+               "TMPDIR": str(home / "tmp")}
         done = subprocess.run(["/bin/sh", "-c", command], input=data or b"", env=env, capture_output=True, check=False)
         out, err = done.stdout.decode(), done.stderr.decode()
         if stream:
@@ -277,12 +282,17 @@ class Forwarding(RunnerCase):
         self.assertEqual(self.err.getvalue().strip(), f"{slug} is not switched on yet; switch it on first")
         self.assertFalse(any(self.base.rglob("pwned")))
 
-    def test_sync_now_starts_detached_there(self):
-        self.assertEqual(self.main("run", "--fork", "me/app", "--now"), 0, self.err.getvalue())
+    def test_sync_now_runs_detached_there_and_its_words_and_exit_code_come_back(self):
+        entry = self.vps / ".local/share/omarchy-fork-maintenance/omarchy-fork-maintenance"
+        entry.write_text('#!/bin/sh\necho "ran $*"\necho "me/app: problems" >&2\nexit 3\n')
+        self.assertEqual(self.main("run", "--fork", "me/app", "--now"), 3)
+        self.assertEqual(self.out.getvalue(), "ran --here run --fork me/app --now\n")
+        self.assertEqual(self.err.getvalue(), "me/app: problems\n")
         started = self.log(self.vps, "systemd-run")
         self.assertEqual(len(started), 1)
-        self.assertTrue(started[0].startswith("--user --collect --quiet --wait -- "))
-        self.assertTrue(started[0].endswith("/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance --here run --fork me/app --now"))
+        self.assertTrue(started[0].startswith("--user --collect --quiet --wait "))
+        self.assertTrue(started[0].endswith(f" -- {entry} --here run --fork me/app --now"))
+        self.assertEqual(list((self.vps / "tmp").iterdir()), [])  # where the unit wrote them is gone
 
     def test_an_older_engine_there_is_replaced_before_the_command_runs(self):
         engine = self.vps / ".local/share/omarchy-fork-maintenance"

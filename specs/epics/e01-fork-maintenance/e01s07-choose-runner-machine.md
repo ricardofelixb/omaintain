@@ -75,7 +75,8 @@ the panel says the old runner still has its timer (harmless, GitHub is the lock)
 With a remote runner in `panel.json`, `forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`, `agents`,
 `status`, `run` and `instructions show|reset` run on the runner: `ssh -o BatchMode=yes <target>
 ~/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance <args…>`, each argument shell-quoted, its output and
-exit code passed through. `run --fork <slug> --now` starts detached there (`systemd-run --user --collect`). Before
+exit code passed through. `run --fork <slug> --now` starts detached there (`systemd-run --user --collect`); the unit
+writes its two streams to files, which are printed when it ends, since a unit's output goes to the journal. Before
 the first forwarded call of a panel session, when the runner's `schedule show --json` `version` differs from this
 `VERSION`, the engine is copied again (R2 step 2), so plugin updates reach the runner with no step. An unreachable
 runner prints `the runner <target> is unreachable` and exits 2.
