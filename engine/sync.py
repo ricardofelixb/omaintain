@@ -313,6 +313,13 @@ class Job:
             return self.warn(f"upstream sync conflicts in {shown}: no agent is installed to resolve them")
         if self.dry:
             return self.log(f"conflicts in {shown}: would claim {BRANCH} and start an agent")
+        with review.agent_slot() as free:
+            if not free:
+                self.agent = {"waiting": True, "force": self.force}
+                return self.log("waiting for the agent")
+            self.claim_for_agent(preset, parent, theirs, files, news, shown)
+
+    def claim_for_agent(self, preset: agents.Preset, parent: str, theirs: str, files: List[str], news: int, shown: str) -> None:
         reviewed = config.review()["enabled"]
         if reviewed:  # an open PR the user may have readied goes back to draft: only the review readies it now
             for pr in self.prs():
@@ -468,7 +475,8 @@ class Job:
                     f.write(agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed))
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
-                    agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn)
+                    unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
+                    review.remember_agent(agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn, unit=unit))
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
             except (agents.Error, OSError, ValueError) as error:
@@ -896,7 +904,11 @@ def run_forks(
         report.save(done=True)
         return warnings
     unsaved = ""
-    for slug in slugs:
+    run_at, slot = now(), None
+    for slug in sorted(slugs):
+        last = report.data["forks"].get(slug)
+        pending = last.get("agent") if isinstance(last, dict) else None
+        sync_now = force or (isinstance(pending, dict) and pending.get("waiting") is True and pending.get("force") is True)
         report.begin(slug)
         entry = listed.get(slug)
         if answer["state"] != "ok":
@@ -911,9 +923,9 @@ def run_forks(
             try:
                 if not dry and review.load(slug):  # a reboot or a lost wrapper left the loop where it was
                     review.advance(slug, tell, spawn, lambda: now().timestamp())
-                chosen, slot = config.settings(), schedule.slot(now())
+                slot = slot or schedule.slot(run_at)
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
-                    job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, slot, verbose)
+                    job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, sync_now, config.settings(), slot, verbose)
                     try:
                         job.tend()
                     finally:

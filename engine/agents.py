@@ -697,7 +697,10 @@ def start(
             child = spawn(argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as error:
         raise Error(f"can't start the agent: {error}") from None
-    if argv[0] == "systemd-run" and unit:
-        return {"unit": unit}
     pid = getattr(child, "pid", None)
+    if argv[0] == "systemd-run" and unit:
+        # The launcher exits after systemd starts the unit, not after the agent exits. Until then is-active can lie.
+        if isinstance(pid, int) and child.wait():
+            raise Error(f"can't start the agent: {unit} failed to launch; see {log}")
+        return {"unit": unit}
     return {"pid": pid} if isinstance(pid, int) else {}

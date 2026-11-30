@@ -288,6 +288,30 @@ def lock(slug: str, wait: float = 0) -> Iterator[bool]:
         os.close(fd)
 
 
+def active_path() -> str:
+    return agents.named(".runner", ".json")
+
+
+@contextlib.contextmanager
+def agent_slot() -> Iterator[bool]:
+    """Serialize the check, launch and registration across runs and review wakes on this machine."""
+    with lock(".runner") as mine:
+        if not mine:
+            yield False
+            return
+        try:
+            with open(active_path()) as f:
+                active = json.load(f)
+        except FileNotFoundError:
+            active = {}
+        yield not active or finished(active)[0]
+
+
+def remember_agent(run_: Dict[str, Any]) -> None:
+    """Keep the process record even if its fork is disabled or a review's claim leaves the branch."""
+    agents.write_private(active_path(), json.dumps(run_) + "\n")
+
+
 def finished(run_: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
     """(done, exit code): done when the done file exists, or its unit or process is gone; a missing done file then
     means the exit code is unknown."""
@@ -359,6 +383,7 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
         os.unlink(done)
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{int(time.time())}")
     found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit)
+    remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
 
 
@@ -507,9 +532,17 @@ def advance(
                 remove_review(slug)
             drop(slug)
             return None
-        state, actions = step(state, seen, clock())
-        if state["phase"] != "reviewing" and not seen["running"]:  # a reviewer that ran over keeps its worktree
-            remove_review(slug)
-        state = perform(slug, state, actions, say, spawn)
-        save(slug, state)
-        return state
+        next_state, actions = step(state, seen, clock())
+        starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
+        with (agent_slot() if starts_agent else contextlib.nullcontext(True)) as free:
+            if not free:
+                state["waiting"] = True  # keep the completed run and its output for the next step
+                save(slug, state)
+                say(f"{slug}: waiting for the agent")
+                return state
+            next_state.pop("waiting", None)
+            if next_state["phase"] != "reviewing" and not seen["running"]:  # a reviewer that ran over keeps its worktree
+                remove_review(slug)
+            next_state = perform(slug, next_state, actions, say, spawn)
+            save(slug, next_state)
+            return next_state

@@ -85,6 +85,8 @@ def agent_of(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
     and whether it still has its time. None when there is none, or it has pushed its merge."""
     entry = report.get("forks", {}).get(slug)
     seen_agent = entry.get("agent") if isinstance(entry, dict) else None
+    if isinstance(seen_agent, dict) and seen_agent.get("waiting") is True:
+        return {"waiting": True}
     if not isinstance(seen_agent, dict) or not seen_agent.get("claim") or not isinstance(seen_agent.get("since"), str):
         return None
     try:
@@ -108,6 +110,7 @@ def review_of(slug: str) -> Optional[Dict[str, Any]]:
         "phase": state["phase"], "round": state.get("round"), "rounds": state.get("rounds"),
         "reason": review.words(state) if state["phase"] == "needs-you" else "",
         "findings": findings if isinstance(findings, str) else "", "log": log if isinstance(log, str) else "",
+        **({"waiting": True} if state.get("waiting") else {}),
     }  # fmt: skip
 
 
