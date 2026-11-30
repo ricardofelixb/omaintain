@@ -119,7 +119,7 @@ class Use(RunnerCase):
         self.assertFalse((self.vps / ".local/share/omarchy-fork-maintenance.incoming").exists())
         held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
         self.assertEqual(held["forks"], {"me/app": {"enabled": True}})
-        self.assertIn(f"enable --now {TIMER}", self.log(self.vps, "systemctl"))
+        self.assertIn(f"--user enable --now {TIMER}", self.log(self.vps, "systemctl"))
         self.assertTrue((self.vps / f".config/systemd/user/{TIMER}").exists())
         self.assertEqual(self.log(self.vps, "loginctl"), ["enable-linger --no-ask-password"])
         self.assertEqual(self.local_calls, [("disable", "--now", TIMER)])
@@ -187,7 +187,7 @@ class Use(RunnerCase):
         self.assertEqual(self.use("local"), 0, self.err.getvalue())
         self.assertIn(("enable", "--now", TIMER), self.local_calls)
         self.assertEqual(self.panel(), {"runner": "local"})
-        self.assertEqual(self.log(self.vps, "systemctl")[-1], f"disable --now {TIMER}")
+        self.assertEqual(self.log(self.vps, "systemctl")[-1], f"--user disable --now {TIMER}")
         self.assertTrue((self.vps / ".config/omarchy-fork-maintenance/config.json").exists())
         self.assertEqual(self.out.getvalue().splitlines()[-1], "this machine runs the maintenance; vps's timer is stopped")
 

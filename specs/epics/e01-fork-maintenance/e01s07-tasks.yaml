@@ -17,14 +17,14 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_runner.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, runner] }
   - id: 3
     description: engine/runner.py, machines, runner use and forwarding in the entry script
     verify: python3 -I -m unittest discover -s tests -p 'test_runner.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, runner] }
   - id: 4
     description: Panel Machine section, remote badge refresh and instructions watch

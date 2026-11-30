@@ -1,0 +1,288 @@
+"""The machine that runs the maintenance: this one, or another the user reaches over ssh, which the panel's commands
+are forwarded to.
+
+Choosing another machine checks it, copies the engine there as a tar stream, hands it this machine's config when it
+has none, installs the schedule there and stops this machine's timer, so that one machine runs. Only ssh with
+BatchMode is used, with the user's own keys and ssh config; no credential is copied, the runner uses its own gh login.
+Every remote command goes through `run`, so that tests check the commands and their quoting without a network."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import tempfile
+from typing import Any, Callable, List, Optional, Tuple
+
+from engine import agents, config, github, schedule, tailnet
+
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+UNREACHABLE = 255  # what ssh exits with when it can't connect
+STALE = 97  # what a forwarded call exits with when the runner's engine is not this one's version
+MIN_PYTHON = (3, 9)
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+FOLDER = f'"$HOME/.local/share/{config.NAME}"'  # the installed copy there, wherever that machine's home is
+ENTRY = f'"$HOME/.local/share/{config.NAME}/{config.NAME}"'
+TARGET = re.compile(r"^[A-Za-z0-9_.@:/\[\]%+][A-Za-z0-9_.@:/\[\]%+-]*$")  # a host, user@host or ssh:// address
+
+CHECK = r"""printf 'python=%s\n' "$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)"
+command -v git >/dev/null 2>&1 && echo git=yes
+command -v gh >/dev/null 2>&1 && echo gh=yes && gh auth status --hostname github.com >/dev/null 2>&1 && echo auth=yes
+systemctl --user show-environment >/dev/null 2>&1 && echo systemd=yes
+exit 0"""
+# Unpacked beside the installed copy, then that copy's own `schedule install` puts itself in place, as at home.
+COPY = (
+    f'i="$HOME/.local/share/{config.NAME}.incoming"; rm -rf "$i" && mkdir -p "$i" && tar -xf - -C "$i" && '
+    f'"$i/{config.NAME}" schedule install; s=$?; rm -rf "$i"; exit $s'
+)
+LINGER = "loginctl enable-linger --no-ask-password >/dev/null 2>&1 || { id -un; exit 1; }"
+
+
+class Error(Exception):
+    """The runner can't be reached or set up; the message says why."""
+
+
+class Unreachable(Error):
+    """ssh can't connect to the runner."""
+
+
+def run(argv: List[str], data: Optional[bytes] = None, stream: bool = False) -> Tuple[int, str]:
+    """ssh, the one way to the runner; tests replace it. With `stream` its stdout is this process's and what it
+    returns is its stderr; otherwise both come back together."""
+    try:
+        done = subprocess.run(
+            argv,
+            input=data if data is not None else None,
+            stdin=None if data is not None else subprocess.DEVNULL,
+            stdout=None if stream else subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError as error:
+        return 127, str(error)
+    out = b"" if stream else done.stdout
+    return done.returncode, (out + done.stderr).decode("utf-8", "replace")
+
+
+def ssh(target: str, script: str, data: Optional[bytes] = None, stream: bool = False) -> Tuple[int, str]:
+    """A POSIX shell script run there: given to `sh -c`, so that the user's login shell there, whatever it is, only
+    unquotes it."""
+    return run([*SSH, "--", target, f"sh -c {shlex.quote(script)}"], data, stream)
+
+
+def valid(target: str) -> bool:
+    return bool(TARGET.match(target)) and target != tailnet.LOCAL
+
+
+def version() -> str:
+    return schedule.version_of(ROOT) or ""
+
+
+def panel_path() -> str:
+    return os.path.join(config.config_dir(), "panel.json")
+
+
+def current() -> str:
+    """The machine the panel's commands go to: `local`, or an ssh target."""
+    try:
+        with open(panel_path()) as f:
+            chosen = json.load(f).get("runner")
+    except (OSError, ValueError, AttributeError):
+        return tailnet.LOCAL
+    return chosen if isinstance(chosen, str) and valid(chosen) else tailnet.LOCAL
+
+
+def save(target: str) -> None:
+    os.makedirs(config.config_dir(), exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
+    with os.fdopen(fd, "w") as f:
+        json.dump({"runner": target}, f)
+        f.write("\n")
+    os.replace(temp, panel_path())
+
+
+def check(target: str) -> str:
+    """What the target lacks to be a runner, in one line naming the target; '' when it has it all."""
+    code, out = ssh(target, CHECK)
+    if code == UNREACHABLE:
+        return f"{target} is unreachable over ssh"
+    facts = dict(line.split("=", 1) for line in out.splitlines() if re.match(r"^(python|git|gh|auth|systemd)=", line))
+    problems = []
+    found = tuple(int(part) for part in facts.get("python", "").split(".") if part.isdigit())
+    if len(found) != 2:
+        problems.append("python3 is missing")
+    elif found < MIN_PYTHON:
+        problems.append(f"python3 is {found[0]}.{found[1]}, {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or later is needed")
+    if "git" not in facts:
+        problems.append("git is missing")
+    if "gh" not in facts:
+        problems.append("gh is missing")
+    elif "auth" not in facts:
+        problems.append("gh is not logged in, run gh auth login there")
+    if "systemd" not in facts:
+        problems.append("there is no systemd user session (systemctl --user)")
+    return f"{target}: {'; '.join(problems)}" if problems else ""
+
+
+def engine_tar() -> bytes:
+    """The engine's files, and nothing else, as a tar stream."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name in (*schedule.COPIED, *schedule.COPIED_FOLDERS):
+            if os.path.exists(os.path.join(ROOT, name)):
+                tar.add(os.path.join(ROOT, name), arcname=name,
+                        filter=lambda info: None if "__pycache__" in info.name.split("/") else info)
+    return buffer.getvalue()
+
+
+def remote(target: str, script: str, doing: str, data: Optional[bytes] = None) -> str:
+    """A step there that has to succeed: its output, or an Error saying what failed."""
+    code, out = ssh(target, script, data)
+    if code == UNREACHABLE:
+        raise Unreachable(f"{target} is unreachable over ssh")
+    if code:
+        raise Error(f"{target}: can't {doing}: {github.redact(github.last(out.strip()))}")
+    return out.strip()
+
+
+def copy_engine(target: str) -> None:
+    remote(target, COPY, "install the engine", engine_tar())
+
+
+def hand_over(target: str) -> bool:
+    """This machine's config and its instructions override to a target that has no config; True when it took them."""
+    try:
+        with open(config.path()) as f:
+            held: Any = json.load(f)
+    except FileNotFoundError:
+        held = None
+    except (OSError, ValueError) as error:
+        raise Error(f"{config.path()} can't be read ({error})") from None
+    payload = json.dumps({"config": held, "instructions": agents.own_instructions() or None}).encode()
+    return remote(target, f"{ENTRY} runner receive", "receive the config", payload).endswith("received")
+
+
+def receive(raw: bytes) -> str:
+    """`runner receive`, on the runner: the config and instructions sent, kept only when this machine has no config."""
+    try:
+        payload = json.loads(raw)
+        held, text = payload.get("config"), payload.get("instructions")
+    except (ValueError, AttributeError):
+        raise Error("the config sent is not JSON") from None
+    with config.transaction():
+        if os.path.exists(config.path()) or held is None:
+            return "kept"
+        if not isinstance(held, dict) or held.get("version") != config.VERSION or not isinstance(held.get("forks"), dict):
+            raise Error(f"the config sent is not a version {config.VERSION} config")
+        if isinstance(text, str) and text.strip() and not agents.own_instructions():
+            agents.put_instructions(text)
+        config.save(held)
+    return "received"
+
+
+def stop_here() -> None:
+    """Stop and disable this machine's timer, keeping its units and config, as another machine runs."""
+    with schedule.timer_lock():
+        if schedule.installed():
+            schedule.call("disable", "--now", schedule.TIMER)
+
+
+def stop_there(target: str) -> bool:
+    """Stop the old runner's timer; False when it can't be reached or stopped."""
+    try:
+        remote(target, f"{ENTRY} schedule stop", "stop its timer")
+    except Error:
+        return False
+    return True
+
+
+def use(target: str, say: Callable[[str], None]) -> int:
+    """`runner use`: make the target the machine that runs the maintenance, saying each step it did."""
+    old = current()
+    if target == tailnet.LOCAL:
+        try:
+            schedule.keep(config.enabled_slugs())
+        except (schedule.Error, config.ConfigError) as error:
+            print(github.redact(str(error)), file=sys.stderr)
+            return 1
+        save(tailnet.LOCAL)
+        if old == tailnet.LOCAL:
+            say("this machine runs the maintenance")
+        elif stop_there(old):
+            say(f"this machine runs the maintenance; {old}'s timer is stopped")
+        else:
+            say(f"this machine runs the maintenance; {old} is unreachable and still has its timer "
+                "(harmless, GitHub is the lock)")
+        return 0
+    if not valid(target):
+        print(f"{target!r} is not an ssh host", file=sys.stderr)
+        return 2
+    problem = check(target)
+    if problem:
+        print(github.redact(problem), file=sys.stderr)
+        return 1
+    try:
+        copy_engine(target)
+        say(f"copied engine {version()} to {target}")
+        say(f"sent this machine's config to {target}" if hand_over(target) else f"{target} keeps its own config")
+        say(f"{target}: {remote(target, f'{ENTRY} schedule install', 'install the schedule')}")
+        code, user = ssh(target, LINGER)
+        stop_here()
+        say("stopped this machine's timer")
+        if old not in (tailnet.LOCAL, target) and stop_there(old):
+            say(f"stopped {old}'s timer")
+    except (Error, schedule.Error, config.ConfigError) as error:
+        print(github.redact(str(error)), file=sys.stderr)
+        return 1
+    save(target)
+    user = github.last(user.strip())
+    refused = f"; run sudo loginctl enable-linger {user} there so its timer runs while you are logged out"
+    say(f"{target} runs the maintenance{refused if code and user else ''}")
+    return 0
+
+
+def call(target: str, args: List[str], data: Optional[bytes] = None, stream: bool = False,
+         detach: bool = False) -> Tuple[int, str]:
+    """The runner's engine with these arguments, each shell-quoted. An engine there of another version than this one
+    is replaced first, so that a plugin update reaches the runner; `detach` starts it as a transient user unit."""
+    start = "systemd-run --user --collect --quiet -- " if detach else ""
+    script = (
+        f'd={FOLDER}; [ "$(cat "$d/VERSION" 2>/dev/null)" = {shlex.quote(version())} ] || exit {STALE}; '
+        f'exec {start}"$d/{config.NAME}" {" ".join(shlex.quote(arg) for arg in args)}'
+    )
+    code, out = ssh(target, script, data, stream)
+    if code == STALE:
+        copy_engine(target)
+        code, out = ssh(target, script, data, stream)
+        if code == STALE:
+            raise Error(f"{target}: the engine there can't be brought to version {version()}")
+    if code == UNREACHABLE:
+        raise Unreachable(f"the runner {target} is unreachable")
+    return code, out
+
+
+def forward(target: str, args: List[str], data: Optional[bytes] = None, detach: bool = False) -> int:
+    """A panel command run on the runner, its output and exit code passed through; 2 when it is unreachable."""
+    try:
+        code, err = call(target, args, data, stream=True, detach=detach)
+    except Error as error:
+        print(github.redact(str(error)), file=sys.stderr)
+        return 2 if isinstance(error, Unreachable) else 1
+    sys.stdout.flush()
+    sys.stderr.write(err)
+    return code
+
+
+def pull_instructions(target: str) -> str:
+    """`instructions edit` with a remote runner: the runner's instructions (its own or the shipped ones) copied to the
+    override here, which the panel opens and the service sends back on each change; returns its path."""
+    code, out = call(target, ["instructions", "show"])
+    if code:
+        raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
+    agents.put_instructions(out.split("\n\n", 1)[1] if "\n\n" in out else "")
+    return agents.user_instructions()

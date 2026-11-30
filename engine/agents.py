@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from engine import config, github
@@ -360,6 +361,19 @@ def edit_instructions() -> str:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         shutil.copyfile(shipped_instructions(), path)
     return path
+
+
+def put_instructions(text: str) -> None:
+    """`instructions put`: the user's instructions become this text; none at all is a reset."""
+    if not text.strip():
+        reset_instructions()
+        return
+    path = user_instructions()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".instructions-", dir=os.path.dirname(path))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(temp, path)
 
 
 def reset_instructions() -> None:
