@@ -12,8 +12,10 @@ TIMEOUT = 600  # seconds any one command may take
 # Both gh and git get the same account: the empty helper resets what the user's git config lists first.
 GIT_AUTH = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
 TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+MIN_GH = "2.81"  # the first gh whose `auth status` prints JSON
 SIGN_IN = "Sign in to GitHub with gh to see your forks."
 INSTALL = "Install the GitHub CLI (gh) to see your forks."
+OLD_GH = f"Update the GitHub CLI (gh) to {MIN_GH} or newer; this one can't say who is signed in."
 FIELDS = "nameWithOwner,parent,defaultBranchRef,isArchived"
 
 
@@ -27,9 +29,11 @@ def last(out: str) -> str:
 
 
 def run(
-    *args: str, cwd: str = "/", env: Optional[Dict[str, str]] = None
+    *args: str, cwd: str = "/", env: Optional[Dict[str, str]] = None, json_out: bool = False
 ) -> Tuple[int, str]:
-    """Run a command; its exit code (127 when it can't start) and its output, which no prompt can hold up."""
+    """Run a command; its exit code (127 when it can't start) and its output, which no prompt can hold up.
+    With json_out the output of a command that succeeded is its stdout alone, for a program to parse: a notice
+    on stderr is not part of the answer."""
     try:
         done = subprocess.run(
             args,
@@ -43,12 +47,14 @@ def run(
         )
     except (OSError, subprocess.SubprocessError) as error:
         return 127, str(error)
+    if json_out and done.returncode == 0:
+        return 0, done.stdout.strip()
     return done.returncode, (done.stdout + done.stderr).strip()
 
 
-def account(*args: str) -> Tuple[int, str]:
+def account(*args: str, json_out: bool = False) -> Tuple[int, str]:
     """gh as the logged-in account, on no repo in particular."""
-    return run("gh", *args)
+    return run("gh", *args, json_out=json_out)
 
 
 def gh(slug: str, *args: str) -> Tuple[int, str]:
@@ -62,9 +68,11 @@ def remote_url(slug: str) -> str:
 
 def login() -> Tuple[str, str, str]:
     """(state, login, message): `ok` with the active github.com login, else why there is none."""
-    code, out = account("auth", "status", "--hostname", "github.com", "--json", "hosts")
+    code, out = account("auth", "status", "--hostname", "github.com", "--json", "hosts", json_out=True)
     if code == 127:
         return "no-gh", "", INSTALL
+    if code and "unknown flag" in out:
+        return "error", "", OLD_GH
     try:
         hosts = json.loads(out)["hosts"].get("github.com", [])
         active = [h["login"] for h in hosts if h.get("active") and h.get("state") == "success"]
@@ -79,7 +87,7 @@ def fork_list(enabled: Sequence[str]) -> Dict[str, Any]:
     answer: Dict[str, Any] = {"state": state, "login": who, "message": message, "forks": []}
     if state != "ok":
         return answer
-    code, out = account("repo", "list", who, "--fork", "--limit", "1000", "--json", FIELDS)
+    code, out = account("repo", "list", who, "--fork", "--limit", "1000", "--json", FIELDS, json_out=True)
     try:
         if code:
             raise ValueError(out)

@@ -44,7 +44,7 @@ class Forks(unittest.TestCase):
         self.entry = load_entry()
         self.out, self.err = io.StringIO(), io.StringIO()
 
-    def account(self, *args):
+    def account(self, *args, json_out=False):
         self.calls.append(args)
         if args[:2] == ("auth", "status"):
             code, text = self.auth
@@ -193,6 +193,42 @@ class Forks(unittest.TestCase):
         config.set_enabled("me/app", True)
         self.assertEqual(self.main("forks"), 0)
         self.assertEqual(self.out.getvalue().splitlines()[0], "on   me/app")
+
+
+class RealRun(unittest.TestCase):
+    """`gh` as a program on the PATH, the way the engine really meets it: its two streams stay apart."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.bin = Path(temp.name) / "bin"
+        self.bin.mkdir()
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "XDG_CONFIG_HOME": str(Path(temp.name) / "config")}
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.out = io.StringIO()
+
+    def gh(self, script):
+        path = self.bin / "gh"
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+
+    def answer(self):
+        with redirect_stdout(self.out), redirect_stderr(io.StringIO()):
+            load_entry().main(["forks", "--json"])
+        return json.loads(self.out.getvalue())
+
+    def test_a_logged_out_gh_that_notices_it_on_stderr_is_still_logged_out(self):
+        self.gh("echo '{\"hosts\":{}}'\necho 'You are not logged into any GitHub hosts. To log in, run: gh auth login' >&2\n")
+        answer = self.answer()
+        self.assertEqual((answer["state"], answer["message"]), ("logged-out", "Sign in to GitHub with gh to see your forks."))
+
+    def test_a_gh_too_old_to_print_json_says_which_version_to_update_to(self):
+        self.gh("echo 'unknown flag: --json' >&2\nexit 1\n")
+        answer = self.answer()
+        self.assertEqual(answer["state"], "error")
+        self.assertIn("2.81", answer["message"])
 
 
 if __name__ == "__main__":

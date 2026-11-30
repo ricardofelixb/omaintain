@@ -116,7 +116,7 @@ class SyncCase(unittest.TestCase):
             self.git("push", "-q", str(bare), f"main:refs/heads/{branch}", cwd=seed)
         self.seed = self.git("rev-parse", "HEAD", cwd=seed)
 
-    def account(self, *args):
+    def account(self, *args, json_out=False):
         self.account_calls.append(args)
         if args[:2] == ("auth", "status"):
             host = {"state": "success", "active": True, "host": "github.com", "login": "me"}
@@ -275,6 +275,43 @@ class Sync(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertIn("me/app: opened PR https://github.com/me/app/pull/1", self.said)
 
+    def test_a_pr_that_appears_before_the_push_keeps_its_branch_as_it_is(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.other_machine_pushes(self.upstream_tip())  # a sync branch, behind upstream by what comes next
+        before = self.tip("sync/upstream")
+        self.commit_to(self.upstream, "b.txt", "2")
+        prepare = sync.Job.prepare
+
+        def prepare_then_a_pr_appears(job):
+            prepare(job)
+            self.gh.prs.append({"number": 7, "head": "sync/upstream", "base": "main", "title": sync.TITLE})
+
+        with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.tip("sync/upstream"), self.creates()), (before, []))
+        self.assertIn("me/app: nothing to sync", self.said)
+
+    def upstream_tip(self):
+        return self.git("rev-parse", "refs/heads/main", cwd=self.upstream)
+
+    def test_a_branch_left_by_a_closed_pr_waits_for_the_week_like_any_sync(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.other_machine_pushes(self.upstream_tip())  # the branch a closed PR left behind
+        self.commit_to(self.upstream, "b.txt", "2")
+        self.gh.merged.append("2026-01-04T09:00:00Z")  # a sync merged a UTC date ago
+        before = self.refs()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.refs(), self.creates()), (before, []))
+        self.assertEqual(self.said, ["me/app: nothing to sync"])
+
+    def test_a_state_folder_that_cannot_be_made_is_a_warning_for_each_fork(self):
+        (self.base / "blocked").write_text("a file where the folder should go")
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "blocked/state")}):
+            warnings = self.run_forks()
+        self.assertEqual(len(warnings), 1)
+        self.assertTrue(warnings[0].startswith("me/app: can't prepare "), warnings)
+        self.assertEqual((self.cloned, self.creates()), ([], []))
+
     def test_a_pr_another_machine_opened_first_is_not_an_error(self):
         self.commit_to(self.upstream, "a.txt", "1")
         self.gh.races = True
@@ -344,7 +381,7 @@ class Sync(SyncCase):
         self.assertEqual((self.cloned, self.said), ([], ["me/app: archived, left alone"]))
 
     def test_a_listing_that_fails_is_a_warning_for_each_fork(self):
-        with mock.patch.object(github, "account", lambda *args: (1, f"boom {TOKEN}")):
+        with mock.patch.object(github, "account", lambda *args, **kwargs: (1, f"boom {TOKEN}")):
             warnings = self.run_forks()
         self.assertEqual(len(warnings), 1)
         self.assertTrue(warnings[0].startswith("me/app: "), warnings)
@@ -412,6 +449,12 @@ class Entry(SyncCase):
         config.set_enabled("me/other", False)
         self.assertEqual(self.main("run", "--fork", "me/other"), 1)
         self.assertIn("WARN me/other: not switched on", self.out.getvalue())
+
+    def test_run_with_a_state_folder_that_cannot_be_made_exits_1_with_a_warn_line(self):
+        (self.base / "blocked").write_text("a file where the folder should go")
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "blocked/state")}):
+            self.assertEqual(self.main("run"), 1)
+        self.assertTrue(self.out.getvalue().startswith("WARN me/app: can't prepare "), self.out.getvalue())
 
     def test_run_dry_run_changes_nothing(self):
         self.commit_to(self.upstream, "a.txt", "1")

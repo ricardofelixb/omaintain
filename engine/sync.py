@@ -116,13 +116,15 @@ class Job:
         news = int(self.must("rev-list", "--count", f"{base}..{theirs}"))
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
-        if not news or (not live and not self.due()):
+        if not news or not self.due():  # a branch left by a closed PR waits for the week too
             return self.log("nothing to sync")
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if not self.is_ancestor(other, "HEAD") and not self.merge_in(other):
                 return
         if self.rev("HEAD") != tip:
+            if self.prs():  # another machine opened its PR since the first look: its branch stays as it is
+                return self.log("nothing to sync")
             self.push_branch()
         self.open_pr(news)
 
@@ -189,8 +191,11 @@ def clear_stale(root: str) -> None:
     """Clones a killed run left behind. Younger ones may be a run still going."""
     for name in os.listdir(root):
         path = os.path.join(root, name)
-        if name.startswith("fork-") and time.time() - os.path.getmtime(path) > STALE:
-            shutil.rmtree(path, ignore_errors=True)
+        try:
+            if name.startswith("fork-") and time.time() - os.path.getmtime(path) > STALE:
+                shutil.rmtree(path, ignore_errors=True)
+        except FileNotFoundError:
+            continue  # a run going at the same time removed it first
 
 
 def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object]) -> List[str]:
@@ -214,8 +219,13 @@ def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object]) -> List
         return warnings
     listed = {str(f["slug"]): f for f in answer["forks"]}
     root = config.work_dir()
-    os.makedirs(root, exist_ok=True)
-    clear_stale(root)
+    try:
+        os.makedirs(root, exist_ok=True)
+        clear_stale(root)
+    except OSError as error:
+        for slug in slugs:
+            warn(f"{slug}: can't prepare {root}: {error.strerror or error}")
+        return warnings
     for slug in slugs:
         entry = listed.get(slug)
         if not SLUG.match(slug) or not entry:
