@@ -119,6 +119,16 @@ class Due(SyncCase):
         self.gh.merged.append("2025-12-30T12:00:00Z")
         self.assertTrue(self.synced_at("2026-01-07 22:10"))
 
+    def test_an_older_pr_merging_after_a_missed_slot_does_not_service_it(self):
+        self.assertTrue(self.synced_at("2026-01-04 12:00"))
+        before_slot = utc("2026-01-05 09:50").isoformat()
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": before_slot, "GIT_COMMITTER_DATE": before_slot}):
+            news = self.commit_to(self.upstream, "b.txt", "2")
+        self.clock = utc("2026-01-05 10:10")
+        self.assertEqual(self.gh("me/app", "pr", "merge", "1", "--delete-branch")[0], 0)
+        self.assertTrue(self.synced_at("2026-01-05 11:00"))
+        self.assertIn(news, self.merge_parents("sync/upstream"))
+
     def test_a_fork_synced_since_the_slot_waits_for_the_next_one(self):
         self.gh.merged.append("2026-01-05T10:20:00Z")
         self.assertFalse(self.synced_at("2026-01-08 10:00"))

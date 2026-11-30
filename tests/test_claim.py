@@ -129,6 +129,25 @@ class Claim(ClaimCase):
             self.assertEqual([Path(c.kwargs["cwd"]).name for c in spawn.call_args_list], ["me-app", "me-other"])
             self.assertFalse(status.agent_of(self.report(), "me/other").get("waiting"))
 
+    def test_sync_now_stays_queued_through_a_failed_check(self):
+        self.advance(0)
+        self.assertEqual(self.run_forks(), [])  # no news, so the slot has been serviced
+        self.conflict()
+        self.another_conflict()
+        child = self.keep_agent_running()
+        with mock.patch.object(sync, "spawn", side_effect=[child, None]) as spawn:
+            self.assertEqual(self.run_forks(slugs=("me/other",)), [])
+            self.assertEqual(self.run_forks(now=True), [])
+            self.assertEqual(status.agent_of(self.report(), "me/app"), {"waiting": True})
+            with mock.patch.object(github, "fork_list", return_value={"state": "error", "forks": [], "message": "listing failed"}):
+                self.assertEqual(self.run_forks(), ["me/app: listing failed"])
+            child.terminate()
+            child.wait()
+            self.assertEqual(self.run_forks(), [])
+            self.assertEqual(spawn.call_count, 2)
+            self.assertTrue(self.has_branch("sync/upstream"))
+            self.assertFalse(status.agent_of(self.report(), "me/app").get("waiting"))
+
     def test_a_conflict_is_claimed_with_a_draft_pr_and_an_agent_is_started(self):
         theirs, claim = self.claimed_run()
         main = self.tip("main")
