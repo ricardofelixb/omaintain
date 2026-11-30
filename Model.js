@@ -338,6 +338,16 @@ function conventionsText(rows) {
     + "Installs the fork-maintenance skill into: " + into + "."
 }
 
+// The settings the engine said after saving one, with those still to save as they were flipped, so that its answer
+// doesn't flip them back.
+function withQueued(settings, queue) {
+  var shown = Object.assign({}, settings)
+  queue.forEach(function(change) {
+    if (change.target === "setting") shown[change.command[1]] = change.command[2] === "on"
+  })
+  return shown
+}
+
 // The Sync tab's switches, from status's settings; one the engine has not listed reads as off.
 function settingRows(settings) {
   var chosen = settings || {}

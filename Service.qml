@@ -320,7 +320,7 @@ Item {
         }
         note(changeTarget, answer);
         if (!answer.failed && answer.settings)
-            settings = answer.settings;
+            settings = Model.withQueued(answer.settings, changeQueue);
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
         if (changeQueue.length > 0)
