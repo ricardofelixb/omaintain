@@ -31,12 +31,12 @@ tasks:
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: Live status carries each switched-on fork's settings
     verify: ./omarchy-fork-maintenance status --json | jq -e '.forks | map(select(.enabled)) | all(.settings | has("sync") and has("merge") and has("tags"))'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
