@@ -371,6 +371,37 @@ class Installed(Case):
             self.remove()
         self.assertEqual((other / "SKILL.md").read_text(), SKILL)
 
+    def saved_once_checked(self):
+        """skills.digest, with your editor saving the copy right after it was first found to be as recorded."""
+        digest = skills.digest
+
+        def saving(*args):
+            said = digest(*args)
+            if len(args) == 2 and (self.claude / "SKILL.md").read_text() != "my edit\n":
+                (self.claude / "SKILL.md").write_text("my edit\n")
+            return said
+
+        return mock.patch.object(skills, "digest", saving)
+
+    def test_a_copy_saved_while_it_is_removed_is_kept(self):
+        self.login_shell("claude")
+        self.install()
+        with self.saved_once_checked():
+            self.assertEqual(self.remove(), [f"edited, left as is: {self.claude}"])
+        self.assertEqual((self.claude / "SKILL.md").read_text(), "my edit\n")
+        self.assertEqual(os.listdir(self.claude.parent), ["fork-maintenance"])
+        self.assertEqual(self.record()["copies"], [])
+
+    def test_a_copy_saved_while_it_is_updated_is_kept(self):
+        self.login_shell("claude")
+        self.install()
+        self.newer()
+        with self.saved_once_checked():
+            self.assertEqual(self.install(), [f"edited, left as is: {self.claude}"])
+        self.assertEqual((self.claude / "SKILL.md").read_text(), "my edit\n")
+        self.assertEqual(os.listdir(self.claude.parent), ["fork-maintenance"])
+        self.assertEqual(self.states(), {"Claude Code": "edited"})
+
     def test_a_newer_shipped_skill_replaces_the_unchanged_copies_only(self):
         self.login_shell("claude", "pi")
         self.install()
