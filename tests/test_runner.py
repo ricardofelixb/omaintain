@@ -501,6 +501,33 @@ class Instructions(RunnerCase):
         self.assertNotEqual(again, opened)
         self.assertEqual(again.read_text(), Path(ROOT, "prompts/fork-conflicts.md").read_text())
 
+    def test_a_reset_caught_by_a_switch_away_and_back_leaves_the_new_instructions_alone(self):
+        self.edit_on("vps", self.vps, "theirs\n")
+        new = []
+
+        def away_and_back():
+            self.assertEqual(self.use("local"), 0, self.err.getvalue())
+            new.append(self.edit_on("vps", self.vps, "new remote\n"))
+
+        self.meanwhile("reset_instructions", away_and_back)  # after the reset chose vps as its runner
+        calls = []
+        self.meanwhile("forward", lambda: calls.append(len(self.ssh_calls)))
+        self.assertEqual(self.main("instructions", "reset"), 1)
+        self.assertIn("reset them again", self.err.getvalue())
+        self.assertEqual(calls, [])  # nothing was sent to the vps
+        self.assertEqual(self.theirs(self.vps).read_text(), "new remote\n")
+        self.assertEqual(new[0].read_text(), "new remote\n")
+        self.assertEqual(self.panel(), {"runner": "vps", "editing": str(new[0])})
+
+    def test_a_reset_caught_by_a_switch_to_another_runner_resets_neither(self):
+        self.edit_on("vps", self.vps, "theirs\n")
+        box, new = self.machine("box"), []
+        self.meanwhile("reset_instructions", lambda: new.append(self.edit_on("box", box, "box's\n")))
+        self.assertEqual(self.main("instructions", "reset"), 1)
+        self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
+        self.assertEqual(self.theirs(box).read_text(), "box's\n")
+        self.assertEqual(self.panel(), {"runner": "box", "editing": str(new[0])})
+
     def test_a_new_runner_gets_this_machines_own_instructions_not_the_old_runners(self):
         Path(agents.user_instructions()).write_text("mine\n")
         self.edit_on("vps", self.vps, "theirs\n")

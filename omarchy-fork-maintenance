@@ -36,7 +36,7 @@ import json
 import os
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -354,9 +354,11 @@ def choose_runner(action: str, target: str) -> int:
 FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "agents", "status", "run", "instructions")
 
 
-def on_runner(target: str, args: argparse.Namespace, argv: List[str]) -> int:
+def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
     """A panel command with another machine as the runner: run there. Editing the instructions copies the runner's to
-    a file here, which the panel opens and sends back with `instructions put --edited`."""
+    a file here, which the panel opens and sends back with `instructions put --edited`. `chosen` is the runner and
+    which choice of it this command was given under."""
+    target = chosen[0]
     if args.command == "instructions" and args.action == "edit":
         try:
             print(runner.pull_instructions(target))
@@ -370,7 +372,7 @@ def on_runner(target: str, args: argparse.Namespace, argv: List[str]) -> int:
     if args.command == "instructions" and (args.action == "reset" or args.action == "put" and args.edited):
         try:
             if args.action == "reset":
-                return runner.reset_instructions(target, argv)
+                return runner.reset_instructions(chosen, argv)
             return runner.send_edited(target, [arg for arg in argv if arg != "--edited"])
         except (runner.Error, OSError) as error:
             refuse(str(error))
@@ -385,9 +387,9 @@ def main(argv: List[str]) -> int:
     args = top.parse_args(argv)  # an unknown argument is refused here, before anything runs
     if args.command == "run" and args.now and not args.fork:
         top.error("--now needs --fork")
-    target = tailnet.LOCAL if args.here else runner.current()
-    if target != tailnet.LOCAL and args.command in FORWARDED:
-        return on_runner(target, args, argv)
+    chosen = (tailnet.LOCAL, "") if args.here else runner.choice()
+    if chosen[0] != tailnet.LOCAL and args.command in FORWARDED:
+        return on_runner(chosen, args, argv)
     if args.command in UPGRADES:
         refresh_schedule()  # the panel's own commands bring an older installed engine up to date
     if args.command == "forks":

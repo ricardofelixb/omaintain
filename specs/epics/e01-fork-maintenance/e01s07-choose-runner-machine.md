@@ -91,8 +91,9 @@ a copy once, when it makes it, since an editor may save to it at any time. Edits
 `runner use` take one lock (`panel.lock`) around their read of `panel.json` and what they do with it, and a save
 keeps it until the runner has the text (ssh runs with `ServerAliveInterval=5`, so a connection gone silent ends the
 save): a save goes only to the runner its copy was opened for, and no switch or later save passes it. Each
-`runner use` writes a new `selection` id, the same machine chosen again too; an edit whose fetch a switch overtook
-sees another id and is refused, leaving the new choice and its copy alone. `runner use` and `instructions reset`
+`runner use` writes a new `selection` id, the same machine chosen again too; an edit whose fetch a switch overtook,
+or a reset given before a switch and arriving after it, sees another id and is refused, leaving the new choice, its
+copy and its runner's instructions alone. `runner use` and `instructions reset`
 remove those copies and the entry, so an editor left open across them saves to a file nothing watches or sends: it
 can change neither another runner's instructions nor this machine's. (The first design copied to the local override
 path, which every editor shared; the second refreshed an open copy from the runner, which could write over a save.)

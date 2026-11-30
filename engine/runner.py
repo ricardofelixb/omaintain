@@ -106,10 +106,22 @@ def panel() -> dict:
     return held if isinstance(held, dict) else {}
 
 
+def choice() -> Tuple[str, str]:
+    """The machine the panel's commands go to (`local`, or an ssh target) and which choice of a runner this is, read
+    together: a new mark each time a machine is chosen, the same machine again too. What was read under one is not
+    written under another."""
+    held = panel()
+    chosen, mark = held.get("runner"), held.get("selection")
+    target = chosen if isinstance(chosen, str) and valid(chosen) else tailnet.LOCAL
+    return target, mark if isinstance(mark, str) else ""
+
+
 def current() -> str:
-    """The machine the panel's commands go to: `local`, or an ssh target."""
-    chosen = panel().get("runner")
-    return chosen if isinstance(chosen, str) and valid(chosen) else tailnet.LOCAL
+    return choice()[0]
+
+
+def selection() -> str:
+    return choice()[1]
 
 
 def editing() -> str:
@@ -132,13 +144,6 @@ def session() -> Iterator[None]:
         yield
     finally:
         lock.__exit__(None, None, None)
-
-
-def selection() -> str:
-    """Which choice of a runner this is: a new one each time a machine is chosen, the same machine again too. What was
-    read under one is not written under another."""
-    mark = panel().get("selection")
-    return mark if isinstance(mark, str) else ""
 
 
 def save(target: str, opened: str = "") -> None:
@@ -322,8 +327,8 @@ def use(target: str, say: Callable[[str], None]) -> int:
 def call(target: str, args: List[str], data: Optional[bytes] = None, stream: bool = False,
          detach: bool = False) -> Tuple[int, str]:
     """The runner's engine with these arguments, each shell-quoted. An engine there of another version than this one
-    is replaced first, so that a plugin update reaches the runner; `detach` runs it as a transient user unit, which outlives the ssh connection, and waits for it to end, so that
-    the panel refreshes when the run is done."""
+    is replaced first, so that a plugin update reaches the runner; `detach` runs it as a transient user unit, which
+    outlives the ssh connection, and waits for it to end, so that the panel refreshes when the run is done."""
     start = "systemd-run --user --collect --quiet --wait -- " if detach else ""
     script = (
         f'd={FOLDER}; [ "$(cat "$d/VERSION" 2>/dev/null)" = {shlex.quote(version())} ] || exit {STALE}; '
@@ -365,7 +370,7 @@ def pull_instructions(target: str) -> str:
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
     with session():  # the fetch took a while: a machine may have been chosen, this one again too
-        if current() != target or selection() != chosen:
+        if choice() != (target, chosen):
             raise Error(f"a machine was chosen while {target} showed its instructions: choose Edit instructions again")
         path = editing()
         if not path:  # else another edit opened one meanwhile
@@ -388,11 +393,15 @@ def send_edited(target: str, args: List[str]) -> int:
             return forward(target, args, f.read())
 
 
-def reset_instructions(target: str, args: List[str]) -> int:
-    """`instructions reset` with a remote runner: the copy open for editing is closed with it, so that Edit shows
-    the shipped instructions next and an edit or a save under way can't bring the old text back."""
+def reset_instructions(chosen: Tuple[str, str], args: List[str]) -> int:
+    """`instructions reset` with a remote runner, for the choice of it the caller read: the copy open for editing is
+    closed with it, so that Edit shows the shipped instructions next and an edit or a save under way can't bring the
+    old text back. Refused when a machine was chosen since, this one again too, as what is open now came after."""
+    target = chosen[0]
     with session():
+        if choice() != chosen:
+            raise Error(f"a machine was chosen before {target}'s instructions were reset: reset them again")
         code = forward(target, args)
-        if not code and current() == target:
+        if not code:
             save(target)
         return code
