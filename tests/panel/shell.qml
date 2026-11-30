@@ -73,14 +73,31 @@ ShellRoot {
     function() {
       expect(calls(), ["enable owner/first", "set merge off", "merge saved", "enable owner/second", "status --json"],
         "a queued setting can run between fork switches")
+      reset()
+      forks.apply('{"state":"ok","forks":[{"slug":"owner/new","enabled":false},{"slug":"owner/kept","enabled":true}]}', "")
+      forks.setSetting("tags", false)
+      forks.setEnabled("owner/new", true)
+      forks.setEnabled("owner/kept", false)
+      forks.setEnabled("owner/kept", true)
+      shownForks = []
+    },
+    function() {
+      expect(calls(), ["set tags off", "disable owner/kept", "status --json"], "skip enables, not disables, after a refused setting")
+      expect(shownForks.some(function(rows) {
+        return rows.length === 2 && rows.every(function(fork) { return !fork.enabled })
+      }), true, "roll back the optimistic enables before the next listing")
+      expect([forks.settingFailed, forks.settingNote],
+        [true, "the runner vps is unreachable\nQueued forks were not switched on."], "explain why the enables were canceled")
     },
   ]
   property int step: 0
   property var shown: []  // each value the settings took since it was emptied
+  property var shownForks: []
 
   Connections {
     target: forks
     function onSettingsChanged() { shown.push(forks.settings) }
+    function onForksChanged() { shownForks.push(forks.forks) }
   }
   property var failures: []
 

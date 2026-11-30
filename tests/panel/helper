@@ -12,6 +12,7 @@ case "$1 $2 $3" in
     echo "merge saved" >> "$PANEL_TEST_CALLS"
     echo '{"settings": {"sync": false, "merge": false}}'
     ;;
+  "set tags off") sleep 0.3; echo "the runner vps is unreachable" >&2; exit 1 ;;
   "enable owner/first") sleep 0.3; echo '{}' ;;
   status*) sleep 0.3; echo '{"state": "ok", "forks": []}' ;;
   forks*) echo '{"state": "ok", "forks": []}' ;;
