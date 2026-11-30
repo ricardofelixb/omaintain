@@ -1,0 +1,104 @@
+{
+  "Self": {
+    "HostName": "omarchy",
+    "DNSName": "omarchy.example.ts.net.",
+    "Online": true,
+    "OS": "linux",
+    "TailscaleIPs": [
+      "100.109.2.98",
+      "fd7a:115c:a1e0::f2f:263"
+    ]
+  },
+  "Peer": {
+    "nodekey:peer0": {
+      "HostName": "MacBook Air de Rodrigo",
+      "DNSName": "macbook-air-de-rodrigo.example.ts.net.",
+      "Online": false,
+      "OS": "macOS",
+      "TailscaleIPs": [
+        "100.79.16.87",
+        "fd7a:115c:a1e0::b82f:1058"
+      ]
+    },
+    "nodekey:peer1": {
+      "HostName": "omarchybook",
+      "DNSName": "omarchybook.example.ts.net.",
+      "Online": false,
+      "OS": "linux",
+      "TailscaleIPs": [
+        "100.96.150.40",
+        "fd7a:115c:a1e0::902f:9629"
+      ]
+    },
+    "nodekey:peer2": {
+      "HostName": "agents-runtime-la",
+      "DNSName": "agents-runtime-la.example.ts.net.",
+      "Online": true,
+      "OS": "linux",
+      "TailscaleIPs": [
+        "100.82.93.33",
+        "fd7a:115c:a1e0::3b3a:5d23"
+      ]
+    },
+    "nodekey:peer3": {
+      "HostName": "Ricardo\u2019s Mac mini",
+      "DNSName": "ricardos-mac-mini.example.ts.net.",
+      "Online": true,
+      "OS": "macOS",
+      "TailscaleIPs": [
+        "100.83.247.111",
+        "fd7a:115c:a1e0::9301:f78c"
+      ]
+    },
+    "nodekey:peer4": {
+      "HostName": "DESKTOP-BC7NOT7",
+      "DNSName": "desktop-bc7not7.example.ts.net.",
+      "Online": false,
+      "OS": "windows",
+      "TailscaleIPs": [
+        "100.69.31.118",
+        "fd7a:115c:a1e0::123a:1f77"
+      ]
+    },
+    "nodekey:peer5": {
+      "HostName": "Xiaomi 18 Fold",
+      "DNSName": "xiaomi-18-fold-1.example.ts.net.",
+      "Online": true,
+      "OS": "android",
+      "TailscaleIPs": [
+        "100.101.250.35",
+        "fd7a:115c:a1e0::7f2f:fa24"
+      ]
+    },
+    "nodekey:peer6": {
+      "HostName": "localhost",
+      "DNSName": "iphone-14-pro.example.ts.net.",
+      "Online": true,
+      "OS": "iOS",
+      "TailscaleIPs": [
+        "100.68.231.10",
+        "fd7a:115c:a1e0::6d3a:e70b"
+      ]
+    },
+    "nodekey:peer7": {
+      "HostName": "orgo-desktop",
+      "DNSName": "orgo-desktop.example.ts.net.",
+      "Online": true,
+      "OS": "linux",
+      "TailscaleIPs": [
+        "100.81.118.60",
+        "fd7a:115c:a1e0::7c2f:763e"
+      ]
+    },
+    "nodekey:peer8": {
+      "HostName": "Ricardo\u2019s MacBook Air",
+      "DNSName": "ricardos-macbook-air.example.ts.net.",
+      "Online": false,
+      "OS": "macOS",
+      "TailscaleIPs": [
+        "100.73.26.69",
+        "fd7a:115c:a1e0::282f:1a46"
+      ]
+    }
+  }
+}
