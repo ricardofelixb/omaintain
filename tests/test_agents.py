@@ -272,7 +272,7 @@ class Choice(SyncCase):
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
         self.assertEqual(self.command_run(), f'pi -p "$(cat {prompt})"')
-        self.assertIn("me/app: started pi on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
+        self.assertIn("me/app: started pi (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
     def test_set_agent_refuses_a_preset_that_is_not_installed_or_unknown(self):
         self.login_shell("claude")
@@ -371,7 +371,7 @@ class Choice(SyncCase):
             'pi -p "$(cat {prompt})"',
             "job --files {files} -- {prompt} 'literal {braces}' \"it's\" \\' {checkout}",
             "job $( (cat {prompt}) ) {fork}",
-            *(preset.command for preset in agents.PRESETS),
+            *(preset.command.replace("{flags}", "") for preset in agents.PRESETS),
         ):
             self.assertEqual(agents.custom_problem(command), "", command)
 
@@ -472,7 +472,7 @@ class Choice(SyncCase):
             ["--task", prompt, "--files", *names, "--fork", "me/app", "--upstream", "up/app", "--branch", "sync/upstream", "--pr", "1", "--in", checkout],
         )
         self.assertEqual(list(here.iterdir()), [])  # nothing a file name said was run
-        self.assertIn("me/app: started the custom command on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
+        self.assertIn("me/app: started the custom command (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
     def test_a_plain_shell_command_resolves_and_pushes_a_scratch_conflict(self):
         """The custom command proven end to end on the bare repos: the engine claims, the command it would start runs
@@ -605,14 +605,14 @@ class Choice(SyncCase):
             {"id": "claude", "name": "Claude Code", "path": str(bin_dir / "claude")},
             {"id": "pi", "name": "pi", "path": str(bin_dir / "pi")},
         ]
-        self.assertEqual(self.status_agent(), {"chosen": {"preset": "claude"}, "installed": installed, "instructions": "shipped"})
+        self.assertEqual(self.status_agent(), {"chosen": {"preset": "claude"}, "installed": installed, "instructions": "shipped", "model": None, "effort": None})
         self.main("set-agent", "--custom", "job {prompt}")
         self.main("instructions", "edit")
-        self.assertEqual(self.status_agent(), {"chosen": {"custom": "job {prompt}"}, "installed": installed, "instructions": "user"})
+        self.assertEqual(self.status_agent(), {"chosen": {"custom": "job {prompt}"}, "installed": installed, "instructions": "user", "model": None, "effort": None})
 
     def test_status_with_no_agent_has_none_chosen(self):
         self.login_shell()
-        self.assertEqual(self.status_agent(), {"chosen": None, "installed": [], "instructions": "shipped"})
+        self.assertEqual(self.status_agent(), {"chosen": None, "installed": [], "instructions": "shipped", "model": None, "effort": None})
 
 
 if __name__ == "__main__":

@@ -99,7 +99,7 @@ class Claim(ClaimCase):
         self.assertEqual(len(self.spawned), 1)
         self.assertEqual(
             [self.said[0], self.said[2]],
-            ["me/app: claimed sync/upstream for an agent: conflicts in README", f"me/app: started Claude Code on the conflicts, writing to {self.agent_dir() / 'me-app.log'}"],
+            ["me/app: claimed sync/upstream for an agent: conflicts in README", f"me/app: started Claude Code (default model, default effort) on the conflicts, writing to {self.agent_dir() / 'me-app.log'}"],
         )
 
     def test_the_agent_runs_in_a_checkout_the_engine_made_with_the_prompt(self):

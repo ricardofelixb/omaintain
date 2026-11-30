@@ -292,7 +292,7 @@ class Review(StatusCase):
     def test_status_says_the_review_settings(self):
         self.write_report()
         config.set_review(rounds=2)
-        self.assertEqual(self.answer()["review"], {"enabled": True, "rounds": 2, "agent": None, "instructions": "shipped"})
+        self.assertEqual(self.answer()["review"], {"enabled": True, "rounds": 2, "agent": None, "instructions": "shipped", "model": None, "effort": None})
 
 
 class Installed(StatusCase):

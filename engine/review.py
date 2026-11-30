@@ -227,7 +227,14 @@ def summary() -> Dict[str, Any]:
         whose = agents.instructions_in_use(review=True)[0]
     except (OSError, ValueError):
         whose = "user"
-    return {**held, "agent": held["agent"] or None, "instructions": whose}
+    try:
+        runs = held["agent"] or config.agent()  # the same agent as the resolver runs with its model and effort
+    except config.ConfigError:
+        runs = held["agent"]
+    return {
+        **held, "agent": held["agent"] or None, "instructions": whose, "model": runs.get("model"),
+        "effort": runs.get("effort"),
+    }  # fmt: skip
 
 
 # -- files

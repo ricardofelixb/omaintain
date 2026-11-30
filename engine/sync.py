@@ -478,7 +478,7 @@ class Job:
             if loop is not None:
                 self.save_loop(loop)
         self.track(number, claim, int(now().timestamp()), True, loop)
-        self.log(f"started {preset.name} on the conflicts, writing to {log}")
+        self.log(f"started {agents.label(preset)} on the conflicts, writing to {log}")
 
     def save_loop(self, loop: Dict[str, Any]) -> None:
         try:

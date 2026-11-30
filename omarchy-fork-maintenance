@@ -9,7 +9,8 @@ checks pass.
   omarchy-fork-maintenance set-cadence [--sync-days N] [--run-hours H]
                                                    days between upstream syncs (1-30), hours between runs
                                                    (1, 2, 3, 4, 6, 8, 12, 24); moves the timer
-  omarchy-fork-maintenance set-agent <id> | set-agent --custom '<command>'
+  omarchy-fork-maintenance set-agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
+  omarchy-fork-maintenance models --json <id>      the models and effort levels an installed harness offers
   omarchy-fork-maintenance instructions show|edit|reset|put
                                                    put: the instructions become what stdin holds
   omarchy-fork-maintenance set-conventions <on|off>
@@ -50,6 +51,11 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from engine import agents, config, github, review, runner, schedule, skills, status, sync, tailnet  # noqa: E402
 
 
+def tuning(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--model", metavar="MODEL", help="the model the harness runs, or default for its own")
+    command.add_argument("--effort", metavar="LEVEL", help="its effort or thinking level, or default for its own")
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="omarchy-fork-maintenance", allow_abbrev=False)
     # The timer and the commands a runner is sent run on the machine they are on, whatever runner it chose itself.
@@ -72,9 +78,13 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--now", action="store_true", help="with --fork: sync it now, without waiting for the week")
     commands.add_parser("agents", allow_abbrev=False, help="the AI harnesses installed here").add_argument("--json", action="store_true")
     agent = commands.add_parser("set-agent", allow_abbrev=False, help="choose the agent for all forks")
-    choice = agent.add_mutually_exclusive_group(required=True)
+    choice = agent.add_mutually_exclusive_group()
     choice.add_argument("preset", nargs="?")
     choice.add_argument("--custom", metavar="COMMAND")
+    tuning(agent)
+    listing = commands.add_parser("models", allow_abbrev=False, help="the models and levels a harness offers")
+    listing.add_argument("--json", action="store_true", help="print the answer the panel reads")
+    listing.add_argument("preset")
     instructions = commands.add_parser("instructions", allow_abbrev=False, help="manage the agent's instructions")
     instructions.add_argument("action", choices=("show", "edit", "reset", "put"))
     instructions.add_argument("--edited", action="store_true",
@@ -86,6 +96,7 @@ def parser() -> argparse.ArgumentParser:
     reviewing.add_argument("--rounds", metavar="N", help="review rounds before the fork needs you, 1 to 5")
     reviewing.add_argument("--agent", metavar="ID", help="an installed preset, or same for the resolver's agent")
     reviewing.add_argument("--custom", metavar="COMMAND", help="a command that starts the reviewer")
+    tuning(reviewing)
     commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
     skills_ = commands.add_parser("skills", allow_abbrev=False, help="the fork-maintenance skill in this machine's harnesses")
     skills_.add_argument("action", choices=("install", "remove", "status"))
@@ -172,19 +183,28 @@ def choose(slug: str, name: str, value: str) -> int:
     return 0
 
 
-def choose_agent(preset: Optional[str], custom: Optional[str]) -> int:
-    """`set-agent`: a preset installed here or a custom command a run can start, answered with the agent's state."""
+def choose_agent(preset: Optional[str], custom: Optional[str], model: Optional[str] = None, effort: Optional[str] = None) -> int:
+    """`set-agent`: a preset installed here or a custom command a run can start, with its model and effort, answered
+    with the agent's state."""
+    if preset is None and custom is None and model is None and effort is None:
+        return refuse("say a preset, --custom, --model or --effort")
     found = agents.installed()
     try:
+        choice: Optional[Dict[str, str]] = None
         if custom is not None:
             problem = agents.custom_problem(custom)
             if problem:
                 return refuse(problem)
-            config.set_agent({"custom": custom})
-        else:
+            choice = {"custom": custom}
+        elif preset is not None:
             if preset not in {agent["id"] for agent in found}:
                 return refuse(f"the chosen agent {preset} is not installed")
-            config.set_agent({"preset": preset})
+            choice = {"preset": preset}
+        current = config.agent() or ({"preset": found[0]["id"]} if found else {})
+        held, problem = agents.settle(current, choice, model, effort)
+        if problem:
+            return refuse(problem)
+        config.set_agent(held)
     except (config.ConfigError, OSError) as error:
         return refuse(str(error))
     print(json.dumps(agents.summary(found)))
@@ -203,10 +223,13 @@ def choose_conventions(value: str) -> int:
     return 0
 
 
-def choose_review(value: Optional[str], rounds: Optional[str], preset: Optional[str], custom: Optional[str]) -> int:
+def choose_review(
+    value: Optional[str], rounds: Optional[str], preset: Optional[str], custom: Optional[str], model: Optional[str] = None,
+    effort: Optional[str] = None,
+) -> int:
     """`set-review`: what is given of the review, checked and saved, answered with what the config holds."""
-    if value is None and rounds is None and preset is None and custom is None:
-        return refuse("say on, off, --rounds, --agent or --custom")
+    if value is None and rounds is None and preset is None and custom is None and model is None and effort is None:
+        return refuse("say on, off, --rounds, --agent, --custom, --model or --effort")
     if preset is not None and custom is not None:
         return refuse("choose --agent or --custom, not both")
     choice: Optional[Dict[str, str]] = None
@@ -222,6 +245,16 @@ def choose_review(value: Optional[str], rounds: Optional[str], preset: Optional[
             if preset not in {agent["id"] for agent in agents.installed()}:
                 return refuse(f"the chosen agent {preset} is not installed")
             choice = {"preset": preset}
+        if choice != {}:
+            current = config.review()["agent"]
+            if not current and choice is None and (model is not None or effort is not None):
+                return refuse("the reviewer is the resolver's agent, with its model and effort: choose --agent first")
+            choice, problem = agents.settle(current, choice, model, effort)
+            if problem:
+                return refuse(problem)
+            choice = choice if choice != current else None
+        elif model is not None or effort is not None:
+            return refuse("the same agent as the resolver takes its model and effort")
         config.set_review(None if value is None else value == "on", whole(rounds), choice)
         print(json.dumps(config.review()))
     except (config.ConfigError, OSError) as error:
@@ -441,7 +474,7 @@ def choose_runner(action: str, target: str) -> int:
 
 
 FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "set-conventions", "set-review", "agents", "status", "run",
-             "instructions")
+             "instructions", "models")
 
 
 def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
@@ -491,11 +524,11 @@ def main(argv: List[str]) -> int:
     if args.command == "set-cadence":
         return cadence(args.sync_days, args.run_hours)
     if args.command == "set-agent":
-        return choose_agent(args.preset, args.custom)
+        return choose_agent(args.preset, args.custom, args.model, args.effort)
     if args.command == "set-conventions":
         return choose_conventions(args.value)
     if args.command == "set-review":
-        return choose_review(args.value, args.rounds, args.agent, args.custom)
+        return choose_review(args.value, args.rounds, args.agent, args.custom, args.model, args.effort)
     if args.command == "step":
         return step(args.slug)
     if args.command == "skills":
@@ -510,6 +543,13 @@ def main(argv: List[str]) -> int:
     if args.command == "agents":
         found = agents.installed()
         print(json.dumps(found) if args.json else "\n".join(f"{a['name']}  {a['path']}" for a in found))
+        return 0
+    if args.command == "models":
+        try:
+            answer = agents.models(args.preset)
+        except agents.Error as error:
+            return refuse(str(error))
+        print(json.dumps(answer) if args.json else "\n".join(m["id"] for m in answer["models"]))
         return 0
     if args.command == "machines":
         return list_machines(args.json)

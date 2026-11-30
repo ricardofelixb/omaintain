@@ -30,7 +30,7 @@ def preset(id_, model="", effort=""):
 
 def words(line):
     """The arguments the shell makes of a preset's command, the prompt's redirection or substitution left out."""
-    return shlex.split(line.split(" < ")[0].replace(f'"$(cat {QUOTED})"', ""))
+    return [w for w in shlex.split(line.split(" < ")[0].replace(f'"$(cat {QUOTED})"', "")) if w != "-"]
 
 
 class Flags(unittest.TestCase):
@@ -167,10 +167,12 @@ class Listing(unittest.TestCase):
 
     def test_a_failing_or_empty_listing_is_not_listed(self):
         self.tool("pi", "echo boom >&2; exit 3\n")
-        self.assertEqual(agents.models("pi"), {"preset": "pi", "listed": False, "models": [], "efforts": agents.efforts_for(agents.preset("pi"), "")})
+        pi = {"preset": "pi", "listed": False, "models": [], "efforts": agents.efforts_for(agents.preset("pi"), ""), "suggestions": []}
+        self.assertEqual(agents.models("pi"), pi)
         self.tool("agy", "echo 'Fetching available models...'\n")
         self.assertEqual(agents.models("agy")["listed"], False)
-        self.assertEqual(agents.models("gemini"), {"preset": "gemini", "listed": False, "models": [], "efforts": []})  # not installed
+        gemini = {"preset": "gemini", "listed": False, "models": [], "efforts": [], "suggestions": []}
+        self.assertEqual(agents.models("gemini"), gemini)  # not installed
 
     def test_a_listing_that_times_out_is_not_listed(self):
         with mock.patch.object(agents.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 20)):
