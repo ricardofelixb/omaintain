@@ -350,6 +350,21 @@ class Choice(SyncCase):
         self.assertEqual(list(here.iterdir()), [])  # nothing a file name said was run
         self.assertIn("me/app: started the custom command on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
+    def test_file_names_reach_the_command_byte_for_byte(self):
+        """git's names as git has them: leading blanks kept, bytes that aren't UTF-8 kept."""
+        self.login_shell()
+        names = ("  leading.txt", os.fsdecode(b"bad\xff.md"))
+        self.assertEqual(self.main("set-agent", "--custom", "my-job {prompt} {files}"), 0, self.err)
+        self.conflict(*names)
+        self.assertEqual(self.run_forks(), [])
+        out = self.base / "args"
+        script = 'my-job() { for a in "$@"; do printf "%s\\0" "$a"; done > "$OUT"; }; '
+        subprocess.run(["/bin/bash", "-c", script + self.command_run()], env={"OUT": str(out)}, check=True)
+        got = out.read_bytes().split(b"\0")[:-1]
+        self.assertEqual(got[1:], [os.fsencode(name) for name in names])
+        prompt = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn("  leading.txt, bad�.md", prompt)
+
     def test_a_placeholder_without_a_value_is_an_empty_argument(self):
         preset = agents.Preset("custom", "the custom command", "", "job {pr} {files}")
         facts = agents.Facts("me/app", "main", "main", "abc", [], "sync/upstream", None, "/c", parent="up/app")

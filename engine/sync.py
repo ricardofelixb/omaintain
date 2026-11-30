@@ -135,8 +135,8 @@ class Job:
     def warn(self, line: str) -> None:
         self.warn_line(f"{self.fork.slug}: {line}")
 
-    def git(self, *args: str, stdout_only: bool = False) -> Tuple[int, str]:
-        return github.run("git", *github.GIT_AUTH, "-C", self.work, *args, env=self.identity, json_out=stdout_only)
+    def git(self, *args: str, stdout_only: bool = False, raw: bool = False) -> Tuple[int, str]:
+        return github.run("git", *github.GIT_AUTH, "-C", self.work, *args, env=self.identity, json_out=stdout_only, raw=raw)
 
     def must(self, *args: str) -> str:
         code, out = self.git(*args)
@@ -267,7 +267,7 @@ class Job:
         code, out = self.git("merge", "--no-ff", "-m", f"Merge {other}", other)
         if code == 0:
             return []
-        diff_code, paths = self.git("diff", "--name-only", "-z", "--diff-filter=U", stdout_only=True)
+        diff_code, paths = self.git("diff", "--name-only", "-z", "--diff-filter=U", stdout_only=True, raw=True)
         self.git("merge", "--abort")
         if diff_code or not paths:
             raise Failed(f"git merge failed (exit {code}): {github.last(out)}")
@@ -279,7 +279,7 @@ class Job:
         Within the week since the branch was pushed nothing is claimed anew: a claim older than CLAIM_WAIT is a
         warning, and stays one while upstream hasn't moved; after the week a new upstream commit claims again."""
         theirs = self.rev(f"upstream/{self.theirs}")
-        shown = ", ".join(files[:5]).replace("\n", "\\n") + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+        shown = ", ".join(map(agents.printable, files[:5])) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
         tip = self.rev(f"origin/{BRANCH}")
         claimed = self.claimed(tip)
         if claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:

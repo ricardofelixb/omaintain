@@ -105,6 +105,11 @@ def chosen() -> Optional[Preset]:
     return first()
 
 
+def printable(name: str) -> str:
+    """A file name to show, on one line: bytes that aren't UTF-8 as U+FFFD, a newline as \\n."""
+    return os.fsencode(name).decode("utf-8", "replace").replace("\n", "\\n")
+
+
 def placeholders(text: str) -> List[Tuple[re.Match[str], bool]]:
     """Each {name} in a command line and whether it is written bare: in the shell's code, at the top or inside $( ),
     not inside quotes, backticks, ${...} or after a backslash, where a quoted value would arrive wrong."""
@@ -262,7 +267,7 @@ def summary(found: List[Dict[str, str]]) -> Dict[str, Any]:
 def prompt(facts: Facts, text: str) -> str:
     """What the agent is told: the facts of this conflict, then the instructions."""
     pr = f"its draft PR is #{facts.pr}" if facts.pr else "its draft PR is the one open from it"
-    shown = ", ".join(facts.files)
+    shown = ", ".join(map(printable, facts.files))
     lines = [
         "# The conflict",
         "",
