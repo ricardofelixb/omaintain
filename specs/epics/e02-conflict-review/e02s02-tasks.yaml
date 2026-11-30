@@ -10,21 +10,21 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_models.py' -v
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, models] }
   - id: 2
     description: Model and effort flags, levels, models --json listing and set-agent/set-review --model/--effort
     verify: python3 -I -m unittest discover -s tests -p 'test_models.py' -v
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, models] }
   - id: 3
     description: Panel model and effort fields per role (no effort field without effort control) and README
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 4
     description: Every installed preset answers models --json with models and efforts
@@ -32,7 +32,7 @@ tasks:
       for p in $(./omarchy-fork-maintenance agents --json | jq -r '.[].id'); do ./omarchy-fork-maintenance models --json "$p" | jq -e 'has("listed") and (.models | type == "array") and (.efforts | type == "array")' >/dev/null || { echo "models failed: $p"; exit 1; }; done
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
   - id: 5
     description: Each preset's model and effort flags are still the harness's own on this machine
@@ -40,5 +40,5 @@ tasks:
       for c in "claude --help:--model" "claude --help:--effort" "codex exec --help:--model" "codex exec --help:--config" "pi --help:--model" "pi --help:--thinking" "agy --help:--model" "agy --help:--effort"; do set -- ${c%%:*}; command -v "$1" >/dev/null || continue; "$@" 2>&1 | grep -q -- "${c##*:}" || { echo "stale flag: $c"; exit 1; }; done
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
