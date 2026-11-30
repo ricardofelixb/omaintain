@@ -10,33 +10,33 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, skills] }
   - id: 2
     description: engine/skills.py, skills install/remove/status, prompt section, set-conventions and its forwarding
     verify: python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, skills] }
   - id: 3
     description: Shipped skill is the owner's fork-maintenance skill unchanged
     verify: cmp skills/fork-maintenance/SKILL.md "${PREVIOUS_FORK_SCRIPT_REPO:?path to the previous fork script repo}/skills/fork-maintenance/SKILL.md"
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [skill] }
   - id: 4
     description: Panel conventions switch, its description and per harness states
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: Live skills status reports a known state per harness
     verify: ./omarchy-fork-maintenance skills status --json | jq -e 'all(.state == "installed" or .state == "yours" or .state == "edited" or .state == "absent")'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
