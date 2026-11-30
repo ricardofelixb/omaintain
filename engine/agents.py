@@ -49,9 +49,15 @@ PRESETS = (  # the order they are tried in: the first installed one is the agent
 )
 CUSTOM = "custom"  # the id of the user's own command
 PLACEHOLDERS = ("prompt", "checkout", "fork", "upstream", "branch", "pr", "files")
+REVIEW_PLACEHOLDERS = PLACEHOLDERS + ("verdict", "sha")  # the reviewer's: its verdict file, the merge it reviews
 PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}")  # ${NAME} is the shell's
 SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
+# Told to the resolver when a second agent reviews its merge: the engine readies the PR once the review is clean.
+NO_READY = (
+    "A second agent reviews your merge after you exit. Leave the PR a draft; do not run `gh pr ready`, whatever the "
+    "instructions below say."
+)
 # The skill is written for an agent that someone answers; the one of a conflict has nobody.
 UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
 
@@ -92,12 +98,12 @@ def first() -> Optional[Preset]:
     return next((p for p in PRESETS if p.id in found), None)
 
 
-def chosen() -> Optional[Preset]:
+def chosen(choice: Optional[Dict[str, str]] = None, review: bool = False) -> Optional[Preset]:
     """The agent a run starts: the custom command, the chosen preset, else the first installed one; None when there is
-    none. An Error says why the chosen one can't start."""
-    choice = config.agent()
+    none. An Error says why the chosen one can't start. `choice` is another choice than the resolver's, the reviewer's."""
+    choice = config.agent() if choice is None else choice
     if CUSTOM in choice:
-        problem = custom_problem(choice[CUSTOM])
+        problem = custom_problem(choice[CUSTOM], review)
         if problem:
             raise Error(f"the custom agent command can't start: {problem}")
         return Preset(CUSTOM, "the custom command", "", choice[CUSTOM])
@@ -270,17 +276,18 @@ def placeholders(text: str) -> List[Tuple[re.Match[str], bool, bool]]:
     return found
 
 
-def custom_problem(text: str) -> str:
-    """Why a custom command can't be the agent, '' when it can."""
+def custom_problem(text: str, review: bool = False) -> str:
+    """Why a custom command can't be the agent (the reviewer, with `review`), '' when it can."""
+    names = REVIEW_PLACEHOLDERS if review else PLACEHOLDERS
     if not text.strip():
         return "the command is empty"
     if len(text.splitlines()) != 1 or text != text.splitlines()[0] or "\0" in text:
         return "the command must be one line without NULs"
     found = [(match.group(1), value, code) for match, value, code in placeholders(text)]
-    unknown = [name for name, _, code in found if code and name not in PLACEHOLDERS]
+    unknown = [name for name, _, code in found if code and name not in names]
     if unknown:
-        return f"{{{unknown[0]}}} is not a placeholder; they are " + ", ".join(f"{{{name}}}" for name in PLACEHOLDERS)
-    misplaced = [name for name, value, _ in found if not value and name in PLACEHOLDERS]
+        return f"{{{unknown[0]}}} is not a placeholder; they are " + ", ".join(f"{{{name}}}" for name in names)
+    misplaced = [name for name, value, _ in found if not value and name in names]
     if misplaced:
         return (
             f"{{{misplaced[0]}}} is not written bare as an argument of a program (it is in quotes, arithmetic, [[ ]], "
@@ -291,9 +298,10 @@ def custom_problem(text: str) -> str:
     return ""
 
 
-def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> str:
+def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None, extra: Optional[Dict[str, str]] = None) -> str:
     """The agent's command line, each bare placeholder replaced by its value shell-quoted: {files} by each file
-    quoted, a value that isn't known by an empty argument. Braces custom_problem would refuse are left as written."""
+    quoted, a value that isn't known by an empty argument. Braces custom_problem would refuse are left as written.
+    `extra` holds the reviewer's own values, {verdict} and {sha}."""
     if preset.id != CUSTOM:
         return preset.command.replace("{prompt}", shlex.quote(prompt_path))
     values: Dict[str, Sequence[str]] = {"prompt": [prompt_path]}
@@ -302,6 +310,8 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> 
             checkout=[facts.checkout], fork=[facts.slug], upstream=[facts.parent], branch=[facts.branch],
             pr=[str(facts.pr) if facts.pr else ""], files=facts.files,
         )  # fmt: skip
+    names = REVIEW_PLACEHOLDERS if extra is not None else PLACEHOLDERS
+    values.update({name: [value] for name, value in (extra or {}).items() if name in REVIEW_PLACEHOLDERS})
 
     # The values are bound to shell variables, quoted once, and the command line sees only "${var}": a quoted value
     # placed straight into the text could be re-read by the shell (inside backticks, say).
@@ -317,62 +327,67 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> 
 
     pieces, at = [], 0
     for match, is_value, _ in placeholders(preset.command):
-        if is_value and match.group(1) in PLACEHOLDERS:
+        if is_value and match.group(1) in names:
             pieces += [preset.command[at : match.start()], value(match.group(1))]
             at = match.end()
     text = "".join(pieces) + preset.command[at:]
     return "".join(f"{key}={word}; " for key, word in bindings.items()) + text
 
 
-def shipped_instructions() -> str:
+def instructions_name(review: bool = False) -> str:
+    """The file name of the instructions: the conflict's, or with `review` the reviewer's, shipped and the user's."""
+    return "review.md" if review else "fork-conflicts.md"
+
+
+def shipped_instructions(review: bool = False) -> str:
     """The shipped instructions, which the installed copy carries next to engine/."""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", "fork-conflicts.md")
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", instructions_name(review))
 
 
-def user_instructions() -> str:
-    return os.path.join(config.config_dir(), "fork-conflicts.md")
+def user_instructions(review: bool = False) -> str:
+    return os.path.join(config.config_dir(), instructions_name(review))
 
 
-def own_instructions() -> str:
+def own_instructions(review: bool = False) -> str:
     """The user's instructions, '' when they have none: no file, or one with nothing in it. One that can't be read is
     an OSError or a ValueError, not a reason to fall back on the shipped ones."""
     try:
-        with open(user_instructions(), encoding="utf-8") as f:
+        with open(user_instructions(review), encoding="utf-8") as f:
             text = f.read()
     except FileNotFoundError:
         return ""
     return text if text.strip() else ""
 
 
-def instructions_in_use() -> Tuple[str, str]:
+def instructions_in_use(review: bool = False) -> Tuple[str, str]:
     """("user" | "shipped", the path of the instructions a run gives the agent)."""
-    return ("user", user_instructions()) if own_instructions() else ("shipped", shipped_instructions())
+    return ("user", user_instructions(review)) if own_instructions(review) else ("shipped", shipped_instructions(review))
 
 
-def instructions() -> str:
+def instructions(review: bool = False) -> str:
     """The instructions a run gives the agent: the user's own, else the shipped ones."""
-    own = own_instructions()
+    own = own_instructions(review)
     if own:
         return own
-    with open(shipped_instructions(), encoding="utf-8") as f:
+    with open(shipped_instructions(review), encoding="utf-8") as f:
         return f.read()
 
 
-def edit_instructions() -> str:
+def edit_instructions(review: bool = False) -> str:
     """The user's instructions file, a copy of the shipped one when they have none yet; returns where it is."""
-    path = user_instructions()
-    if not own_instructions():
+    path = user_instructions(review)
+    if not own_instructions(review):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        shutil.copyfile(shipped_instructions(), path)
+        shutil.copyfile(shipped_instructions(review), path)
     return path
 
 
-def put_instructions(text: str) -> None:
+def put_instructions(text: str, review: bool = False) -> None:
     """`instructions put`: the user's instructions become this text; none at all is a reset."""
     if not text.strip():
-        reset_instructions()
+        reset_instructions(review)
         return
-    write_private(user_instructions(), text)
+    write_private(user_instructions(review), text)
 
 
 def write_private(path: str, text: str) -> None:
@@ -389,10 +404,10 @@ def write_private(path: str, text: str) -> None:
         raise
 
 
-def reset_instructions() -> None:
+def reset_instructions(review: bool = False) -> None:
     """Back to the shipped instructions: the user's file is removed."""
     try:
-        os.unlink(user_instructions())
+        os.unlink(user_instructions(review))
     except FileNotFoundError:
         pass
 
@@ -419,9 +434,9 @@ def conventions() -> str:
     return skills.body() if config.conventions() else ""
 
 
-def prompt(facts: Facts, text: str, conventions: str = "") -> str:
+def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False) -> str:
     """What the agent is told: the facts of this conflict, then the instructions, then the fork conventions when the
-    user turned them on."""
+    user turned them on. With `review`, a second agent reviews the merge, and the PR is left a draft for the engine."""
     pr = f"its draft PR is #{facts.pr}" if facts.pr else "its draft PR is the one open from it"
     shown = ", ".join(map(printable, facts.files))
     lines = [
@@ -435,6 +450,8 @@ def prompt(facts: Facts, text: str, conventions: str = "") -> str:
     ]
     if facts.lacks_base:
         lines.append(f"- The branch lacks the newest commits of the fork's `{facts.base}`: also merge `origin/{facts.base}` into it, before upstream.")
+    if review:
+        lines.append(f"- {NO_READY}")
     told = "\n".join(lines) + "\n\n" + text
     if conventions:
         told = f"{told.rstrip()}\n\n# Fork conventions\n\n{UNATTENDED}\n\n{conventions}"
@@ -488,10 +505,11 @@ def private(path: str, mode: int = 0o600) -> None:
 
 
 def start(
-    cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen
-) -> None:
+    cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = ""
+) -> Dict[str, Any]:
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
-    systemd as a unit of its own; otherwise in a session of its own."""
+    systemd as a unit of its own, named `unit` when given; otherwise in a session of its own. Returns how to tell it
+    still runs: {"unit": name} or {"pid": pid}."""
     argv = [login_shell(), "-lc", cmd]
     try:
         private(log)
@@ -502,9 +520,14 @@ def start(
             argv = [
                 # systemd would expand the command's ${...} itself, emptying the values the shell is to read there
                 "systemd-run", "--user", "--collect", "--quiet", "--expand-environment=no", f"--working-directory={where}",
-                f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets, "env", "-u", "CI", *argv,
+                f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets,
+                *([f"--unit={unit}"] if unit else []), "env", "-u", "CI", *argv,
             ]  # fmt: skip
         with open(log, "a") as out:
-            spawn(argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            child = spawn(argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as error:
         raise Error(f"can't start the agent: {error}") from None
+    if argv[0] == "systemd-run" and unit:
+        return {"unit": unit}
+    pid = getattr(child, "pid", None)
+    return {"pid": pid} if isinstance(pid, int) else {}

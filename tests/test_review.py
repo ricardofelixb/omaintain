@@ -1,0 +1,243 @@
+"""The review loop: a second agent reviews the resolver's merge, its findings go back to the resolver, and only a clean
+review of the exact head pushed readies the PR. The state machine is tested on plain dicts; the prompts on files."""
+
+# pyright: basic
+
+import os
+import shlex
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import agents, config, review
+from support import ROOT
+
+HOUR = 3600
+T0 = 1_000_000.0
+CLAIM, PUSH1, PUSH2, OTHER = "c" * 40, "1" * 40, "2" * 40, "9" * 40
+FACTS = {"base": "main", "theirs": "main", "sha": "u" * 40, "files": ["src/app.ts"], "parent": "up/app", "pr": 1}
+
+
+def seen(done=True, head=CLAIM, verdict=None, log="", code=0):
+    return {"done": done, "code": code if done else None, "head": head, "verdict": verdict, "log": log}
+
+
+def todo(actions):
+    return [action["do"] for action in actions]
+
+
+class Step(unittest.TestCase):
+    def claimed(self, rounds=3):
+        state, actions = review.step(review.begin(CLAIM, rounds, FACTS), seen(done=False), T0)
+        self.assertEqual(todo(actions), ["start-resolver"])
+        self.assertEqual((state["phase"], state["round"], state["base"]), ("resolving", 1, CLAIM))
+        return state
+
+    def resolved(self, state, head, at=T0 + HOUR):
+        state, actions = review.step(state, seen(head=head), at)
+        self.assertEqual(todo(actions), ["start-reviewer"])
+        self.assertEqual((state["phase"], state["reviewed"]), ("reviewing", head))
+        return state
+
+    def test_clean_first_time_readies_the_pr(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean\n"), T0 + 2 * HOUR)
+        self.assertEqual(state["phase"], "clean")
+        self.assertEqual(todo(actions), ["ready-pr", "comment"])
+
+    def test_findings_go_back_to_the_resolver_then_clean(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        verdict = "VERDICT: findings\n1. src/app.ts lost the fork's banner\n"
+        state, actions = review.step(state, seen(head=PUSH1, verdict=verdict), T0 + 2 * HOUR)
+        self.assertEqual(todo(actions), ["start-resolver"])
+        self.assertEqual((state["phase"], state["round"], state["base"]), ("resolving", 2, PUSH1))
+        self.assertEqual(state["findings"], "1. src/app.ts lost the fork's banner")
+        state = self.resolved(state, PUSH2, T0 + 3 * HOUR)
+        state, actions = review.step(state, seen(head=PUSH2, verdict="VERDICT: clean"), T0 + 4 * HOUR)
+        self.assertEqual((state["phase"], todo(actions)), ("clean", ["ready-pr", "comment"]))
+
+    def test_the_cap_needs_the_user_with_the_findings(self):
+        state = self.claimed(rounds=1)
+        state = self.resolved(state, PUSH1)
+        state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt: put back X"), T0 + 2 * HOUR)
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "cap"))
+        self.assertEqual(todo(actions), ["comment"])
+        self.assertIn("1. a.txt: put back X", actions[0]["text"])
+        self.assertEqual(review.words(state), "the reviewer still had findings after 1 rounds")
+
+    def test_a_reviewer_with_no_verdict_needs_the_user(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        for text in (None, "", "looks fine to me\n"):
+            done, actions = review.step(state, seen(head=PUSH1, verdict=text), T0 + 2 * HOUR)
+            self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-verdict", ["comment"]))
+        self.assertEqual(review.words(done), "the reviewer gave no verdict")
+
+    def test_a_verdict_in_markdown_bold_is_read(self):
+        self.assertEqual(review.verdict("\n**VERDICT: Clean**\n"), ("clean", ""))
+        self.assertEqual(review.verdict("# Review\n\n- **Verdict: findings**\n1. x\n2. y\n"), ("findings", "1. x\n2. y"))
+        self.assertEqual(review.verdict("VERDICT: cleanish"), (None, ""))
+        self.assertEqual(len(review.verdict("VERDICT: findings\n" + "x" * 9000)[1]), 8000)
+
+    def test_an_agent_that_never_pushes_needs_the_user(self):
+        state = self.claimed()
+        done, actions = review.step(state, seen(head=CLAIM, log="working\n"), T0 + HOUR)
+        self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
+        self.assertEqual(review.words(done), "the agent stopped without pushing")
+        blocked, _ = review.step(state, seen(head=CLAIM, log="x\nBLOCKED: the fork's tests need a secret\n"), T0 + HOUR)
+        self.assertEqual(review.words(blocked), "the agent stopped without pushing: BLOCKED: the fork's tests need a secret")
+
+    def test_a_run_that_overruns_needs_the_user_and_is_left_running(self):
+        state = self.claimed()
+        still, actions = review.step(state, seen(done=False), T0 + 5 * HOUR)
+        self.assertEqual((still["phase"], todo(actions)), ("resolving", ["none"]))
+        over, actions = review.step(state, seen(done=False), T0 + 6 * HOUR)
+        self.assertEqual((over["phase"], over["reason"], todo(actions)), ("needs-you", "overrun", ["comment"]))
+        self.assertEqual(review.words(over), "an agent ran over 6 hours")
+        reviewing = self.resolved(self.claimed(), PUSH1)
+        over, _ = review.step(reviewing, seen(done=False), T0 + 8 * HOUR)
+        self.assertEqual((over["phase"], over["reason"]), ("needs-you", "no-verdict"))
+
+    def test_the_branch_moved_during_the_review_is_never_readied(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        for text in ("VERDICT: clean", "VERDICT: findings\n1. x"):
+            moved, actions = review.step(state, seen(head=OTHER, verdict=text), T0 + 2 * HOUR)
+            self.assertEqual((moved["phase"], moved["reason"], todo(actions)), ("needs-you", "moved", ["comment"]))
+        self.assertEqual(review.words(moved), "the branch moved during the review")
+
+    def test_needs_you_comments_once(self):
+        state = self.claimed()
+        state, actions = review.step(state, seen(head=CLAIM), T0 + HOUR)
+        self.assertEqual(todo(actions), ["comment"])
+        for later in (seen(head=CLAIM), seen(head=PUSH1, verdict="VERDICT: clean")):
+            again, actions = review.step(state, later, T0 + 2 * HOUR)
+            self.assertEqual((again, todo(actions)), (state, ["none"]))
+
+    def test_step_leaves_the_state_it_was_given_alone(self):
+        state = self.claimed()
+        before = dict(state)
+        review.step(state, seen(head=PUSH1), T0 + HOUR)
+        self.assertEqual(state, before)
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        patch = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "state"), "XDG_CONFIG_HOME": str(self.base / "config")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_new_claim_starts_a_new_loop(self):
+        old = {**review.begin(CLAIM, 3, FACTS), "phase": "needs-you", "reason": "cap"}
+        review.save("me/app", old)
+        self.assertEqual(review.load("me/app")["claim"], CLAIM)
+        review.save("me/app", review.begin(OTHER, 3, FACTS))
+        self.assertEqual((review.load("me/app")["claim"], review.load("me/app")["phase"]), (OTHER, "claimed"))
+        self.assertEqual(review.load("other/app"), None)
+        path = Path(agents.named("me/app", ".loop.json"))
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+
+    def test_a_second_step_leaves_at_once_while_one_holds_the_lock(self):
+        with review.lock("me/app") as mine:
+            self.assertTrue(mine)
+            with review.lock("me/app") as second:
+                self.assertFalse(second)
+        with review.lock("me/app") as again:
+            self.assertTrue(again)
+
+    def test_a_run_is_done_when_its_done_file_says_so_or_its_process_is_gone(self):
+        done = Path(agents.named("me/app", ".resolver-1.done"))
+        run = {"done": str(done), "pid": os.getpid()}
+        self.assertEqual(review.finished(run), (False, None))
+        done.parent.mkdir(parents=True, exist_ok=True)
+        done.write_text("3\n")
+        self.assertEqual(review.finished(run), (True, 3))
+        done.unlink()
+        with mock.patch.object(review.os, "kill", side_effect=ProcessLookupError):
+            self.assertEqual(review.finished(run), (True, None))  # exit code unknown, read as done
+        with mock.patch.object(review.subprocess, "run", return_value=mock.Mock(returncode=3)):
+            self.assertEqual(review.finished({"done": str(done), "unit": "x.service"}), (True, None))
+        with mock.patch.object(review.subprocess, "run", return_value=mock.Mock(returncode=0)):
+            self.assertEqual(review.finished({"done": str(done), "unit": "x.service"}), (False, None))
+
+    def test_the_wrapper_records_the_exit_then_wakes_the_loop(self):
+        done = self.base / "d"
+        cmd = review.wrap("exit 7 # a comment", str(done), "me/app", engine="echo")
+        out = __import__("subprocess").run(["bash", "-c", cmd], capture_output=True, text=True)
+        self.assertEqual((done.read_text().strip(), out.stdout.strip()), ("7", "step me/app"))
+        self.assertIn(shlex.quote(str(done)), cmd)
+
+
+class Prompts(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        patch = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "state"), "XDG_CONFIG_HOME": str(self.base / "config")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.facts = agents.Facts("me/app", "main", "main", "u" * 40, ["src/app.ts"], "sync/upstream", 1, "/w", False, "up/app")
+
+    def test_the_resolver_is_told_to_leave_the_pr_a_draft(self):
+        text = agents.prompt(self.facts, "Mark it ready with gh pr ready.", review=True)
+        self.assertIn("A second agent reviews your merge after you exit. Leave the PR a draft; do not run `gh pr ready`", text)
+        self.assertNotIn("A second agent", agents.prompt(self.facts, "x"))
+
+    def test_the_resolvers_later_round_gets_the_findings(self):
+        base = agents.prompt(self.facts, "instructions", review=True)
+        round2 = review.with_findings(base, 2, "1. src/app.ts lost the fork's banner")
+        self.assertTrue(round2.startswith(base.rstrip()))
+        self.assertIn("# Review findings (round 2)\n", round2)
+        self.assertIn("1. src/app.ts lost the fork's banner", round2)
+        self.assertIn("Fix each finding and push to `sync/upstream`", round2)
+        round3 = review.with_findings(round2, 3, "1. still")
+        self.assertEqual(round3.count("# Review findings"), 1)
+        self.assertNotIn("banner", round3)
+
+    def facts_of(self, conventions=False):
+        state = {**review.begin(CLAIM, 3, FACTS), "round": 2, "reviewed": PUSH2, "findings": "1. earlier finding"}
+        with mock.patch.object(review.config, "conventions", lambda: conventions):
+            return review.reviewer_prompt("me/app", state, "m" * 40, "/v/me-app.verdict.md")
+
+    def test_the_reviewer_gets_the_facts_and_the_review_prompt(self):
+        text = self.facts_of()
+        for fact in ("me/app", "`main`", "m" * 40, "u" * 40, PUSH2, "src/app.ts", "round 2 of 3", "/v/me-app.verdict.md", "1. earlier finding"):
+            self.assertIn(fact, text)
+        self.assertIn(Path(ROOT / "prompts/review.md").read_text().strip(), text)
+        self.assertNotIn("docs/fork.md", text.split("# Review the merge")[0])
+
+    def test_the_conventions_check_only_when_on(self):
+        line = "The fork keeps a `docs/fork.md` inventory"
+        self.assertNotIn(line, self.facts_of())
+        self.assertIn(line, self.facts_of(conventions=True))
+
+    def test_the_review_override_is_used_and_reset(self):
+        self.assertEqual(agents.instructions_in_use(review=True)[0], "shipped")
+        path = agents.edit_instructions(review=True)
+        self.assertEqual(Path(path), self.base / "config/omarchy-fork-maintenance/review.md")
+        Path(path).write_text("Review it my way.\n")
+        self.assertEqual(agents.instructions(review=True), "Review it my way.\n")
+        self.assertIn("Review it my way.", self.facts_of())
+        self.assertEqual(agents.instructions_in_use()[0], "shipped")  # the conflict instructions are apart
+        agents.reset_instructions(review=True)
+        self.assertEqual(agents.instructions_in_use(review=True)[0], "shipped")
+
+    def test_the_reviewers_custom_command_quotes_verdict_and_sha(self):
+        cmd = "my-review {prompt} {verdict} {sha} {checkout}"
+        self.assertEqual(agents.custom_problem(cmd, review=True), "")
+        self.assertIn("is not a placeholder", agents.custom_problem(cmd))  # not the resolver's
+        self.assertIn("is not written bare", agents.custom_problem('my-review {prompt} "{verdict}"', review=True))
+        preset = agents.Preset(agents.CUSTOM, "the custom command", "", "printf '%s\\n' {prompt} {verdict} {sha} {checkout}")
+        facts = self.facts._replace(checkout="/r/it's here")
+        line = agents.command(preset, "/p", facts, {"verdict": "/v/$(x).md", "sha": "m" * 40})
+        out = __import__("subprocess").run(["bash", "-c", line], capture_output=True, text=True).stdout
+        self.assertEqual(out.splitlines(), ["/p", "/v/$(x).md", "m" * 40, "/r/it's here"])
+
+
+if __name__ == "__main__":
+    unittest.main()
