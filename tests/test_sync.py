@@ -27,11 +27,19 @@ TOKEN = "ghp_" + "a1B2c3D4" * 5
 
 
 class FakeGh:
-    """GitHub as the engine meets it: the sync pull requests of one repo, backed by its bare origin."""
+    """GitHub as the engine meets it: the pull requests and check runs of one repo, backed by its bare origin."""
 
-    def __init__(self):
+    def __init__(self, case):
+        self.case = case
         self.prs = []  # the open ones
         self.merged = []  # when each merged one was, as GitHub prints it
+        self.runs = {}  # "status conclusion name" per check run, by commit
+        self.default_runs = ["in_progress null"]  # for a commit not in runs: CI is still going
+        self.statuses = {}  # "state context" per commit status, by commit
+        self.required = None  # the checks main's protection requires; None when it has no protection
+        self.workflows = 0  # how many workflows the repo has
+        self.workflow_states = []  # "state name" per workflow
+        self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
         self.races = False  # another machine opens the PR first
         self.down = False
         self.notice = ""  # what gh prints after the URL, as on a gh that has news for its user
@@ -45,7 +53,7 @@ class FakeGh:
         if args[:2] == ("pr", "list") and args[args.index("--state") + 1] == "merged":
             return 0, json.dumps([{"mergedAt": at} for at in self.merged])
         if args[:2] == ("pr", "list"):
-            return 0, json.dumps([{"number": p["number"], "title": p["title"]} for p in self.prs])
+            return 0, json.dumps([self.listed(p) for p in self.prs])
         if args[:2] == ("pr", "create"):
             self.number += 1
             self.prs.append(
@@ -59,7 +67,57 @@ class FakeGh:
             if self.races:
                 return 1, "a pull request for branch already exists"
             return 0, f"https://github.com/{slug}/pull/{self.number}{self.notice}"
+        if args[:2] == ("pr", "edit"):
+            for pr in self.prs:
+                if pr["number"] == int(args[2]):
+                    pr["title"] = args[args.index("--title") + 1]
+            return 0, ""
+        if args[:2] == ("pr", "merge"):
+            return self.merge(args)
+        if args[0] == "api":
+            return self.api(args)
         return 1, f"unexpected gh {' '.join(args)}"
+
+    def listed(self, pr):
+        return {
+            "number": pr["number"],
+            "title": pr["title"],
+            "headRefOid": self.case.tip(pr["head"]),
+            "baseRefName": pr["base"],
+            "isCrossRepository": pr["number"] in self.cross_repo,
+        }
+
+    def merge(self, args):
+        found = [p for p in self.prs if p["number"] == int(args[2])]
+        if not found:
+            return 1, f"Pull request #{args[2]} is already merged"
+        pr = found[0]
+        origin, git = self.case.origin, self.case.git
+        base, head = self.case.tip(pr["base"]), self.case.tip(pr["head"])
+        tree = git("rev-parse", f"{head}^{{tree}}", cwd=origin)
+        merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", f"Merge pull request #{pr['number']}", cwd=origin)
+        git("update-ref", f"refs/heads/{pr['base']}", merge, cwd=origin)
+        if "--delete-branch" in args:
+            git("update-ref", "-d", f"refs/heads/{pr['head']}", cwd=origin)
+        self.prs.remove(pr)
+        self.merged.append(self.case.clock.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        return 0, ""
+
+    def api(self, args):
+        endpoint = next(a for a in args if a.startswith("repos/"))
+        if "actions/workflows" in endpoint:
+            if args[args.index("--jq") + 1] == ".total_count":
+                return 0, str(self.workflows)
+            return 0, "\n".join(self.workflow_states)
+        if endpoint.endswith("/protection/required_status_checks"):
+            if self.required is None:
+                return 1, "gh: Branch not protected (HTTP 404)"
+            return 0, "\n".join(self.required)
+        sha = endpoint.split("/commits/")[1].split("/")[0]
+        if endpoint.endswith("/status"):
+            return 0, "\n".join(self.statuses.get(sha, []))
+        runs = self.runs.get(sha, self.default_runs)
+        return 0, "\n".join(f"{number} {run}" for number, run in enumerate(runs, 1))  # a later run has a higher id
 
 
 class SyncCase(unittest.TestCase):
@@ -83,7 +141,7 @@ class SyncCase(unittest.TestCase):
         self.cloned = []  # the slugs a remote was asked for
         self.listing = [repo_entry("me/app", "up/app")]
         self.account_calls = []
-        self.gh = FakeGh()
+        self.gh = FakeGh(self)
         for patch in (
             mock.patch.dict(os.environ, self.env),
             mock.patch.object(github, "gh", self.gh),
