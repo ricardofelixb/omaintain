@@ -22,6 +22,10 @@ Accepted limits:
 - A push to the default branch in the instant between the engine's last look at it and `gh pr merge` merges without
   its checks having run on that commit: the same as GitHub's own merge on any repo without "require branches to be
   up to date". The merge commit still holds both sides, and the fork's own CI runs on the default branch afterwards.
+- GitHub keeps no push time for a branch. The engine reads it from the repo's push events (`Job.pushed_at`, the last 90
+  days, when they list it) and else counts the week from the machine's first sighting of the branch at that commit:
+  upstream's news can wait one week more for a PR first seen by a machine, never less. The PR still merges on its
+  checks and the fork's own commits still go on at once.
 
 ## 3. Context
 

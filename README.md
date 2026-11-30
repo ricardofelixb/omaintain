@@ -17,6 +17,9 @@ commits as a merge commit. You never clone or list anything yourself.
 - A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.
 - If another machine opens the sync PR in the instant between the engine's last check and its push, that PR can receive
   the newer upstream commits; it is the same sync content and nothing is lost or overwritten.
+- GitHub keeps no push time for a branch, so the week is counted from the push event GitHub lists for it, else from
+  the first time this machine saw the branch at that commit: a PR first seen by a machine can hold upstream's news a
+  week more, never less.
 - A commit pushed to your default branch in the instant just before the merge is merged without its checks having run
   on it, as on GitHub for any repo that doesn't require branches to be up to date; your CI runs on the default branch
   afterwards.

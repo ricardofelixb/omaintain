@@ -1,9 +1,10 @@
 """When this machine first saw each fork's sync branch at its present commit.
 
-GitHub doesn't say when a branch was pushed, and a commit's own date says when it was made, not when it was pushed.
-So the engine notes the commit it pushed, or the one it found there, and when: the branch has gone that long without
-a push for as long as it is still at that commit. Per machine and only a note: with none, the branch counts as pushed
-at the first sighting, which makes upstream's news wait, never hurries them."""
+GitHub's branch API doesn't say when a branch was pushed, and a commit's own date says when it was made, not when it
+was pushed. Its events list does, for pushes in its last 90 days, and the engine asks it first (`Job.pushed_at`). For
+a push older than that, or unreadable, the engine notes the commit it pushed or found, and when: the branch has gone
+that long without a push for as long as it is still at that commit. Per machine and only a note: with none, the
+branch counts as pushed at the first sighting, which makes upstream's news wait, never hurries them."""
 
 from __future__ import annotations
 

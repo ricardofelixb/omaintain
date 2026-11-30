@@ -146,9 +146,10 @@ class Job:
         news = int(self.must("rev-list", "--count", f"{base}..{theirs}"))
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
-        if (not live or not self.prs()) and (not news or not self.due()):  # a branch left by a closed PR waits for the week too
+        open_pr = live and bool(self.prs())
+        if not open_pr and (not news or not self.due()):  # a branch left by a closed PR waits for the week too
             return self.log("nothing to sync")
-        held = live and self.held(tip)
+        held = open_pr and self.held(tip)  # only an open PR has checks to keep
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if held and other == theirs:  # a branch pushed within the week keeps its checks
@@ -175,9 +176,21 @@ class Job:
         """When this machine first saw the sync branch at sha, or pushed it there: now, when it hasn't yet."""
         first = seen.since(self.fork.slug, sha)
         if first is None:
-            first = now()
+            first = self.pushed_at(sha) or now()
             self.note(sha, first)
         return first
+
+    def pushed_at(self, sha: str) -> Optional[datetime.datetime]:
+        """When GitHub's events say the branch was pushed at sha: the earliest such push they still list. None when
+        they list none (older than they go, or unreadable), which leaves the first sighting to count."""
+        slug = self.fork.slug
+        jq = f'.[] | select(.type == "PushEvent" and .payload.ref == "refs/heads/{BRANCH}" and .payload.head == "{sha}") | .created_at'
+        code, out = github.gh(slug, "api", f"repos/{slug}/events?per_page=100", "--jq", jq, json_out=True)
+        try:
+            times = [datetime.datetime.fromisoformat(line.replace("Z", "+00:00")) for line in out.splitlines() if line] if code == 0 else []
+        except ValueError:
+            return None
+        return min(times) if times else None
 
     def note(self, sha: str, when: datetime.datetime) -> None:
         if self.dry:
