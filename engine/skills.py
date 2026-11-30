@@ -5,18 +5,24 @@ Copies, not links: a link into the plugin's folder would dangle once the plugin 
 while skills.json records it and its content still has the SHA-256 recorded. Anything else at that path (the user's
 own skill, a link, a copy they edited) is never written and never removed.
 
+No link is followed on the way from the home folder to a copy either: its folder is opened one name at a time, and
+what is checked, written and removed is in that open folder, whatever becomes of its path meanwhile.
+
 The folders are those each harness documented on 2026-11-29; a harness that moves its folder needs the table
 updated."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
+import stat
 import tempfile
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from engine import config
 
@@ -29,6 +35,7 @@ FOLDERS = {  # by preset id (agents.PRESETS), under the home folder
     "gemini": ".agents/skills",  # gemini-cli's docs/cli/skills.md; ~/.gemini/skills is left alone for the same reason
 }
 FRONT_MATTER = re.compile(r"\A---\r?\n.*?\r?\n---\r?\n+", re.DOTALL)
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC  # a folder opened as itself, never a link to one
 
 
 def shipped() -> str:
@@ -51,28 +58,80 @@ def folder_of(harness: str, home: Optional[str]) -> str:
     return os.path.join(home or os.path.expanduser("~"), FOLDERS[harness], NAME)
 
 
-def digest(folder: str) -> Optional[str]:
-    """The SHA-256 of a skill folder: the name and bytes of each file in it, in name order. None for what is no real
-    folder of plain files: nothing there, a file, a link, a folder with a link in it or one that can't be read."""
+def digest(folder: str, within: Optional[int] = None) -> Optional[str]:
+    """The SHA-256 of a skill folder, a path or a name in the open folder `within`: the name and bytes of each file in
+    it, in name order. None for what is no real folder of plain files: nothing there, a file, a link, a folder with a
+    link in it or one that can't be read."""
     total = hashlib.sha256()
 
-    def add(path: str, name: str) -> bool:
-        if os.path.islink(path):
+    def inside(name: str, fd: Optional[int], prefix: str) -> bool:
+        inner = os.open(name, FOLDER, dir_fd=fd)
+        try:
+            return all(add(entry, inner, prefix + entry) for entry in sorted(os.listdir(inner)))
+        finally:
+            os.close(inner)
+
+    def add(name: str, fd: int, said: str) -> bool:
+        mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode):
+            total.update(os.fsencode(said) + b"/\0")
+            return inside(name, fd, said + "/")
+        if not stat.S_ISREG(mode):
             return False
-        if os.path.isdir(path):
-            total.update(os.fsencode(name) + b"/\0" if name else b"")
-            return all(add(os.path.join(path, entry), f"{name}/{entry}" if name else entry) for entry in sorted(os.listdir(path)))
-        if not os.path.isfile(path):
-            return False
-        with open(path, "rb") as f:
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd), "rb") as f:
             data = f.read()
-        total.update(os.fsencode(name) + b"\0" + str(len(data)).encode() + b"\0" + data)
+        total.update(os.fsencode(said) + b"\0" + str(len(data)).encode() + b"\0" + data)
         return True
 
     try:
-        return total.hexdigest() if os.path.isdir(folder) and add(folder, "") else None
+        return total.hexdigest() if inside(folder, within, "") else None
     except OSError:
         return None
+
+
+def linked(name: str, fd: int) -> bool:
+    try:
+        return stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def reach(path: str, home: Optional[str], make: bool) -> Optional[int]:
+    """The folder a copy is in, opened from the home folder down one name at a time. None when a link stands on the
+    way, or when a folder is missing and not to be made."""
+    root = home or os.path.expanduser("~")
+    if make:
+        os.makedirs(root, exist_ok=True)
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)  # the home folder itself may be a link
+    except FileNotFoundError:
+        return None
+    for name in os.path.relpath(os.path.dirname(path), root).split(os.sep):
+        try:
+            if make:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=fd)
+            inner = os.open(name, FOLDER, dir_fd=fd)
+        except OSError as error:
+            gone = not make and isinstance(error, (FileNotFoundError, NotADirectoryError))
+            if gone or linked(name, fd):
+                return None
+            raise  # it can't be made, or a file stands there
+        finally:
+            os.close(fd)
+        fd = inner
+    return fd
+
+
+@contextlib.contextmanager
+def parent(path: str, home: Optional[str], make: bool = False) -> Iterator[Optional[int]]:
+    """reach(), held open for as long as the copy is checked, written or removed."""
+    fd = reach(path, home, make)
+    try:
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def recorded(home: Optional[str]) -> Dict[str, str]:
@@ -106,25 +165,61 @@ def record(owned: Dict[str, str]) -> None:
         raise
 
 
-def put(path: str, replace: bool) -> None:
-    """The shipped skill at path, whole or not at all: copied beside it, then moved into place."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    staging = tempfile.mkdtemp(prefix=f".{NAME}-", dir=os.path.dirname(path))
+def copy(source: str, name: str, fd: int) -> None:
+    """The folder `source` and all in it, as the new folder `name` in the open folder."""
+    os.mkdir(name, 0o755, dir_fd=fd)
+    inner = os.open(name, FOLDER, dir_fd=fd)
     try:
-        shutil.copytree(shipped(), staging, dirs_exist_ok=True)
-        os.chmod(staging, 0o755)
+        for entry in os.scandir(source):
+            if entry.is_dir():
+                copy(entry.path, entry.name, inner)
+                continue
+            flags, mode = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, stat.S_IMODE(entry.stat().st_mode)
+            new = os.open(entry.name, flags, mode, dir_fd=inner)
+            with open(entry.path, "rb") as f, os.fdopen(new, "wb") as out:
+                shutil.copyfileobj(f, out)
+    finally:
+        os.close(inner)
+
+
+def clear(name: str, fd: int) -> None:
+    """The folder `name` in the open folder goes, with all in it; a link in it goes as a link."""
+    inner = os.open(name, FOLDER, dir_fd=fd)
+    try:
+        for entry in os.listdir(inner):
+            if stat.S_ISDIR(os.stat(entry, dir_fd=inner, follow_symlinks=False).st_mode):
+                clear(entry, inner)
+            else:
+                os.unlink(entry, dir_fd=inner)
+    finally:
+        os.close(inner)
+    os.rmdir(name, dir_fd=fd)
+
+
+def put(fd: int, replace: bool) -> None:
+    """The shipped skill in the open folder, whole or not at all: copied beside its place, then moved into it."""
+    staging = f".{NAME}-{secrets.token_hex(4)}"
+    try:
+        copy(shipped(), staging, fd)
         if replace:
-            shutil.rmtree(path)
-        os.rename(staging, path)
+            clear(NAME, fd)
+        os.rename(staging, NAME, src_dir_fd=fd, dst_dir_fd=fd)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            clear(staging, fd)
         raise
+
+
+def whose(owned: bool, fd: Optional[int]) -> str:
+    """What stands where a copy would be and is not the plugin's to touch."""
+    return "yours" if not owned else "edited" if fd is not None else "reached through a link"
 
 
 def install(found: List[Dict[str, str]], home: Optional[str] = None) -> List[str]:
     """`skills install`: a copy in the folder of each harness found (agents.installed()), once per folder, and each
     recorded copy still as recorded brought up to the shipped skill. What is already there and not recorded is the
-    user's, and so is a recorded copy they changed. Returns what it did and what it left, a line each."""
+    user's, and so is a recorded copy they changed; nothing is written where a link is on the way. Returns what it did
+    and what it left, a line each."""
     said: List[str] = []
     with config.locked("skills.lock"):
         owned, newest = recorded(home), digest(shipped())
@@ -133,20 +228,23 @@ def install(found: List[Dict[str, str]], home: Optional[str] = None) -> List[str
         wanted = [folder_of(agent["id"], home) for agent in found if agent["id"] in FOLDERS]
         try:
             for path in dict.fromkeys([*wanted, *owned]):
-                have = digest(path)
-                if path in owned and have == owned[path]:
-                    if have != newest:
-                        put(path, replace=True)
+                with parent(path, home, make=path in wanted) as fd:
+                    if fd is not None and path in owned and digest(NAME, fd) == owned[path]:
+                        if owned[path] != newest:
+                            put(fd, replace=True)
+                            owned[path] = newest
+                            said.append(f"updated {path}")
+                    elif os.path.lexists(path):
+                        said.append(f"{whose(path in owned, fd)}, left as is: {path}")
+                    elif path not in wanted:
+                        del owned[path]  # gone, and so is its harness
+                    elif fd is None:
+                        owned.pop(path, None)
+                        said.append(f"not installed, its folder is reached through a link: {path}")
+                    else:
+                        put(fd, replace=False)
                         owned[path] = newest
-                        said.append(f"updated {path}")
-                elif os.path.lexists(path):
-                    said.append(f"{'edited' if path in owned else 'yours'}, left as is: {path}")
-                elif path in wanted:
-                    put(path, replace=False)
-                    owned[path] = newest
-                    said.append(f"installed {path}")
-                else:
-                    del owned[path]  # gone, and so is its harness
+                        said.append(f"installed {path}")
         finally:
             record(owned)
     return said
@@ -154,17 +252,21 @@ def install(found: List[Dict[str, str]], home: Optional[str] = None) -> List[str
 
 def remove(home: Optional[str] = None) -> List[str]:
     """`skills remove`: each recorded copy still as recorded is deleted, and nothing else; one the user changed is
-    left, said and theirs from now on. A link is never followed: it is not what was recorded."""
+    left, said and theirs from now on. A link is never followed, the copy's own or one on the way to it: behind it
+    is not what was recorded. With nothing recorded nothing is written, as the panel asks whenever the switch is off."""
     said: List[str] = []
     with config.locked("skills.lock"):
         owned = recorded(home)
+        if not owned:
+            return said
         try:
             for path, sha in list(owned.items()):
-                if digest(path) == sha:
-                    shutil.rmtree(path)
-                    said.append(f"removed {path}")
-                elif os.path.lexists(path):
-                    said.append(f"edited, left as is: {path}")
+                with parent(path, home) as fd:
+                    if fd is not None and digest(NAME, fd) == sha:
+                        clear(NAME, fd)
+                        said.append(f"removed {path}")
+                    elif os.path.lexists(path):
+                        said.append(f"{whose(True, fd)}, left as is: {path}")
                 del owned[path]
         finally:
             record(owned)
@@ -173,14 +275,17 @@ def remove(home: Optional[str] = None) -> List[str]:
 
 def status(found: List[Dict[str, str]], home: Optional[str] = None) -> List[Dict[str, str]]:
     """`skills status`: for each harness found, where it reads the skill from and whose is there: `installed` (the
-    plugin's copy), `yours` (not the plugin's), `edited` (the plugin's, changed since) or `absent`."""
+    plugin's copy), `yours` (not the plugin's), `edited` (the plugin's, changed since or now behind a link) or
+    `absent`."""
     owned = recorded(home)
     rows = []
     for agent in found:
         if agent["id"] not in FOLDERS:
             continue
         path = folder_of(agent["id"], home)
-        if path in owned and digest(path) == owned[path]:
+        with parent(path, home) as fd:
+            mine = fd is not None and path in owned and digest(NAME, fd) == owned[path]
+        if mine:
             state = "installed"
         elif os.path.lexists(path):
             state = "edited" if path in owned else "yours"
