@@ -64,7 +64,7 @@ function behindText(fork) {
 // "#4 checks failing", or what is missing.
 function prText(pr) {
   if (!pr) return "no open sync PR"
-  var checks = { passed: "passing", failed: "failing", pending: "running", none: "none", unknown: "unknown" }
+  var checks = { passed: "passing", ready: "ready to merge", failed: "failing", pending: "running", none: "none", unknown: "unknown" }
   return "#" + pr.number + " checks " + (checks[pr.checks] || "unknown")
 }
 
@@ -122,4 +122,51 @@ function keepState(old, forks) {
     if (fork.needsYou !== undefined || !fork.enabled || !before) return fork
     return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, needsYou: before.needsYou })
   })
+}
+
+// The three choices of a switched-on fork, in the order of its settings card. The tags text says what the tags look
+// like, since a fork with its own release scheme would get these as well.
+var SETTINGS = [
+  { name: "sync", title: "Weekly upstream sync PR", hint: "Open a PR with upstream's news" },
+  { name: "merge", title: "Merge when checks pass", hint: "Merge the sync PR once its checks pass" },
+  { name: "tags", title: "Release tags", hint: "Push calendar tags like v2026.105.1 when checks pass on the default branch" }
+]
+
+// The card's rows for one fork; a setting the engine has not listed reads as off.
+function settingRows(fork) {
+  var chosen = (fork && fork.settings) || {}
+  return SETTINGS.map(function(row) {
+    return { name: row.name, title: row.title, hint: row.hint, on: chosen[row.name] === true }
+  })
+}
+
+// What the cadence fields show; the engine's answer is kept as it came, defaults until it has given one.
+function cadenceOf(cadence) {
+  var days = cadence && cadence.syncEveryDays, hours = cadence && cadence.runEveryHours
+  return { syncEveryDays: typeof days === "number" ? days : 7, runEveryHours: typeof hours === "number" ? hours : 6 }
+}
+
+// What a saved setting says, in the engine's own words for its values.
+function savedText(answer) {
+  var chosen = answer && answer.settings
+  if (!chosen) return ""
+  return "Saved: " + SETTINGS.map(function(row) { return row.name + " " + (chosen[row.name] ? "on" : "off") }).join(", ")
+}
+
+// The note of a finished change: any failure shows the engine's words (or a plain one when it said none), and only a
+// clean exit shows what was saved.
+function changeAnswer(exitCode, out, err) {
+  var words = String(err || "").trim()
+  if (exitCode !== 0 || words !== "") return { failed: true, note: words || "Could not save the change." }
+  try {
+    var answer = JSON.parse(String(out))
+    if (answer.settings) return { failed: false, note: savedText(answer) }
+    if (answer.syncEveryDays !== undefined)
+      return {
+        failed: false,
+        note: "Saved: sync every " + plural(answer.syncEveryDays, "day") + ", run every " + plural(answer.runEveryHours, "hour")
+      }
+  } catch (failure) {
+  }
+  return { failed: false, note: "" }
 }

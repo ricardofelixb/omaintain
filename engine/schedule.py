@@ -38,13 +38,15 @@ def service_text() -> str:
     )
 
 
-def timer_text() -> str:
+def timer_text(hours: Optional[int] = None) -> str:
+    """The timer: a run every `hours` hours of the UTC day's clock (the setting's, unless given); 24 is `daily`."""
+    hours = hours or config.cadence()["runEveryHours"]
     return (
         "[Unit]\n"
-        "Description=Run omarchy-fork-maintenance every 6 hours\n"
+        f"Description=Run omarchy-fork-maintenance every {hours} hours\n"
         "\n"
         "[Timer]\n"
-        "OnCalendar=*-*-* 00/6:00:00\n"
+        f"OnCalendar={'daily' if hours == 24 else f'*-*-* 00/{hours}:00:00'}\n"
         "Persistent=true\n"
         "RandomizedDelaySec=900\n"
         "\n"
@@ -140,26 +142,87 @@ def installed() -> bool:
     return all(os.path.exists(os.path.join(unit_dir(), name)) for name in (SERVICE, TIMER))
 
 
+@contextlib.contextmanager
+def timer_lock() -> Iterator[None]:
+    """Held across everything that reads the cadence and applies it to the timer, in every process: a refresh that
+    read the old hours can't write them over a change made meanwhile. Waits for its turn; asking again inside it
+    is free. The config's own lock is taken inside it, never the other way round."""
+    try:
+        lock = config.locked("timer.lock")
+        lock.__enter__()
+    except config.LockError as error:
+        raise Error(str(error)) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
 def keep(slugs: List[str]) -> None:
     """Bring the schedule in step with the switches: with any fork on, the engine's copy, the units and the started
     timer; with none, no timer and no units."""
-    if slugs:
-        install_copy()
-        write_units()
-        call("daemon-reload")
-        call("enable", "--now", TIMER)
-    elif installed():
-        call("disable", "--now", TIMER)
-        for name in (SERVICE, TIMER):
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(unit_dir(), name))
-        call("daemon-reload")
+    with timer_lock():
+        if slugs:
+            install_copy()
+            write_units()
+            call("daemon-reload")
+            call("enable", "--now", TIMER)
+        elif installed():
+            call("disable", "--now", TIMER)
+            for name in (SERVICE, TIMER):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(unit_dir(), name))
+            call("daemon-reload")
+
+
+def unapplied_path() -> str:
+    return os.path.join(config.state_dir(), "timer-unapplied")
+
+
+def unapplied() -> bool:
+    return os.path.exists(unapplied_path())
+
+
+def mark_unapplied() -> None:
+    """A unit was written that systemd hasn't loaded yet: kept on disk, so that a failed reload or restart is tried
+    again by the next call instead of looking done."""
+    try:
+        os.makedirs(config.state_dir(), exist_ok=True)
+        open(unapplied_path(), "a").close()
+    except OSError as error:
+        raise Error(f"can't write {unapplied_path()}: {error}") from None
+
+
+def apply_units() -> None:
+    """Load the written units and restart the timer, which then runs at the written hours."""
+    call("daemon-reload")
+    call("restart", TIMER)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(unapplied_path())
+
+
+def retime() -> None:
+    """The installed timer runs at the hours the config says now: rewritten, and restarted when it changed or an
+    earlier change didn't take."""
+    with timer_lock():
+        if installed():
+            if write_units():
+                mark_unapplied()
+            if unapplied():
+                apply_units()
 
 
 def refresh() -> None:
-    """A run from a newer engine than the installed copy brings the copy and the units up to date."""
-    if installed() and (install_copy() | write_units()):
-        call("daemon-reload")
+    """A newer engine than the installed copy brings the copy and the units up to date."""
+    with timer_lock():
+        if installed():
+            copied = install_copy()
+            if write_units():
+                mark_unapplied()
+            if unapplied():
+                apply_units()
+            elif copied:
+                call("daemon-reload")
 
 
 def show() -> Dict[str, Any]:

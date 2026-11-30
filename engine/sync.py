@@ -12,6 +12,10 @@ is without them. The checks that count are the ones the default branch's protect
 a slow or flaky job that isn't required runs and shows, but holds nothing up. Without required checks every check run
 counts. A workflow GitHub turned off is a warning.
 
+Each fork's settings choose its steps: `sync` (open the sync PR), `merge` (merge it once its checks pass) and `tags`
+(push the next calendar tag, see engine/tags.py, once the default branch's checks pass). With `sync` off an open PR is
+still tended; with `merge` off it is left for the user.
+
 `force` (sync now) treats the sync as due: upstream's news go onto the branch whatever the last merge or push says.
 
 Each run leaves a report, status.json, of what it said of each fork, saved after each one.
@@ -29,12 +33,13 @@ import tempfile
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from engine import config, github, seen
+from engine import config, github, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
-SYNC_EVERY = 7  # UTC dates between upstream syncs: a run earlier in the day than the last merge still waits
+# UTC dates between upstream syncs unless the cadence says otherwise: a run earlier in the day than the last merge waits
+SYNC_EVERY = config.DEFAULT_SYNC_DAYS
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
 GRACE = 900  # seconds a commit may go without check runs before having none counts as passing
@@ -91,9 +96,15 @@ class Job:
         say: Callable[[str], object],
         warn: Callable[[str], None],
         force: bool = False,
+        settings: Optional[Dict[str, bool]] = None,
+        sync_every: int = SYNC_EVERY,
+        verbose: bool = False,
     ) -> None:
         self.fork, self.work, self.dry, self.say, self.warn_line = fork, work, dry, say, warn
         self.force = force  # sync now: the sync is due, and an open branch takes upstream's news at once
+        self.settings = {**config.SETTINGS, **(settings or {})}  # which steps the fork gets
+        self.sync_every = sync_every
+        self.verbose = verbose  # say which steps a setting skipped
         self.base = ""  # the fork's default branch
         self.theirs = ""  # upstream's
         self.identity: Dict[str, str] = {}
@@ -101,6 +112,14 @@ class Job:
 
     def log(self, line: str) -> None:
         self.say(f"{self.fork.slug}: {line}")
+
+    def skipped(self, setting: str, what: str) -> bool:
+        """Whether the fork's setting is off; with --verbose, a line says the step was skipped."""
+        if self.settings[setting]:
+            return False
+        if self.verbose:
+            self.log(f"{setting} is off: {what}")
+        return True
 
     def warn(self, line: str) -> None:
         self.warn_line(f"{self.fork.slug}: {line}")
@@ -129,7 +148,7 @@ class Job:
         except Failed as error:
             return self.warn(str(error))
         said: Set[str] = set()
-        for step in (self.actions, self.sync, self.merge):
+        for step in (self.actions, self.sync, self.merge, self.tag):
             try:
                 step()
             except Failed as error:
@@ -157,15 +176,22 @@ class Job:
 
     def sync(self) -> None:
         base, theirs, mine = f"origin/{self.base}", f"upstream/{self.theirs}", f"origin/{BRANCH}"
+        off = not self.settings["sync"]  # an open PR is still tended, but upstream's news aren't merged or opened
+        if off and self.force:
+            self.log("sync is off; nothing merged from upstream")
+        elif off and self.verbose:
+            self.log("sync is off: upstream's news not merged")
         news = int(self.must("rev-list", "--count", f"{base}..{theirs}"))
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
         open_pr = live and bool(self.prs())
-        if not open_pr and (not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
+        if not open_pr and (off or not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
             return self.log("nothing to sync")
         held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
+            if off and other == theirs:
+                break
             if held and other == theirs:  # a branch pushed within the week keeps its checks
                 if news and not self.is_ancestor(theirs, "HEAD"):
                     self.log("new upstream commits wait for the weekly sync")
@@ -176,15 +202,15 @@ class Job:
             if not live and self.prs():  # another machine opened its PR since the first look: its branch stays as it is
                 return self.log("nothing to sync")
             self.push_branch(base if held else "")
-        if news:
+        if news and not off:
             self.open_pr(news)
         elif self.rev("HEAD") == tip:
             self.log("nothing to sync")
 
     def held(self, tip: str) -> bool:
-        """Whether the open sync branch, at tip, was pushed less than SYNC_EVERY days ago, as far as this machine
+        """Whether the open sync branch, at tip, was pushed less than sync_every days ago, as far as this machine
         saw: upstream's news wait for the weekly sync, so that its checks aren't restarted every run."""
-        return now() - self.first_seen(tip) < datetime.timedelta(days=SYNC_EVERY)
+        return now() - self.first_seen(tip) < datetime.timedelta(days=self.sync_every)
 
     def first_seen(self, sha: str) -> datetime.datetime:
         """When the sync branch was last pushed at sha, by GitHub's events or this machine's notes: now, when
@@ -236,7 +262,7 @@ class Job:
             merged = [datetime.datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")) for pr in json.loads(out)]
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
-        return not merged or days_since(max(merged)) >= SYNC_EVERY
+        return not merged or days_since(max(merged)) >= self.sync_every
 
     def push_branch(self, needs: str = "") -> None:
         """Push the branch, never forced. When another machine pushed its own first, its branch is as good as long
@@ -308,6 +334,8 @@ class Job:
             self.log(f"sync PR #{number} waits for its checks")
         elif not self.current(pr):
             self.log(f"sync PR #{number} waits: it lacks the newest commits of {self.base}")
+        elif self.skipped("merge", f"sync PR #{number} left for you to merge"):
+            return
         elif self.dry:
             self.log(f"would merge PR #{number}")
         else:
@@ -327,6 +355,57 @@ class Job:
         no way to make it atomic short of branch protection that requires an up-to-date branch."""
         self.must("fetch", "-q", "origin", f"+refs/heads/{self.base}:refs/remotes/origin/{self.base}")
         return self.is_ancestor(f"origin/{self.base}", pr.head)
+
+    def tag(self) -> None:
+        """Push the next calendar tag on the default branch's head once its checks passed, as the user: a tag pushed
+        from here starts the fork's tag-triggered workflows. The head is read again, as a sync PR merged earlier in
+        this run, here or on another machine, moved it."""
+        if self.skipped("tags", "no tag pushed"):
+            return
+        head = self.fetch_head()
+        code, out = self.git("ls-remote", "--tags", "origin")
+        if code:
+            raise Failed(f"git ls-remote failed (exit {code}): {github.last(out)}")
+        found = tags.parse(out.splitlines())
+        day = tags.day_of(now())
+        if found:
+            latest = tags.name(found[-1])
+            self.must("fetch", "-q", "--no-tags", "origin", f"+refs/tags/{latest}:refs/tags/{latest}")
+            if day < found[-1][:2]:
+                raise Failed(f"latest tag {latest} is dated after today (UTC); not tagging")
+            if self.rev(f"refs/tags/{latest}") == head:
+                return
+            if not self.is_ancestor(f"refs/tags/{latest}", head):
+                return self.warn(f"latest tag {latest} isn't on {self.base}; not tagging")
+        new = tags.next_after(found, day)
+        state, _ = self.checks(head)
+        if state == "pending":
+            self.log(f"{self.base} {head[:7]} waits for its checks; not tagging yet")
+        elif state == "failed":
+            self.warn(f"checks fail on {self.base} {head[:7]}, not tagging")
+        elif state == "missing":
+            self.warn(f"required checks didn't run on {self.base} {head[:7]}, not tagging")
+        elif self.dry:
+            self.log(f"would push tag {new} on {head[:7]}")
+        elif self.fetch_head() != head:  # the checks are of the commit read before them
+            self.log(f"{self.base} moved while its checks were read; tagging waits for the next run")
+        else:
+            self.push_tag(new, head)
+
+    def fetch_head(self) -> str:
+        self.must("fetch", "-q", "--no-tags", "origin", f"+refs/heads/{self.base}:refs/remotes/origin/{self.base}")
+        return self.rev(f"origin/{self.base}")
+
+    def push_tag(self, new: str, head: str) -> None:
+        """Push a lightweight tag, never forced. A tag another machine pushed first is as good."""
+        self.must("tag", new, head)
+        code, out = self.git("push", "-q", "origin", f"refs/tags/{new}")
+        if code == 0:
+            self.log(f"tagged {new}")
+        elif self.git("ls-remote", "--exit-code", "--tags", "origin", f"refs/tags/{new}")[0] == 0:
+            self.log(f"{new} was tagged by another machine")
+        else:
+            raise Failed(f"push of tag {new} failed (exit {code}): {github.last(out)}")
 
     def retitle(self, number: int) -> None:
         """The sync PR's title is what the repo's title check accepts, whatever an older copy set."""
@@ -491,7 +570,9 @@ class Report:
         return ""
 
 
-def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object], force: bool = False) -> List[str]:
+def run_forks(
+    slugs: List[str], dry: bool, say: Callable[[str], object], force: bool = False, verbose: bool = False
+) -> List[str]:
     """Tend each fork once; return a warning for each one that failed. The run never raises."""
     warnings: List[str] = []
     report = Report(dry)
@@ -535,8 +616,9 @@ def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object], force: 
             warn(f"{slug}: its upstream is unknown (no parent on GitHub)")
         else:
             try:
+                chosen, days = config.settings(slug), config.cadence()["syncEveryDays"]
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
-                    Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force).tend()
+                    Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, days, verbose).tend()
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run
                 warn(f"{slug}: {type(error).__name__}: {error}")
         unsaved = unsaved or report.save()

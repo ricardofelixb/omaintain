@@ -18,6 +18,16 @@ Item {
     property string error: ""
     property string busySlug: ""
     property string syncingSlug: ""
+    // The settings card that is open (a fork's slug), the cadence, and the engine's last word on a change.
+    property string settingsSlug: ""
+    property var cadence: Model.cadenceOf(null)
+    property string settingNote: ""
+    property bool settingFailed: false
+    property string cadenceNote: ""
+    property bool cadenceFailed: false
+    // Which control the change in flight came from, so that its answer shows beside that control.
+    property bool cadenceChange: false
+    property var pending: ({ exit: null, out: null, err: null })
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -55,7 +65,7 @@ Item {
     function refresh(detailed) {
         if (!ready)
             return ;
-        if (listProcess.running || switchProcess.running) {
+        if (listProcess.running || switchProcess.running || settingProcess.running) {
             if (detailed)
                 detailedQueued = true;
             return ;
@@ -75,6 +85,8 @@ Item {
             message = String(data.message || "");
             login = String(data.login || "");
             forks = Model.keepState(forks, data.forks);
+            if (data.cadence !== undefined)
+                cadence = Model.cadenceOf(data.cadence);
             error = "";
         } catch (failure) {
             error = String(listErrors.text || "").trim() || "Could not read the list of forks.";
@@ -89,6 +101,47 @@ Item {
         error = "";
         switchProcess.command = [helperPath(), on ? "enable" : "disable", slug];
         switchProcess.running = true;
+    }
+
+    // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
+    function change(command, forCadence) {
+        if (!ready || settingProcess.running || switchProcess.running || listProcess.running)
+            return ;
+        cadenceChange = forCadence;
+        pending = ({ exit: null, out: null, err: null });
+        if (forCadence) {
+            cadenceNote = "";
+            cadenceFailed = false;
+        } else {
+            settingNote = "";
+            settingFailed = false;
+        }
+        settingProcess.command = [helperPath()].concat(command);
+        settingProcess.running = true;
+    }
+
+    function settled(part, value) {
+        pending[part] = value;
+        if (pending.exit === null || pending.out === null || pending.err === null)
+            return ;
+        const answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
+        pending = ({ exit: null, out: null, err: null });
+        if (cadenceChange) {
+            cadenceNote = answer.note;
+            cadenceFailed = answer.failed;
+        } else {
+            settingNote = answer.note;
+            settingFailed = answer.failed;
+        }
+        Qt.callLater(function() { root.refresh(true) });
+    }
+
+    function setSetting(slug, name, on) {
+        change(["set", slug, name, on ? "on" : "off"], false);
+    }
+
+    function setCadence(days, hours) {
+        change(["set-cadence", "--sync-days", String(days), "--run-hours", String(hours)], true);
     }
 
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
@@ -199,6 +252,28 @@ Item {
             id: switchErrors
 
             waitForEnd: true
+        }
+    }
+
+    Process {
+        id: settingProcess
+
+        running: false
+        command: []
+        // Exit and the two streams arrive in no fixed order: the answer is chosen once all three are in, and a
+        // failure (the exit code, or the engine's words on stderr) wins over the saved values on stdout.
+        onExited: function(exitCode) {
+            root.settled("exit", exitCode);
+        }
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: root.settled("out", text)
+        }
+
+        stderr: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: root.settled("err", text)
         }
     }
 }
