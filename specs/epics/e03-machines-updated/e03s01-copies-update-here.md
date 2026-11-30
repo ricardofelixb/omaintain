@@ -28,6 +28,9 @@ Accepted limits:
   fork itself is fine.
 - After an update, Omarchy's own `omarchy plugin update` reloads the shell's plugins; a running plugin process that
   needs more than that (a daemon it started) needs the fork's update command.
+- A push to the fork's default branch landing between the plugin copy's check and Omarchy's own fetch is merged
+  unchecked, and loses a file only if it also adds a path matching an ignored local file: it needs a push to the
+  user's own fork in those seconds, and closing it would replace Omarchy's own update with its internal commands.
 
 ## 3. Context
 

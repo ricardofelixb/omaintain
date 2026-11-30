@@ -24,7 +24,7 @@ tasks:
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 4
     description: This machine's copies of the switched-on forks are listed without changing anything
