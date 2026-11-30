@@ -39,9 +39,26 @@ ShellRoot {
     },
     function() {
       expect([forks.otherFailed, forks.otherNote], [true, "nogit: git is missing"], "a machine without git")
+      reset()
+      forks.settings = { sync: true, merge: true }
+      forks.setSetting("sync", false)  // two switches flipped faster than the first is saved
+      forks.setSetting("merge", false)
+      shown = []
+    },
+    function() {
+      expect(calls(), ["set sync off", "set merge off", "status --json"], "both switches")
+      expect(shown.filter(function(settings) { return settings.merge !== false }), [],
+        "a switch still to save stays flipped when the one before it is saved")
+      expect(forks.settings, { sync: false, merge: false }, "both saved")
     },
   ]
   property int step: 0
+  property var shown: []  // each value the settings took since it was emptied
+
+  Connections {
+    target: forks
+    function onSettingsChanged() { shown.push(forks.settings) }
+  }
   property var failures: []
 
   function calls() {

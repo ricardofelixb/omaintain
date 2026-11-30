@@ -6,6 +6,8 @@ case "$1 $2 $3" in
   set-agent*) sleep 0.5; echo '{"chosen": {"preset": "claude"}}' ;;
   "updates add vps") sleep 0.3; echo "vps added; vps: 1 copy updated" ;;
   "updates add nogit") echo "nogit: git is missing" >&2; exit 1 ;;
+  "set sync off") sleep 0.3; echo '{"settings": {"sync": false, "merge": true}}' ;;  # saved before merge's turn
+  "set merge off") echo '{"settings": {"sync": false, "merge": false}}' ;;
   status*|forks*) echo '{"state": "ok", "forks": []}' ;;
   *) echo '{}' ;;
 esac
