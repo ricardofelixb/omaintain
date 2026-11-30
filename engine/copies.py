@@ -43,12 +43,16 @@ def slug_of(url: str) -> Optional[str]:
     return f"{found.group(1)}/{found.group(2)}".lower() if found else None
 
 
-def git(path: str, *args: str, timeout: float = FETCH_TIMEOUT) -> Tuple[int, str]:
-    """git in a copy, which never prompts: a credential it lacks fails instead of hanging the run."""
+def git_env() -> Dict[str, str]:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     env.setdefault("GIT_SSH_COMMAND", "ssh -oBatchMode=yes")  # as Omarchy's plugin commands do
+    return env
+
+
+def git(path: str, *args: str, timeout: float = FETCH_TIMEOUT) -> Tuple[int, str]:
+    """git in a copy, which never prompts: a credential it lacks fails instead of hanging the run."""
     try:
-        done = subprocess.run(["git", "-C", path, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        done = subprocess.run(["git", "-C", path, *args], env=git_env(), stdin=subprocess.DEVNULL, capture_output=True,
                               timeout=timeout, check=False)  # fmt: skip
     except (OSError, subprocess.SubprocessError) as error:
         return 127, str(error)
@@ -181,21 +185,28 @@ def update_clone(copy: Dict[str, Any], branch: str) -> Tuple[str, str]:
 
 
 def in_the_way(path: str, target: str) -> str:
-    """The first untracked file, ignored ones too, that a fast-forward to `target` would write over or delete; ''
-    when none. Git's own fast-forward overwrites ignored files, and Omarchy's cannot be told not to."""
-    code, said = git(path, "diff", "--name-status", "--no-renames", "-z", "HEAD", target)
-    fields = said.split("\0") if code == 0 else []
+    """Why a fast-forward to `target` would lose an untracked file, ignored ones too, by writing over it or deleting
+    it; '' when none would. Git's own fast-forward overwrites ignored files, and Omarchy's cannot be told not to.
+    Names stay git's bytes: a name that is not UTF-8 is a file all the same."""
+    try:
+        done = subprocess.run(["git", "-C", path, "diff", "--name-status", "--no-renames", "-z", "HEAD", target],
+                              env=git_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=FETCH_TIMEOUT,
+                              check=True)  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return "what the update brings could not be read"
+    fields = done.stdout.split(b"\0")
     pairs = list(zip(fields[::2], fields[1::2]))
-    gone = {name for status, name in pairs if status == "D"}
-    for name in (name for status, name in pairs if status == "A"):
-        if os.path.lexists(os.path.join(path, name)):
-            return name
-        parts = name.split("/")[:-1]
+    gone = {name for status, name in pairs if status == b"D"}
+    root = os.fsencode(path)
+    for name in (name for status, name in pairs if status == b"A"):
+        parts = name.split(b"/")
         for depth in range(1, len(parts) + 1):
-            prefix = "/".join(parts[:depth])
-            where = os.path.join(path, prefix)
-            if prefix not in gone and (os.path.islink(where) or os.path.lexists(where) and not os.path.isdir(where)):
-                return prefix
+            prefix = b"/".join(parts[:depth])
+            where = os.path.join(root, prefix)
+            # the file itself if anything is there; a folder on its way if it is a file or a symlink
+            folder = depth < len(parts) and os.path.isdir(where) and not os.path.islink(where)
+            if prefix not in gone and os.path.lexists(where) and not folder:
+                return f"untracked {prefix.decode('utf-8', 'replace')} would be overwritten"
     return ""
 
 
@@ -208,11 +219,14 @@ def update_plugin(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, st
     # Omarchy rolls back a version that fails its validation with `reset --hard`, which would take the user's changes.
     if out(copy["path"], "status", "--porcelain", "--untracked-files=no"):
         return "left-alone", "uncommitted changes"
-    if git(copy["path"], "fetch", "--quiet", "--no-tags", "origin", branch)[0]:
+    # What Omarchy will merge is origin's HEAD: check that very commit, and only when it is the fork's head.
+    if git(copy["path"], "fetch", "--quiet", "--no-tags", "origin", "HEAD")[0]:
         return "failed", "fetch failed"
-    blocking = in_the_way(copy["path"], "FETCH_HEAD")
+    if out(copy["path"], "rev-parse", "FETCH_HEAD") != head:
+        return "left-alone", f"origin's HEAD is not the head of {branch}"
+    blocking = in_the_way(copy["path"], head)
     if blocking:
-        return "left-alone", f"untracked {blocking} would be overwritten"
+        return "left-alone", blocking
     try:
         done = subprocess.run(["omarchy", "plugin", "update", name, "--yes"], stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=PLUGIN_TIMEOUT, check=False)  # fmt: skip
