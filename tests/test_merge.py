@@ -335,6 +335,15 @@ class Merge(SyncCase):
         self.assertEqual(self.tip("sync/upstream"), head)
         self.assertFalse(self.has_commit(self.tip("sync/upstream"), news))
 
+    def test_a_branch_put_back_at_an_old_commit_by_a_later_push_counts_from_that_push(self):
+        head = self.open_sync_pr()  # noted as pushed now
+        self.advance(8)
+        self.gh.pushes = [self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")]  # moved away and back to head today
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tip("sync/upstream"), head)
+        self.assertFalse(self.has_commit(self.tip("sync/upstream"), news))
+
     def test_a_branch_a_closed_pr_left_gets_upstreams_news_before_its_new_pr(self):
         self.open_sync_pr()
         self.gh.prs.clear()  # the user closed the PR and left its branch

@@ -103,6 +103,18 @@ def tend(dry: bool, only: Optional[str]) -> int:
     return 1 if warnings else 0
 
 
+def refresh_schedule() -> None:
+    """The panel runs the plugin's checkout, which a plugin update replaces, while the timer runs the installed copy,
+    which can't tell it is stale. So a listing from a newer checkout brings the copy and the units up to date, unless
+    a run is going; a failure is said on stderr and leaves the listing alone."""
+    try:
+        with schedule.run_lock() as free:
+            if free and config.enabled_slugs():
+                schedule.refresh()
+    except (schedule.Error, config.ConfigError) as error:
+        print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+
+
 def run(dry: bool, only: Optional[str]) -> int:
     """One run at a time on this machine: a run that finds another going says so and leaves it be."""
     try:
@@ -129,6 +141,7 @@ def show_schedule(as_json: bool) -> int:
 def main(argv: List[str]) -> int:
     args = parser().parse_args(argv)  # an unknown argument is refused here, before anything runs
     if args.command == "forks":
+        refresh_schedule()
         return list_forks(args.json)
     if args.command == "run":
         return run(args.dry_run, args.fork)

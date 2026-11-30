@@ -173,10 +173,11 @@ class Job:
         return now() - self.first_seen(tip) < datetime.timedelta(days=SYNC_EVERY)
 
     def first_seen(self, sha: str) -> datetime.datetime:
-        """When this machine first saw the sync branch at sha, or pushed it there: now, when it hasn't yet."""
-        first = seen.since(self.fork.slug, sha)
-        if first is None:
-            first = self.pushed_at(sha) or now()
+        """When the sync branch was last pushed at sha, by GitHub's events or this machine's notes: now, when
+        neither says."""
+        first, pushed = seen.since(self.fork.slug, sha), self.pushed_at(sha)
+        if first is None or (pushed and pushed > first):  # a branch put back at sha by a later push counts from it
+            first = pushed or now()
             self.note(sha, first)
         return first
 

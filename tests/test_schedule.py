@@ -141,6 +141,21 @@ class Schedule(SyncCase):
         self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
         self.assertEqual(self.calls, [("daemon-reload",)])
 
+    def test_a_plugin_update_brings_the_installed_copy_up_to_date_when_the_panel_lists_the_forks(self):
+        self.main("enable", "me/app")
+        (self.copy / "VERSION").write_text("0.0.1\n")
+        self.assertEqual(self.main("forks", "--json"), 0)  # the panel, from the updated plugin's checkout
+        self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
+
+    def test_listing_the_forks_leaves_a_current_copy_and_a_schedule_with_no_fork_alone(self):
+        self.main("forks", "--json")
+        self.assertEqual(self.calls, [])
+        self.main("enable", "me/app")
+        (self.copy / "engine/sync.py").write_text("# edited\n")
+        self.calls.clear()
+        self.main("forks", "--json")
+        self.assertEqual((self.calls, (self.copy / "engine/sync.py").read_text()), ([], "# edited\n"))
+
     def test_a_dry_run_changes_no_schedule(self):
         self.main("enable", "me/app")
         (self.copy / "VERSION").write_text("0.0.1\n")
