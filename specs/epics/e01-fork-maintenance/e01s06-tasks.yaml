@@ -31,12 +31,12 @@ tasks:
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: Live status reports the chosen agent, installed presets and instructions in use
     verify: ./omarchy-fork-maintenance status --json | jq -e '.agent | has("chosen") and has("installed") and (.instructions == "shipped" or .instructions == "user")'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
