@@ -1,0 +1,391 @@
+"""After a run, this machine's copies of each switched-on fork reach its head: plugin copies through Omarchy's own
+`omarchy plugin update`, clean clones on the default branch by fast-forward, every other copy left alone with why."""
+
+# pyright: basic
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import config, copies, github
+from support import listed as repo_entry
+from test_settings import SettingsCase
+
+URL = "https://github.com/me/app.git"
+# Omarchy's own command as far as a copy is concerned: what it was asked, then its fetch and fast-forward of origin's
+# HEAD; it exits $OMARCHY_EXIT afterwards, as when the shell can't be told to reload.
+OMARCHY = r"""#!/bin/sh
+printf '%s\n' "$*" >> "$OMARCHY_CALLS"
+[ "$OMARCHY_SKIP" = yes ] && { echo "omarchy-plugin-update: cannot fast-forward '$3'; you have local changes" >&2; exit 1; }
+dir="$HOME/.config/omarchy/plugins/$3"
+git -C "$dir" fetch -q origin HEAD && git -C "$dir" merge -q --ff-only FETCH_HEAD || exit 1
+exit "${OMARCHY_EXIT:-0}"
+"""
+
+
+class CopiesCase(SettingsCase):
+    def setUp(self):
+        super().setUp()
+        self.home = self.base
+        tools = self.base / "tools"
+        tools.mkdir()
+        (tools / "omarchy").write_text(OMARCHY)
+        (tools / "omarchy").chmod(0o755)
+        self.omarchy_calls = self.base / "omarchy-calls"
+        env = {
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "OMARCHY_CALLS": str(self.omarchy_calls),
+            "SHELL": "/bin/sh",
+        }
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.head_reads = []
+        fake = self.gh
+
+        def gh(slug, *args, json_out=False):
+            endpoint = next((a for a in args if a.startswith("repos/")), "")
+            if args[:1] == ("api",) and "/branches/" in endpoint:
+                self.head_reads.append(endpoint)
+                return 0, self.tip(endpoint.split("/branches/")[1])
+            return fake(slug, *args, json_out=json_out)
+
+        patch = mock.patch.object(github, "gh", gh)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def clone(self, where, url=URL, origin=None):
+        """A clone of the fork's bare repo at `where`, its origin `url`, which git reaches the bare repo by."""
+        path = self.home / where
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.git("clone", "-q", str(origin or self.origin), str(path), cwd=self.base)
+        self.git("remote", "set-url", "origin", url, cwd=path)
+        self.git("config", f"url.{origin or self.origin}.insteadOf", url, cwd=path)
+        return path
+
+    def plugin(self, name="me.app"):
+        return self.clone(f".config/omarchy/plugins/{name}")
+
+    def head(self, path):
+        return self.git("rev-parse", "HEAD", cwd=path)
+
+    def moved(self):
+        """The fork's default branch moves on; returns its new head."""
+        return self.commit_to(self.origin, "new.txt", "new")
+
+    def update(self, *slugs):
+        self.said.clear()
+        return sync_step(self, list(slugs or ["me/app"]))
+
+    def record(self, path):
+        entry = json.loads((self.base / "state/omarchy-fork-maintenance/copies.json").read_text())["forks"]["me/app"]
+        return next(c for c in entry["copies"] if c["path"] == str(path))
+
+    def log(self):
+        return (self.base / "state/omarchy-fork-maintenance/updates.log").read_text()
+
+
+def sync_step(case, slugs):
+    from engine import sync
+
+    return sync.update_copies(slugs, case.said.append)
+
+
+class Urls(unittest.TestCase):
+    def test_the_github_url_forms_name_the_same_fork_whatever_their_case(self):
+        for url in (
+            "https://github.com/me/app", "https://github.com/me/app.git", "https://github.com/Me/App.git",
+            "git@github.com:me/app.git", "git@github.com:ME/app", "ssh://git@github.com/me/app.git",
+            "ssh://git@github.com/me/app",
+        ):  # fmt: skip
+            self.assertEqual(copies.slug_of(url), "me/app", url)
+
+    def test_other_urls_name_no_fork(self):
+        for url in (
+            "https://gitlab.com/me/app.git", "https://github.com/me/app/tree/main", "https://github.com/me",
+            "https://github.com.evil.org/me/app", "/home/me/app", "git@example.com:me/app.git", "",
+        ):  # fmt: skip
+            self.assertIsNone(copies.slug_of(url), url)
+        self.assertNotEqual(copies.slug_of("https://github.com/me/app-two"), "me/app")
+
+
+class LeftAlone(unittest.TestCase):
+    def test_the_reasons_a_clone_is_left_alone_come_from_gits_answers(self):
+        reason = copies.left_alone
+        self.assertEqual(reason("main", "main", "origin", "origin", "", False), "")
+        self.assertEqual(reason("main", "main", "", "origin", "", False), "")  # no upstream: the fork's remote
+        self.assertEqual(reason("feature", "main", "origin", "origin", "", False), "on branch feature")
+        self.assertEqual(reason("", "main", "", "origin", "", False), "not on a branch")
+        self.assertEqual(reason("main", "main", "mine", "origin", "", False), "tracks mine")
+        self.assertEqual(reason("main", "main", "origin", "origin", "rebase", True), "rebase in progress")
+        self.assertEqual(reason("main", "main", "origin", "origin", "", True), "uncommitted changes")
+
+
+class Clones(CopiesCase):
+    def test_a_clean_clone_on_the_default_branch_fast_forwards_to_the_forks_head(self):
+        clone = self.clone("Work/app")
+        head = self.moved()
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.head(clone), head)
+        self.assertEqual(self.record(clone), {"path": str(clone), "kind": "clone", "state": "updated", "reason": "", "command": None})
+        self.assertIn("me/app: updated ~/Work/app", self.said)
+
+    def test_a_clone_with_work_in_progress_is_left_alone_with_why(self):
+        cases = {
+            "on branch feature": lambda path: self.git("switch", "-q", "-c", "feature", cwd=path),
+            "tracks mine": lambda path: (
+                self.git("remote", "add", "mine", "https://github.com/someone/else.git", cwd=path),
+                self.git("config", "branch.main.remote", "mine", cwd=path),
+            ),
+            "uncommitted changes": lambda path: (path / "README").write_text("mine\n"),
+            "merge in progress": self.start_merge,
+            "has commits the fork lacks": lambda path: self.commit_here(path, "mine.txt"),
+        }
+        made = {}
+        for reason, make in cases.items():
+            path = self.clone(f"Work/{reason.replace(' ', '-')}")
+            make(path)
+            made[reason] = (path, self.head(path))
+        self.moved()
+        self.update()
+        for reason, (path, before) in made.items():
+            self.assertEqual(self.head(path), before, reason)
+            self.assertEqual(self.record(path)["state"], "left-alone", reason)
+            self.assertEqual(self.record(path)["reason"], reason)
+            self.assertIn(f"me/app: left alone ~/Work/{reason.replace(' ', '-')}: {reason}", self.said)
+
+    def test_an_untracked_file_in_the_way_leaves_it_alone_and_one_out_of_the_way_does_not(self):
+        blocked, free = self.clone("Work/blocked"), self.clone("Work/free")
+        before = self.head(blocked)
+        (blocked / "new.txt").write_text("mine\n")
+        (free / "notes.txt").write_text("mine\n")
+        head = self.moved()
+        self.update()
+        self.assertEqual((self.head(blocked), self.record(blocked)["state"]), (before, "left-alone"))
+        self.assertIn("untracked", self.record(blocked)["reason"])
+        self.assertEqual((self.head(free), self.record(free)["state"]), (head, "updated"))
+        self.assertEqual((free / "notes.txt").read_text(), "mine\n")
+
+    def test_a_copy_at_the_head_fetches_nothing(self):
+        clone = self.clone("Work/app")
+        self.git("config", f"url.{self.base / 'gone.git'}.insteadOf", URL, cwd=clone)  # a fetch would fail
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.record(clone)["state"], "current")
+        self.assertFalse([line for line in self.said if "~/Work/app" in line])  # nothing changed, nothing said
+
+    def test_a_failed_fetch_is_a_warning_and_leaves_the_copy_for_the_next_run(self):
+        clone = self.clone("Work/app")
+        before = self.head(clone)
+        self.git("config", f"url.{self.base / 'gone.git'}.insteadOf", URL, cwd=clone)
+        self.moved()
+        warnings = self.update()
+        self.assertEqual(self.head(clone), before)
+        self.assertEqual((self.record(clone)["state"], self.record(clone)["reason"]), ("failed", "fetch failed"))
+        self.assertEqual(warnings, ["me/app: failed ~/Work/app: fetch failed"])
+        self.assertIn("WARN me/app: failed ~/Work/app: fetch failed", self.said)
+
+    def start_merge(self, path):
+        self.git("switch", "-q", "-c", "side", cwd=path)
+        self.commit_here(path, "side.txt")
+        self.git("switch", "-q", "main", cwd=path)
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side", cwd=path)
+
+    def commit_here(self, path, name):
+        (path / name).write_text("mine\n")
+        self.git("add", name, cwd=path)
+        self.git("commit", "-q", "-m", f"add {name}", cwd=path)
+
+
+class Search(CopiesCase):
+    def found(self):
+        self.assertEqual(self.main("copies", "--json"), 0, self.err.getvalue())
+        return {(c["fork"], c["path"], c["kind"]) for c in json.loads(self.out.getvalue())}
+
+    def test_clones_are_found_by_remote_in_the_usual_folders_and_nowhere_else(self):
+        found = [
+            self.clone("Work/app"), self.clone("Projects/forks/app"), self.clone("Projects/a/b/app"),
+            self.clone("app"), self.clone("code/app", url="git@github.com:Me/App"),
+        ]  # fmt: skip
+        hidden = [
+            self.clone("Work/.hidden/app"), self.clone("Work/node_modules/app"), self.clone("Projects/a/b/c/app"),
+            self.clone("deep/down/app"), self.clone("Mail/app"),
+        ]  # fmt: skip
+        self.git("worktree", "add", "-q", str(self.home / "Work/tree"), "-b", "tree", cwd=found[0])
+        os.symlink(self.base / "Mail/app", self.home / "Work/link")
+        self.clone("Work/other", url="https://github.com/me/other.git")
+        self.assertEqual(self.found(), {("me/app", str(path), "clone") for path in found})
+        self.assertTrue(hidden)
+
+    def test_a_clone_inside_a_clone_is_not_looked_for(self):
+        outer = self.clone("Work/app")
+        self.clone("Work/app/vendor/app")
+        self.assertEqual(self.found(), {("me/app", str(outer), "clone")})
+
+    def test_the_folders_can_be_replaced_and_restored(self):
+        elsewhere = self.clone("srv/code/app")
+        self.clone("Work/app")
+        self.assertEqual(self.main("updates", "folders", "~/srv/code"), 0, self.err.getvalue())
+        self.assertEqual(config.load()["updates"]["folders"], ["~/srv/code"])
+        self.assertEqual(self.found(), {("me/app", str(elsewhere), "clone")})
+        self.assertEqual(self.main("updates", "folders", "default"), 0)
+        self.assertNotIn("folders", config.load().get("updates", {}))
+        self.assertEqual(self.found(), {("me/app", str(self.home / "Work/app"), "clone")})
+
+    def test_a_folder_is_a_home_relative_or_absolute_path(self):
+        for path in ("srv/code", "", "~/a\nb"):
+            self.assertEqual(self.main("updates", "folders", path), 2, path)
+        self.assertEqual(self.main("updates", "folders", "/srv/code", "~/missing"), 0)
+        self.assertEqual(self.found(), set())
+
+    def test_a_plugin_copy_is_found_by_origin_and_counted_once_when_it_links_to_a_clone(self):
+        plugin = self.plugin()
+        clone = self.clone("Projects/forks/linked")
+        os.symlink(clone, self.home / ".config/omarchy/plugins/me.linked")
+        self.clone(".config/omarchy/plugins/me.other", url="https://github.com/me/other.git")
+        expected = {("me/app", str(plugin), "plugin"), ("me/app", str(self.home / ".config/omarchy/plugins/me.linked"), "plugin")}
+        self.assertEqual(self.found(), expected)
+
+    def test_only_switched_on_forks_are_listed_or_updated(self):
+        self.listing.append(repo_entry("me/other", "up/other"))
+        other = self.clone("Work/other", url="https://github.com/me/other.git")
+        before = self.head(other)
+        self.moved()
+        self.assertEqual(self.found(), set())
+        self.assertEqual(self.main("updates", "now"), 0, self.out.getvalue())
+        self.assertEqual(self.head(other), before)
+        self.assertEqual(self.head_reads, [])  # no copy of a switched-on fork: GitHub is not asked
+
+    def test_copies_lists_without_changing_anything(self):
+        clone = self.clone("Work/app")
+        before = self.head(clone)
+        self.moved()
+        self.found()
+        self.assertEqual(self.head(clone), before)
+        self.assertEqual(json.loads(self.out.getvalue())[0]["at"], before)
+        self.assertEqual(self.head_reads, [])
+
+
+class Plugins(CopiesCase):
+    def calls(self):
+        return self.omarchy_calls.read_text().splitlines() if self.omarchy_calls.exists() else []
+
+    def test_a_plugin_copy_updates_through_omarchy_and_counts_by_its_head(self):
+        plugin = self.plugin()
+        head = self.moved()
+        with mock.patch.dict(os.environ, {"OMARCHY_EXIT": "1"}):  # the shell's reload failed: the copy still moved
+            self.assertEqual(self.update(), [])
+        self.assertEqual(self.calls(), ["plugin update me.app --yes"])
+        self.assertEqual(self.head(plugin), head)
+        self.assertEqual(self.record(plugin)["state"], "updated")
+        self.assertIn("me/app: updated ~/.config/omarchy/plugins/me.app", self.said)
+
+    def test_a_plugin_omarchy_does_not_move_is_left_alone_with_its_last_error(self):
+        plugin = self.plugin()
+        before = self.head(plugin)
+        self.moved()
+        with mock.patch.dict(os.environ, {"OMARCHY_SKIP": "yes"}):
+            self.update()
+        self.assertEqual(self.head(plugin), before)
+        record = self.record(plugin)
+        self.assertEqual(record["state"], "left-alone")
+        self.assertEqual(record["reason"], "omarchy-plugin-update: cannot fast-forward 'me.app'; you have local changes")
+
+    def test_a_plugin_at_the_head_is_not_asked_to_update(self):
+        self.plugin()
+        self.update()
+        self.assertEqual(self.calls(), [])
+
+    def test_a_plugin_whose_name_omarchy_would_refuse_is_left_alone(self):
+        plugin = self.plugin("-bad")
+        self.moved()
+        self.update()
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.record(plugin)["state"], "left-alone")
+
+    def test_one_laptop_no_setup_two_copies_updated(self):
+        plugin, clone = self.plugin(), self.clone("Work/app")
+        head = self.moved()
+        self.assertEqual(self.main("updates", "now", "--fork", "me/app"), 0, self.out.getvalue())
+        self.assertEqual((self.head(plugin), self.head(clone)), (head, head))
+        self.main("status", "--json")
+        fork = next(f for f in json.loads(self.out.getvalue())["forks"] if f["slug"] == "me/app")
+        self.assertEqual([c["state"] for c in fork["copies"]["copies"]], ["updated", "updated"])
+        self.assertEqual(fork["copies"]["head"], head)
+        self.assertEqual(fork["needsYou"], [])
+
+
+class Command(CopiesCase):
+    def test_the_update_command_runs_in_each_updated_copy_and_its_output_is_logged(self):
+        self.assertEqual(self.main("set", "me/app", "update-command", "pwd; echo built"), 0, self.err.getvalue())
+        self.assertEqual(json.loads(self.out.getvalue())["updateCommand"], "pwd; echo built")
+        clone, current = self.clone("Work/app"), self.clone("Work/later")
+        self.moved()
+        self.git("pull", "-q", cwd=current)  # already at the head when the step comes: nothing to rebuild
+        self.update()
+        self.assertEqual(self.record(clone)["command"], "ok")
+        self.assertIsNone(self.record(current)["command"])
+        log = self.log()
+        self.assertIn(f"{clone}\nbuilt", log)
+        self.assertNotIn(str(current), log)
+        self.update()  # nothing moved: the command doesn't run again
+        self.assertEqual(self.log(), log)
+
+    def test_a_failing_or_slow_update_command_is_recorded_on_the_copy_and_does_not_need_the_user(self):
+        self.main("set", "me/app", "update-command", "exit 3")
+        clone = self.clone("Work/app")
+        self.moved()
+        self.assertEqual(self.update(), ["me/app: ~/Work/app: update command failed (exit 3)"])
+        self.assertEqual((self.record(clone)["state"], self.record(clone)["command"]), ("updated", "update command failed (exit 3)"))
+        self.main("set", "me/app", "update-command", "sleep 5")
+        self.moved()
+        with mock.patch.object(copies, "COMMAND_TIMEOUT", 0.5):
+            self.update()
+        self.assertEqual(self.record(clone)["command"], "update command timed out")
+        self.main("status", "--json")
+        fork = next(f for f in json.loads(self.out.getvalue())["forks"] if f["slug"] == "me/app")
+        self.assertEqual(fork["needsYou"], [])
+
+    def test_the_update_command_is_one_line_and_none_removes_it(self):
+        self.assertEqual(self.main("set", "me/app", "update-command", "make\ninstall"), 2)
+        self.main("set", "me/app", "update-command", "make install")
+        self.assertEqual(config.load()["forks"]["me/app"]["updateCommand"], "make install")
+        self.assertEqual(self.main("set", "me/app", "update-command", "none"), 0)
+        self.assertNotIn("updateCommand", config.load()["forks"]["me/app"])
+        self.assertEqual(self.main("set", "me/other", "update-command", "make"), 2)
+
+
+class Switch(CopiesCase):
+    def test_turned_off_no_copy_is_touched(self):
+        clone = self.clone("Work/app")
+        before = self.head(clone)
+        self.assertEqual(self.main("updates", "off"), 0)
+        self.assertEqual(json.loads(self.out.getvalue())["enabled"], False)
+        self.moved()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.head(clone), self.head_reads), (before, []))
+        self.main("updates", "on")
+        self.assertNotIn("enabled", config.load()["updates"])
+
+    def test_a_run_updates_the_copies_after_tending_the_forks(self):
+        clone = self.clone("Work/app")
+        head = self.moved()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.head(clone), head)
+        self.assertEqual(self.said[-1], "me/app: updated ~/Work/app")
+
+    def test_a_dry_run_touches_no_copy(self):
+        clone = self.clone("Work/app")
+        before = self.head(clone)
+        self.moved()
+        self.run_forks(dry=True)
+        self.assertEqual(self.head(clone), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
