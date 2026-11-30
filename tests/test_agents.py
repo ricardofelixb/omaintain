@@ -25,6 +25,17 @@ from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
 
+
+def user_manager() -> bool:
+    """Whether a unit can be started here, as the timer's runs start agents."""
+    try:
+        return subprocess.run(["systemd-run", "--user", "--wait", "--quiet", "--collect", "true"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+USER_MANAGER = user_manager()
+
 # Commands set-agent takes: every placeholder an argument of a program or a redirection's file.
 ACCEPTED = (
     "my-job {prompt} {files} {pr} {fork}",
@@ -184,6 +195,7 @@ class Agents(SyncCase):
         ((args, _),) = calls
         argv = args[0]
         self.assertEqual(argv[:3], ["systemd-run", "--user", "--collect"])
+        self.assertIn("--expand-environment=no", argv[: argv.index("env")])  # its ${...} are the shell's, not systemd's
         self.assertIn(f"--working-directory={self.base}", argv)
         self.assertIn(f"--property=StandardOutput=truncate:{log}", argv)
         self.assertIn("--setenv=GIT_AUTHOR_NAME", argv)
@@ -438,7 +450,16 @@ class Choice(SyncCase):
     def test_a_plain_shell_command_resolves_and_pushes_a_scratch_conflict(self):
         """The custom command proven end to end on the bare repos: the engine claims, the command it would start runs
         as started (its cwd and env), gets each value as one argument, merges upstream and pushes the branch."""
+        self.scratch_conflict(lambda argv, kwargs: ["/bin/sh", "-c", argv[2]])
+
+    @unittest.skipUnless(USER_MANAGER, "no systemd user manager to start a unit in")
+    def test_a_scheduled_run_starts_the_scratch_command_in_a_unit_of_its_own(self):
+        """As a timer's run does: through systemd-run, whose own expansion of ${...} would empty each value."""
+        self.scratch_conflict(lambda argv, kwargs: [argv[0], "--wait", *argv[1:]], under_systemd=True)
+
+    def scratch_conflict(self, run_as, under_systemd=False):
         self.login_shell()
+        os.environ["SHELL"] = "/bin/sh" if under_systemd else os.environ["SHELL"]  # the unit's PATH, not the fixture's
         names = ("$(touch pwned)", "a'b.md", "two words.md")
         script = (
             'p=$1 c=$2 b=$3; shift 3; cd "$c" || exit 1; printf "%s\\0" "$p" "$c" "$b" "$@" > "$p.args"; '
@@ -448,9 +469,11 @@ class Choice(SyncCase):
         command = f"sh -c '{script}' resolve {{prompt}} {{checkout}} {{branch}} {{files}}"
         self.assertEqual(self.main("set-agent", "--custom", command), 0, self.err)
         self.conflict(*names)
-        self.assertEqual(self.run_forks(), [])
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": "run" if under_systemd else ""}):
+            self.assertEqual(self.run_forks(), [])
         ((argv, kwargs),) = self.spawned
-        done = subprocess.run(["/bin/sh", "-c", argv[0][2]], cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, text=True)
+        self.assertEqual(argv[0][0], "systemd-run" if under_systemd else os.environ["SHELL"])
+        done = subprocess.run(run_as(argv[0], kwargs), cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
         prompt, checkout = self.agent_dir() / "me-app.prompt.md", self.agent_dir() / "me-app"
         got = Path(f"{prompt}.args").read_text().split("\0")[:-1]

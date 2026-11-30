@@ -463,7 +463,8 @@ def start(
             # on a command line; the user manager's own CI, which `env -u` removes, never reaches the agent
             sets = [f"--setenv={k}" for k in env if SETENV.match(k) and k != "CI"]
             argv = [
-                "systemd-run", "--user", "--collect", "--quiet", f"--working-directory={where}",
+                # systemd would expand the command's ${...} itself, emptying the values the shell is to read there
+                "systemd-run", "--user", "--collect", "--quiet", "--expand-environment=no", f"--working-directory={where}",
                 f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets, "env", "-u", "CI", *argv,
             ]  # fmt: skip
         with open(log, "a") as out:
