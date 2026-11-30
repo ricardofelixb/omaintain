@@ -2,7 +2,7 @@ story_id: e01s03
 title: Fork state in the panel and sync now
 spec: e01s03-fork-state-and-sync-now.md
 repo: omarchy-fork-maintenance
-status: failing
+status: passing
 bcps: 3
 tasks:
   - id: 1
@@ -31,12 +31,12 @@ tasks:
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: Live status on this machine carries the per fork state
     verify: ./omarchy-fork-maintenance status --json | jq -e '.forks | map(select(.enabled)) | all(has("behind") and has("pr") and has("needsYou"))'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
