@@ -19,12 +19,14 @@ from test_settings import SettingsCase
 
 URL = "https://github.com/me/app.git"
 # Omarchy's own command as far as a copy is concerned: what it was asked, then its fetch and fast-forward of origin's
-# HEAD; it exits $OMARCHY_EXIT afterwards, as when the shell can't be told to reload.
+# HEAD; it exits $OMARCHY_EXIT afterwards, as when the shell can't be told to reload. With $OMARCHY_INVALID it rolls
+# back as Omarchy does when the new version fails validation: `reset --hard ORIG_HEAD`, local changes and all.
 OMARCHY = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$OMARCHY_CALLS"
 [ "$OMARCHY_SKIP" = yes ] && { echo "omarchy-plugin-update: cannot fast-forward '$3'; you have local changes" >&2; exit 1; }
 dir="$HOME/.config/omarchy/plugins/$3"
 git -C "$dir" fetch -q origin HEAD && git -C "$dir" merge -q --ff-only FETCH_HEAD || exit 1
+[ "$OMARCHY_INVALID" = yes ] && { git -C "$dir" reset -q --hard ORIG_HEAD; echo "omarchy-plugin-update: update of '$3' failed validation; rolled back" >&2; exit 1; }
 exit "${OMARCHY_EXIT:-0}"
 """
 
@@ -301,6 +303,18 @@ class Plugins(CopiesCase):
         record = self.record(plugin)
         self.assertEqual(record["state"], "left-alone")
         self.assertEqual(record["reason"], "omarchy-plugin-update: cannot fast-forward 'me.app'; you have local changes")
+
+    def test_a_plugin_with_local_changes_is_left_alone_so_omarchys_rollback_cannot_wipe_them(self):
+        plugin = self.plugin()
+        before = self.head(plugin)
+        (plugin / "README").write_text("mine\n")
+        self.moved()  # touches another file, so Omarchy's fast-forward would go through
+        with mock.patch.dict(os.environ, {"OMARCHY_INVALID": "yes"}):
+            self.update()
+        self.assertEqual(self.omarchy_called(), [])
+        self.assertEqual((plugin / "README").read_text(), "mine\n")
+        self.assertEqual(self.head(plugin), before)
+        self.assertEqual((self.record(plugin)["state"], self.record(plugin)["reason"]), ("left-alone", "uncommitted changes"))
 
     def test_a_plugin_at_the_head_is_not_asked_to_update(self):
         self.plugin()

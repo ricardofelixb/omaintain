@@ -186,6 +186,9 @@ def update_plugin(copy: Dict[str, Any], head: str) -> Tuple[str, str]:
     name = os.path.basename(copy["path"])
     if not PLUGIN_ID.match(name) or ".." in name:
         return "left-alone", "not a plugin id Omarchy accepts"
+    # Omarchy rolls back a version that fails its validation with `reset --hard`, which would take the user's changes.
+    if out(copy["path"], "status", "--porcelain", "--untracked-files=no"):
+        return "left-alone", "uncommitted changes"
     try:
         done = subprocess.run(["omarchy", "plugin", "update", name, "--yes"], stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=PLUGIN_TIMEOUT, check=False)  # fmt: skip
