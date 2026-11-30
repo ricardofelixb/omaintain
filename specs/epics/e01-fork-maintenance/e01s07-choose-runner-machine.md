@@ -99,11 +99,11 @@ remove the entry and leave the copy where it is, since its editor is no part of 
 editor left open across them saves to a file nothing watches or sends, so it can change neither another runner's
 instructions nor this machine's, and what it saved stays in that file. A digest beside the copy says which text of it
 the runner has, written at the fetch and after each save that arrived; `runner use` names in its last line an open
-copy that says something else, as after a save to an unreachable runner, so no edit is lost to a switch. `runner use`
-also removes the closed copies whose runner has what they say and that were last saved over a week ago, moving each
-folder aside and looking at it again first; a copy its runner did not get is never removed. (The first design
-copied to the local override path, which every editor shared; the second refreshed an open copy from the runner,
-which could write over a save; the third removed the copies at each choice, which could remove a save under way.)
+copy that says something else, as after a save to an unreachable runner, so no edit is lost to a switch. The engine
+never removes a closed copy: nothing tells it that no editor can still write to one, by its path or through a file it
+keeps open, so the user deletes the folders under `edit/`. (The first design copied to the local override path, which
+every editor shared; the second refreshed an open copy from the runner, which could write over a save; the third
+removed the copies at each choice and the fourth a week after their last save, each of which could remove a save.)
 
 #### ADDED: R5 Panel
 

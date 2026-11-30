@@ -231,8 +231,8 @@ back to that runner. Choosing "Edit instructions" again opens that same copy as 
 save to it is lost. This machine's own instructions are left as they are. Choosing a machine or resetting the
 instructions closes that copy and leaves the file where it is: an editor still open on it saves to a file nothing
 sends, so choose "Edit instructions" again afterwards. When the runner did not get what the copy says, as when it was
-unreachable, choosing a machine names the file. A closed copy is removed at a later choice of a machine, once its
-runner has what it says and it was not saved for a week; one its runner did not get is never removed. A switch
+unreachable, choosing a machine names the file. The plugin never removes a closed copy, as it can't tell when
+its editor is done with it: delete the folders under `edit/` yourself when no editor is open on them. A switch
 waits for a save that is on its way to the runner, and a reset that a switch overtook is refused. The bar badge of a
 remote runner is read when the panel opens and once per run interval.
 

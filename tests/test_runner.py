@@ -568,12 +568,12 @@ class Instructions(RunnerCase):
 
     def test_a_save_while_a_machine_is_being_chosen_stays_in_its_file(self):
         opened = self.edit_on("vps", self.vps, "theirs\n")
-        for step in ("save", "forget_idle"):  # the editor is no part of the lock: it saves whenever it does
-            with self.subTest(step=step):
+        for after in (False, True):  # the editor is no part of the lock: it saves whenever it does
+            with self.subTest(after=after):
                 self.assertEqual(self.use("vps"), 0, self.err.getvalue())
                 opened = self.edit()
-                text = f"saved just before the {step} of the switch\n"
-                self.meanwhile(step, lambda: self.editor_saves(opened, text))
+                text = f"saved just {'after' if after else 'before'} the choice was written\n"
+                self.meanwhile("save", lambda: self.editor_saves(opened, text), after=after)
                 self.assertEqual(self.use("local"), 0, self.err.getvalue())
                 self.assertEqual(opened.read_text(), text)
                 self.assertEqual(self.panel_sends(), 1)  # the save the panel saw: told that it reached no runner
@@ -588,39 +588,17 @@ class Instructions(RunnerCase):
         self.assertNotIn("edit", self.out.getvalue())
         self.assertEqual(opened.read_text(), "theirs, edited\n")  # an editor may still be on it
 
-    def test_choosing_a_machine_removes_only_the_copies_no_editor_is_on_and_their_runner_has(self):
-        def closed(text, sent=True):
-            opened = self.edit_on("vps", self.vps, "theirs\n")
-            self.editor_saves(opened, text)
-            if sent:
-                self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
-            return opened
-
-        gone, fresh = closed("sent long ago\n"), closed("sent this week\n")
-        unsent, still_open = closed("never sent\n", sent=False), closed("open at this choice\n")
-        self.aged(gone, 8), self.aged(fresh, 6), self.aged(unsent, 400), self.aged(still_open, 8)
-        self.assertEqual(self.use("local"), 0, self.err.getvalue())
-        self.assertFalse(gone.parent.exists())
-        self.assertEqual(sorted(os.listdir(runner.edit_dir())),
-                         sorted(path.parent.name for path in (fresh, unsent, still_open)))
-        self.assertEqual(unsent.read_text(), "never sent\n")
-        self.assertEqual(self.use("local"), 0, self.err.getvalue())  # the next choice: no copy is open now
-        self.assertFalse(still_open.parent.exists())
-
-    def test_a_save_while_an_old_copy_is_being_removed_is_kept(self):
-        opened = self.edit_on("vps", self.vps, "theirs\n")
-        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+    def test_an_editor_that_kept_a_closed_copy_open_still_saves_to_it_after_any_choice(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")  # which vps has, so nothing is left to send
         self.aged(opened, 8)
-        real = os.rename
-
-        def rename(old, new):  # the editor saves as the folder is moved aside, before the second look at it
-            real(old, new)
-            if Path(old) == opened.parent:
-                (Path(new) / opened.name).write_text("saved after eight days\n")
-
-        with mock.patch.object(os, "rename", rename):
-            self.assertEqual(self.use("local"), 0, self.err.getvalue())
-        self.assertEqual(opened.read_text(), "saved after eight days\n")
+        with open(opened, "r+") as held:  # an editor that writes through the file it opened, not by its path
+            for target in ("local", "vps", "local"):
+                self.assertEqual(self.use(target), 0, self.err.getvalue())
+            held.write("saved through the open file\n")
+            held.flush()
+            os.fsync(held.fileno())
+        self.assertEqual(opened.read_text(), "saved through the open file\n")
+        self.assertEqual(os.listdir(runner.edit_dir()), [opened.parent.name])
 
     def test_a_new_runner_gets_this_machines_own_instructions_not_the_old_runners(self):
         Path(agents.user_instructions()).write_text("mine\n")

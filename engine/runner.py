@@ -16,12 +16,10 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 from engine import agents, config, github, schedule, tailnet
@@ -31,8 +29,6 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliv
 UNREACHABLE = 255  # what ssh exits with when it can't connect
 STALE = 97  # what a forwarded call exits with when the runner's engine is not this one's version
 MIN_PYTHON = (3, 9)
-EDITED = "fork-conflicts.md"  # a copy of a runner's instructions open for editing, in its folder
-IDLE = 7 * 24 * 3600  # seconds since its last save after which no editor is taken to be on a copy
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 FOLDER = f'"$HOME/.local/share/{config.NAME}"'  # the installed copy there, wherever that machine's home is
 ENTRY = f'"$HOME/.local/share/{config.NAME}/{config.NAME}"'
@@ -185,47 +181,13 @@ def sent(path: str) -> bool:
         return False
 
 
-def idle(folder: str) -> bool:
-    """Whether the copy in this folder can go: its runner has what it says, and it was last written too long ago for
-    an editor to be on it still."""
-    path = os.path.join(folder, EDITED)
-    try:
-        return time.time() - os.path.getmtime(path) > IDLE and sent(path)
-    except OSError:
-        return False
-
-
-def forget_idle(but: str) -> None:
-    """Remove the copies that can go, but for one folder. The editors on them are no part of the lock, so a folder is
-    moved aside and looked at again before it goes: a save meanwhile shows there, or fails in its editor."""
-    try:
-        names = os.listdir(edit_dir())
-    except OSError:
-        return
-    for name in names:
-        folder = os.path.join(edit_dir(), name)
-        if folder == but or not idle(folder):
-            continue
-        aside = f"{folder}.gone"
-        try:
-            os.rename(folder, aside)
-        except OSError:
-            continue
-        if idle(aside):
-            shutil.rmtree(aside, ignore_errors=True)
-        else:
-            with contextlib.suppress(OSError):
-                os.rename(aside, folder)
-
-
 def choose(target: str) -> str:
-    """A new choice of a runner, saved. The copy open for editing is closed and left where it is, as an editor may
-    save to it at any time: its path is returned when it says what its runner does not have, as when the runner was
-    unreachable or the choice came before the panel sent it, '' otherwise. Older copies that can go are removed."""
+    """A new choice of a runner, saved. The copy open for editing is closed and left where it is for good, as nothing
+    says when its editor is done with it: its path is returned when it says what its runner does not have, as when
+    the runner was unreachable or the choice came before the panel sent it, '' otherwise."""
     with session():
         path = editing()
         save(target)
-        forget_idle(os.path.dirname(path))
         return path if path and not sent(path) else ""
 
 
@@ -452,7 +414,7 @@ def pull_instructions(target: str) -> str:
         path = editing()
         if not path:  # else another edit opened one meanwhile
             os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
-            path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), EDITED)
+            path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
             text = out.split("\n\n", 1)[1] if "\n\n" in out else ""
             agents.write_private(path, text)
             mark_sent(path, text.encode())
