@@ -46,6 +46,7 @@ Panel {
   property bool resetReview: false  // the reset asked for is of the reviewer's instructions
   property string copiesSlug: ""  // the fork whose copies are listed one by one
   property bool foldersEditing: false
+  property bool addingMachine: false  // "Add a machine" open: the tailnet's peers and an ssh host field
   property string findingsText: ""  // the review findings on show in their popup; empty while it is closed
 
   // A role's model and effort, under its harness: lists of what the harness offers, a typed model where it lists none,
@@ -437,17 +438,18 @@ Panel {
                 }
 
                 Button {
-                  visible: Model.copiesText(forkRow.modelData) !== ""
-                  text: Model.copiesText(forkRow.modelData)
+                  visible: Model.copiesText(forkRow.modelData, forks.localCopies) !== ""
+                  text: Model.copiesText(forkRow.modelData, forks.localCopies)
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   fontSize: Style.font.caption
-                  tooltipText: "This fork's copies on the machine that runs the maintenance, at its last update"
+                  tooltipText: forks.remote ? "This fork's copies on this machine, at its last update"
+                    : "This fork's copies on the machine that runs the maintenance, at its last update"
                   onClicked: root.copiesSlug = root.copiesSlug === forkRow.modelData.slug ? "" : forkRow.modelData.slug
                 }
 
                 Repeater {
-                  model: root.copiesSlug === forkRow.modelData.slug ? Model.copyRows(forkRow.modelData, Quickshell.env("HOME")) : []
+                  model: root.copiesSlug === forkRow.modelData.slug ? Model.copyRows(forkRow.modelData, Quickshell.env("HOME"), forks.localCopies) : []
 
                   Text {
                     required property var modelData
@@ -789,6 +791,154 @@ Panel {
               width: updatesSection.width
               text: forks.updatesNote
               color: forks.updatesFailed ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Other machines"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            RowLayout {
+              width: updatesSection.width
+              spacing: Style.space(8)
+
+              Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: "Also keep machines without the plugin updated (they need python3, git and ssh)"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Button {
+                text: root.addingMachine ? "Done" : "Add a machine"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                tooltipText: "The runner updates its copies of the forks over ssh after each merge; nothing is installed there"
+                Layout.alignment: Qt.AlignTop
+                onClicked: {
+                  root.addingMachine = !root.addingMachine
+                  if (root.addingMachine)
+                    forks.loadPeers()
+                }
+              }
+            }
+
+            Flow {
+              visible: root.addingMachine
+              width: updatesSection.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.addingMachine ? Model.peerChoices(forks.peers, forks.runner, forks.updates) : []
+
+                Button {
+                  required property var modelData
+                  text: modelData.name + " · " + modelData.os + (modelData.online ? "" : " · offline")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  enabled: forks.otherBusy === ""
+                  tooltipText: "Check " + modelData.target + " over ssh, add it and update its copies now"
+                  onClicked: forks.changeMachine("add", modelData.target)
+                }
+              }
+            }
+
+            RowLayout {
+              visible: root.addingMachine
+              width: updatesSection.width
+              spacing: Style.space(8)
+
+              TextField {
+                id: otherHostField
+                Layout.fillWidth: true
+                placeholderText: "ssh host (user@host)"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                onAccepted: if (text.trim() !== "") forks.changeMachine("add", text.trim())
+              }
+
+              Button {
+                text: "Add"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                enabled: forks.otherBusy === "" && otherHostField.text.trim() !== ""
+                tooltipText: "Check this ssh host, add it and update its copies now"
+                onClicked: forks.changeMachine("add", otherHostField.text.trim())
+              }
+            }
+
+            Repeater {
+              model: Model.otherMachineRows(forks.updates, Date.now())
+
+              ColumnLayout {
+                id: otherRow
+                required property var modelData
+                width: updatesSection.width
+                spacing: Style.space(1)
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: otherRow.modelData.target + " · " + otherRow.modelData.line
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+
+                  Button {
+                    text: "Remove"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    enabled: forks.otherBusy === ""
+                    tooltipText: "Stop keeping " + otherRow.modelData.target + " updated; its copies stay as they are"
+                    Layout.alignment: Qt.AlignTop
+                    onClicked: forks.changeMachine("remove", otherRow.modelData.target)
+                  }
+                }
+
+                Repeater {
+                  model: otherRow.modelData.rows
+
+                  Text {
+                    required property var modelData
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: modelData.text
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.otherNote !== ""
+              width: updatesSection.width
+              text: forks.otherNote
+              color: forks.otherFailed ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
