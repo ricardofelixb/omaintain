@@ -17,6 +17,8 @@ SIGN_IN = "Sign in to GitHub with gh to see your forks."
 INSTALL = "Install the GitHub CLI (gh) to see your forks."
 OLD_GH = f"Update the GitHub CLI (gh) to {MIN_GH} or newer; this one can't say who is signed in."
 FIELDS = "nameWithOwner,parent,defaultBranchRef,isArchived"
+HEADS_PAGE = 50  # forks per GraphQL read of their tips
+HEAD_FIELDS = "defaultBranchRef { target { oid } } parent { defaultBranchRef { name target { oid } } }"
 
 
 def redact(text: str) -> str:
@@ -82,6 +84,34 @@ def login() -> Tuple[str, str, str]:
     except (ValueError, KeyError, TypeError, AttributeError):
         return "error", "", redact(last(out))[:300] or "gh did not say who is signed in."
     return ("ok", active[0], "") if active else ("logged-out", "", SIGN_IN)
+
+
+def heads(slugs: Sequence[str]) -> Dict[str, Tuple[str, str, str]]:
+    """Each fork's default branch tip, with its upstream's default branch and that branch's tip, by slug: one GraphQL
+    read per HEADS_PAGE forks. A fork GitHub can't resolve is left out, and is read on its own; gh then exits 1 but
+    prints the answer for the others first, so the answer is read up to its end."""
+    found: Dict[str, Tuple[str, str, str]] = {}
+    for start in range(0, len(slugs), HEADS_PAGE):
+        page = slugs[start : start + HEADS_PAGE]
+        aliases = " ".join(
+            f"r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ {HEAD_FIELDS} }}"
+            for i, (owner, _, name) in enumerate(slug.partition("/") for slug in page)
+        )
+        code, out = account("api", "graphql", "-f", f"query={{ {aliases} }}", json_out=True)
+        try:
+            data = json.JSONDecoder().raw_decode(out)[0]["data"] if out.startswith("{") else None
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for i, slug in enumerate(page):
+            try:
+                repo = data[f"r{i}"]
+                theirs = repo["parent"]["defaultBranchRef"]
+                found[slug] = (repo["defaultBranchRef"]["target"]["oid"], theirs["name"], theirs["target"]["oid"])
+            except (KeyError, TypeError):
+                continue
+    return found
 
 
 def fork_list(enabled: Sequence[str]) -> Dict[str, Any]:

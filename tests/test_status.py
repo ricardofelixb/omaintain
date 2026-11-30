@@ -70,6 +70,44 @@ class Behind(StatusCase):
         self.gh.behind = None
         self.assertIsNone(self.fork()["behind"])
 
+    def compares(self):
+        return len([c for c in self.gh.calls if c[0] == "api" and "/compare/" in c[1] and ".ahead_by" in c])
+
+    def test_a_count_holds_until_the_fork_or_upstream_moves(self):
+        self.gh.behind = 12
+        self.assertEqual((self.fork()["behind"], self.compares()), (12, 1))
+        self.gh.behind = 99  # what a compare would say now; the tips didn't move, so none is made
+        self.assertEqual((self.fork()["behind"], self.compares()), (12, 1))
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.gh.behind = 13
+        self.assertEqual((self.fork()["behind"], self.compares()), (13, 2))
+        self.commit_to(self.origin, "b.txt", "2")
+        self.gh.behind = 0
+        self.assertEqual((self.fork()["behind"], self.compares()), (0, 3))
+
+    def test_a_failed_count_is_made_again(self):
+        self.gh.behind = None
+        self.assertIsNone(self.fork()["behind"])
+        self.gh.behind = 4
+        self.assertEqual((self.fork()["behind"], self.compares()), (4, 2))
+
+    def test_without_the_tips_every_fork_is_compared_and_none_kept(self):
+        self.heads_down = True
+        self.gh.behind = 5
+        self.assertEqual(self.fork()["behind"], 5)
+        self.gh.behind = 6
+        self.assertEqual((self.fork()["behind"], self.compares()), (6, 2))
+        self.assertIn(("api", "repos/up/app", "--jq", ".default_branch"), self.gh.calls)
+
+    def test_one_read_gets_the_tips_of_every_fork_and_one_github_cant_resolve_is_read_on_its_own(self):
+        self.listing.append(repo_entry("me/off", "up/off"))
+        self.answer()
+        self.assertEqual(len([c for c in self.account_calls if c[:2] == ("api", "graphql")]), 1)
+        self.assertNotIn(("api", "repos/up/app", "--jq", ".default_branch"), self.gh.calls)
+        self.assertIn(("api", "repos/up/off", "--jq", ".default_branch"), self.gh.calls)
+        self.answer()
+        self.assertEqual(len([c for c in self.gh.calls if "repos/me/app/compare/" in c[1]]), 1)
+
     def test_a_switched_off_fork_says_only_how_far_behind_it_is(self):
         config.set_enabled("me/off", True)
         config.set_enabled("me/off", False)
