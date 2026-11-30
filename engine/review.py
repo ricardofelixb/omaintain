@@ -227,7 +227,14 @@ def summary() -> Dict[str, Any]:
         whose = agents.instructions_in_use(review=True)[0]
     except (OSError, ValueError):
         whose = "user"
-    return {**held, "agent": held["agent"] or None, "instructions": whose}
+    try:
+        runs = held["agent"] or config.agent()  # the same agent as the resolver runs with its model and effort
+    except config.ConfigError:
+        runs = held["agent"]
+    return {
+        **held, "agent": held["agent"] or None, "instructions": whose, "model": runs.get("model"),
+        "effort": runs.get("effort"),
+    }  # fmt: skip
 
 
 # -- files
@@ -352,7 +359,7 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
         os.unlink(done)
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{int(time.time())}")
     found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit)
-    return {**state["run"], **found, "done": done, "log": log, "agent": preset.name}
+    return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
 
 
 def git(where: str, *args: str) -> Tuple[int, str]:

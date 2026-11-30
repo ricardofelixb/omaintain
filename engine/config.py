@@ -128,15 +128,26 @@ def cadence() -> Dict[str, int]:
     }
 
 
+def choice_of(held: Any) -> Dict[str, str]:
+    """An agent's choice as the config holds it: {"preset": id} or {"custom": command}, with its "model" and "effort"
+    when set; {} for none or one held wrong. A model or effort held wrong is left out: the harness's default."""
+    if not isinstance(held, dict):
+        return {}
+    kinds = [kind for kind in ("preset", "custom") if kind in held]
+    if len(kinds) != 1 or not isinstance(held[kinds[0]], str) or not held[kinds[0]]:
+        return {}
+    choice = {kinds[0]: held[kinds[0]]}
+    for key in ("model", "effort"):
+        value = held.get(key)
+        if isinstance(value, str) and value.strip() and len(value) <= 200 and value.isprintable():
+            choice[key] = value
+    return choice
+
+
 def agent() -> Dict[str, str]:
-    """The agent the user chose for all forks: {"preset": id} or {"custom": command}; {} for none, or one the config
-    holds wrong, which leaves the first installed preset."""
-    held = load().get("agent")
-    if isinstance(held, dict) and len(held) == 1:
-        ((kind, value),) = held.items()
-        if kind in ("preset", "custom") and isinstance(value, str) and value:
-            return {kind: value}
-    return {}
+    """The agent the user chose for all forks: {"preset": id} or {"custom": command}, with its "model" and "effort";
+    {} for none, or one the config holds wrong, which leaves the first installed preset."""
+    return choice_of(load().get("agent"))
 
 
 def conventions() -> bool:
@@ -157,13 +168,10 @@ def review() -> Dict[str, Any]:
     held = load().get("review")
     held = held if isinstance(held, dict) else {}
     rounds = held.get("rounds")
-    choice = held.get("agent")
-    ok = isinstance(choice, dict) and len(choice) == 1
-    kind, value = next(iter(choice.items())) if ok else ("", "")
     return {
         "enabled": held.get("enabled") is not False,
         "rounds": rounds if type(rounds) is int and REVIEW_ROUNDS[0] <= rounds <= REVIEW_ROUNDS[1] else DEFAULT_REVIEW_ROUNDS,
-        "agent": {kind: value} if kind in ("preset", "custom") and isinstance(value, str) and value else {},
+        "agent": choice_of(held.get("agent")),
     }
 
 

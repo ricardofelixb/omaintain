@@ -18,6 +18,7 @@ table is updated."""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import shlex
@@ -37,18 +38,43 @@ class Preset(NamedTuple):
     id: str
     name: str
     binary: str  # what the login shell finds it as
-    command: str  # {prompt} is the prompt file, shell-quoted; a custom command has the other PLACEHOLDERS too
+    # {prompt} is the prompt file, shell-quoted, and {flags} where the model's and effort's flags go; a custom command
+    # has the other PLACEHOLDERS instead of {flags}
+    command: str
+    model_flag: str = ""
+    effort_flag: Tuple[str, ...] = ()  # its arguments, {} the level; () when the harness has no effort control
+    efforts: Tuple[str, ...] = ()  # the levels, for the default model and one the listing doesn't give levels of
+    level_suffix: str = ""  # what joins a level to a model id that carries it (pi's ":", agy's "-"); "" for none
+    listing: Tuple[str, ...] = ()  # the command that lists its models, parsed by the parser of its id; () for none
+    suggestions: Tuple[str, ...] = ()  # models to type, without a listing
+    model: str = ""  # the user's choice, "" for the harness's default
+    effort: str = ""
 
 
+LEVELS = ("low", "medium", "high", "xhigh", "max")
 PRESETS = (  # the order they are tried in: the first installed one is the agent
-    Preset("claude", "Claude Code", "claude", "claude -p --dangerously-skip-permissions < {prompt}"),
-    Preset("codex", "Codex", "codex", "codex exec --dangerously-bypass-approvals-and-sandbox - < {prompt}"),
-    Preset("pi", "pi", "pi", 'pi -p "$(cat {prompt})"'),
-    Preset("agy", "Antigravity", "agy", 'agy -p --dangerously-skip-permissions "$(cat {prompt})"'),
-    Preset("gemini", "Gemini", "gemini", 'gemini --yolo -p "$(cat {prompt})"'),
-)
+    Preset(
+        "claude", "Claude Code", "claude", "claude -p --dangerously-skip-permissions{flags} < {prompt}", "--model",
+        ("--effort", "{}"), LEVELS, suggestions=("fable", "opus", "sonnet"),
+    ),
+    Preset(
+        "codex", "Codex", "codex", "codex exec --dangerously-bypass-approvals-and-sandbox{flags} - < {prompt}", "-m",
+        ("-c", 'model_reasoning_effort="{}"'), LEVELS, listing=("codex", "debug", "models"),
+    ),
+    Preset(
+        "pi", "pi", "pi", 'pi -p{flags} "$(cat {prompt})"', "--model", ("--thinking", "{}"),
+        ("off", "minimal") + LEVELS, ":", ("pi", "--list-models"),
+    ),
+    Preset(
+        "agy", "Antigravity", "agy", 'agy -p --dangerously-skip-permissions{flags} "$(cat {prompt})"', "--model",
+        ("--effort", "{}"), LEVELS, "-", ("agy", "models"),
+    ),
+    Preset("gemini", "Gemini", "gemini", 'gemini --yolo -p{flags} "$(cat {prompt})"', "-m", listing=("gemini", "models")),
+)  # fmt: skip
 CUSTOM = "custom"  # the id of the user's own command
-PLACEHOLDERS = ("prompt", "checkout", "fork", "upstream", "branch", "pr", "files")
+MODEL_LENGTH = 200
+LISTED = 20  # seconds a harness has to list its models
+PLACEHOLDERS = ("prompt", "checkout", "fork", "upstream", "branch", "pr", "files", "model", "effort")
 REVIEW_PLACEHOLDERS = PLACEHOLDERS + ("verdict", "sha")  # the reviewer's: its verdict file, the merge it reviews
 PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}")  # ${NAME} is the shell's
 SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -92,6 +118,142 @@ def installed() -> List[Dict[str, str]]:
     return [{"id": p.id, "name": p.name, "path": paths[p.id]} for p in PRESETS if paths.get(p.id, "").startswith("/")]
 
 
+def preset(id_: str) -> Optional[Preset]:
+    return next((p for p in PRESETS if p.id == id_), None)
+
+
+def model_problem(model: str, what: str = "model name") -> str:
+    """Why a model name (or a custom command's effort) can't be passed, '' when it can: one line of printable text, at
+    most MODEL_LENGTH long."""
+    if not model.strip():
+        return f"the {what} is empty"
+    if len(model) > MODEL_LENGTH:
+        return f"the {what} is longer than {MODEL_LENGTH} characters"
+    if not model.isprintable():
+        return f"the {what} must be one line without control characters"
+    return ""
+
+
+def carries_level(preset_: Preset, model: str) -> bool:
+    """Whether the model id names its own level, as pi's provider/id:high and agy's gemini-4-hydrogen-high do."""
+    suffix = preset_.level_suffix
+    return bool(suffix and model) and any(model.endswith(suffix + level) for level in preset_.efforts)
+
+
+def efforts_for(preset_: Preset, model: str, listed: Optional[List[Dict[str, Any]]] = None) -> List[str]:
+    """The levels the effort may take with this model: those the listing gives for it, else the preset's; none when
+    the harness has no effort control or the model carries its level."""
+    if not preset_.effort_flag or carries_level(preset_, model):
+        return []
+    given = next((m.get("efforts") for m in listed or [] if model and m.get("id") == model), None)
+    return list(given) if given else list(preset_.efforts)
+
+
+def label(preset_: Preset) -> str:
+    """The agent as a run's log names it: its name, model and effort."""
+    return f"{preset_.name} ({preset_.model or 'default model'}, {preset_.effort or 'default effort'})"
+
+
+def parse(parser: str, text: str) -> List[Dict[str, Any]]:
+    """The models a harness's listing names, [] when it names none or isn't what the parser knows."""
+    found: List[Dict[str, Any]] = []
+    if parser == "codex":
+        try:
+            for model in json.loads(text)["models"]:
+                if model.get("visibility") == "hide":
+                    continue  # codex's own helpers, which its picker hides too
+                levels = [level["effort"] for level in model.get("supported_reasoning_levels") or []]
+                found.append({"id": model["slug"], "name": model.get("display_name") or model["slug"], "efforts": levels or None})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return []
+        return [m for m in found if isinstance(m["id"], str) and m["id"] and all(isinstance(e, str) for e in m["efforts"] or [])]
+    lines = text.splitlines()
+    if parser == "pi":
+        header = next((i for i, line in enumerate(lines) if line.split()[:2] == ["provider", "model"]), None)
+        rows = [line.split() for line in lines[header + 1 :]] if header is not None else []
+        found = [{"id": f"{row[0]}/{row[1]}", "name": f"{row[0]}/{row[1]}", "efforts": None} for row in rows if len(row) >= 2]
+    elif parser == "agy":
+        pairs = [line.split("\t", 1) for line in lines if "\t" in line]
+        found = [{"id": id_.strip(), "name": name.strip() or id_.strip(), "efforts": None} for id_, name in pairs if id_.strip()]
+    elif parser == "gemini":
+        found = [{"id": line.split()[0], "name": line.split()[0], "efforts": None} for line in lines if line.strip()]
+    return [m for m in found if not model_problem(m["id"])]
+
+
+def listed_models(preset_: Preset) -> List[Dict[str, Any]]:
+    """The models the harness lists through the login shell, [] when it has no listing or it fails."""
+    if not preset_.listing:
+        return []
+    try:
+        done = subprocess.run(
+            [login_shell(), "-lc", shlex.join(preset_.listing)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            timeout=LISTED, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return parse(preset_.id, done.stdout) if done.returncode == 0 else []
+
+
+def models(id_: str) -> Dict[str, Any]:
+    """`models --json`: the models the harness lists, and the levels of its default model."""
+    preset_ = preset(id_)
+    if preset_ is None:
+        raise Error(f"{id_} is not a preset; they are " + ", ".join(p.id for p in PRESETS))
+    found = listed_models(preset_)
+    return {
+        "preset": id_, "listed": bool(found), "models": found, "efforts": efforts_for(preset_, ""),
+        "suggestions": list(preset_.suggestions), "level_suffix": preset_.level_suffix,
+    }  # fmt: skip
+
+
+def effort_problem(preset_: Preset, model: str, effort: str) -> str:
+    """Why the effort can't go with this preset and model, '' when it can."""
+    if not preset_.effort_flag:
+        return f"{preset_.name} has no effort control on its command line"
+    if carries_level(preset_, model):
+        return f"the model {model} carries its own level"
+    levels = efforts_for(preset_, model, listed_models(preset_) if model and preset_.id == "codex" else None)
+    if effort not in levels:
+        return f"{effort} is not a level of {preset_.name}" + (f" with {model}" if model else "") + "; choose " + ", ".join(levels)
+    return ""
+
+
+DEFAULT = "default"  # what --model and --effort take to go back to the harness's own
+
+
+def settle(
+    current: Dict[str, str], choice: Optional[Dict[str, str]], model: Optional[str], effort: Optional[str]
+) -> Tuple[Dict[str, str], str]:
+    """A role's choice after the user's change: another harness (`choice`) starts from its defaults, the same one keeps
+    its model and effort; then the model, then the effort, DEFAULT removing either. An effort the new model doesn't
+    offer, or any with a model that carries its level, goes. Returns (the choice, '' or why it is refused)."""
+    held = dict(current)
+    if choice is not None:
+        same = choice and {k: v for k, v in current.items() if k in ("preset", CUSTOM)} == choice
+        held = dict(current) if same else dict(choice)
+    if not held and (model is not None or effort is not None):
+        return held, "choose the agent first"
+    preset_ = preset(held["preset"]) if "preset" in held else None
+    for key, value in (("model", model), ("effort", effort)):
+        if value == DEFAULT:
+            held.pop(key, None)
+        elif value is not None:
+            problem = model_problem(value, "model name" if key == "model" else key)
+            if problem:
+                return held, problem
+            held[key] = value
+    if preset_:
+        if effort not in (None, DEFAULT):
+            problem = effort_problem(preset_, held.get("model", ""), held["effort"])
+            if problem:
+                return held, problem
+        elif "effort" in held and model is not None:
+            listed = listed_models(preset_) if preset_.id == "codex" and held.get("model") else None
+            if held["effort"] not in efforts_for(preset_, held.get("model", ""), listed):
+                held.pop("effort")
+    return held, ""
+
+
 def first() -> Optional[Preset]:
     """The agent: the first installed preset, None when there is none."""
     found = {a["id"] for a in installed()}
@@ -106,13 +268,14 @@ def chosen(choice: Optional[Dict[str, str]] = None, review: bool = False) -> Opt
         problem = custom_problem(choice[CUSTOM], review)
         if problem:
             raise Error(f"the custom agent command can't start: {problem}")
-        return Preset(CUSTOM, "the custom command", "", choice[CUSTOM])
+        custom = Preset(CUSTOM, "the custom command", "", choice[CUSTOM])
+        return custom._replace(model=choice.get("model", ""), effort=choice.get("effort", ""))
     if "preset" in choice:
         found = {a["id"] for a in installed()}
-        preset = next((p for p in PRESETS if p.id == choice["preset"] and p.id in found), None)
-        if not preset:
+        held = next((p for p in PRESETS if p.id == choice["preset"] and p.id in found), None)
+        if not held:
             raise Error(f"the chosen agent {choice['preset']} is not installed")
-        return preset
+        return held._replace(model=choice.get("model", ""), effort="" if not held.effort_flag else choice.get("effort", ""))
     return first()
 
 
@@ -303,8 +466,12 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None, ext
     quoted, a value that isn't known by an empty argument. Braces custom_problem would refuse are left as written.
     `extra` holds the reviewer's own values, {verdict} and {sha}."""
     if preset.id != CUSTOM:
-        return preset.command.replace("{prompt}", shlex.quote(prompt_path))
-    values: Dict[str, Sequence[str]] = {"prompt": [prompt_path]}
+        flags = [preset.model_flag, preset.model] if preset.model else []
+        if preset.effort and preset.effort_flag and not carries_level(preset, preset.model):
+            flags += [part.replace("{}", preset.effort) for part in preset.effort_flag]
+        text = preset.command.replace("{flags}", "".join(" " + shlex.quote(flag) for flag in flags))
+        return text.replace("{prompt}", shlex.quote(prompt_path))
+    values: Dict[str, Sequence[str]] = {"prompt": [prompt_path], "model": [preset.model], "effort": [preset.effort]}
     if facts:
         values.update(
             checkout=[facts.checkout], fork=[facts.slug], upstream=[facts.parent], branch=[facts.branch],
@@ -425,7 +592,10 @@ def summary(found: List[Dict[str, str]]) -> Dict[str, Any]:
         whose = instructions_in_use()[0]
     except (OSError, ValueError):
         whose = "user"  # there, but unreadable: a run says why
-    return {"chosen": choice or None, "installed": found, "instructions": whose}
+    return {
+        "chosen": choice or None, "installed": found, "instructions": whose, "model": choice.get("model"),
+        "effort": choice.get("effort"),
+    }  # fmt: skip
 
 
 def conventions() -> str:

@@ -33,6 +33,7 @@ Panel {
     forks.runStarted = false
     if (!opened) return
     forks.skillsDue = true
+    forks.forgetListings()  // the Agent section lists the roles' models again
     forks.refresh(true)
     forks.loadMachines()
     if (panelFlick) panelFlick.contentY = 0
@@ -44,6 +45,132 @@ Panel {
   property bool resetConfirmOpen: false
   property bool resetReview: false  // the reset asked for is of the reviewer's instructions
   property string findingsText: ""  // the review findings on show in their popup; empty while it is closed
+
+  // A role's model and effort, under its harness: lists of what the harness offers, a typed model where it lists none,
+  // no effort where it has no effort control or the model carries its level; a custom command's {model} and {effort}.
+  component Tuning: ColumnLayout {
+    id: tuning
+    // Inline components don't see the panel's ids: it and its service are handed in.
+    property var service: null
+    property var owner: null
+    property bool forReview: false
+    readonly property var role: tuning.service ? Model.tuningOf(tuning.service.agent, tuning.service.review, forReview) : null
+    readonly property var held: role && role.preset !== "" ? tuning.service.listings[role.preset] : undefined
+    readonly property var listing: typeof held === "object" && held !== null ? held : null
+    readonly property string model: role ? role.model : ""
+    readonly property string effort: role ? role.effort : ""
+    readonly property var levels: Model.effortLevels(listing, model)
+    visible: role !== null
+    spacing: Style.space(4)
+
+    function pick(flag, value, current) {
+      if (value !== (current || Model.DEFAULT)) tuning.service.setTuning(forReview, flag, value)
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      visible: tuning.held === "listing"
+      text: "listing models…"
+      color: tuning.owner.dim
+      font.family: tuning.owner.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+
+    RowLayout {
+      visible: tuning.listing !== null
+      Layout.fillWidth: true
+      spacing: Style.space(8)
+
+      SearchableDropdown {
+        id: modelList
+        visible: tuning.listing !== null && tuning.listing.listed
+        Layout.fillWidth: true
+        label: "Model"
+        fontFamily: tuning.owner.fontFamily
+        value: tuning.model || Model.DEFAULT
+        options: Model.modelOptions(tuning.listing, tuning.model)
+        onChanged: function(value) {
+          tuning.pick("--model", value, tuning.model)
+          modelList.value = Qt.binding(function() { return tuning.model || Model.DEFAULT })
+        }
+      }
+
+      ColumnLayout {
+        visible: tuning.listing !== null && !tuning.listing.listed
+        Layout.fillWidth: true
+        spacing: Style.space(2)
+
+        TextField {
+          Layout.fillWidth: true
+          text: tuning.model
+          placeholderText: "Model name, passed to " + (tuning.role ? tuning.role.name : "") + " as is"
+          color: tuning.owner.foreground
+          font.family: tuning.owner.fontFamily
+          font.pixelSize: Style.font.caption
+          onEditingFinished: if (text.trim() !== tuning.model) tuning.pick("--model", text.trim() || Model.DEFAULT, tuning.model)
+        }
+
+        Flow {
+          Layout.fillWidth: true
+          spacing: Style.space(4)
+
+          Repeater {
+            model: tuning.listing !== null ? tuning.listing.suggestions : []
+
+            Button {
+              required property string modelData
+              text: modelData
+              bordered: tuning.model === modelData
+              foreground: tuning.owner.foreground
+              fontFamily: tuning.owner.fontFamily
+              fontSize: Style.font.caption
+              tooltipText: "Use " + modelData
+              onClicked: tuning.pick("--model", modelData, tuning.model)
+            }
+          }
+        }
+      }
+
+      Dropdown {
+        id: effortList
+        visible: tuning.levels.length > 0
+        label: "Effort"
+        fontFamily: tuning.owner.fontFamily
+        value: tuning.effort || Model.DEFAULT
+        options: Model.effortOptions(tuning.listing, tuning.model)
+        onChanged: function(value) {
+          tuning.pick("--effort", value, tuning.effort)
+          effortList.value = Qt.binding(function() { return tuning.effort || Model.DEFAULT })
+        }
+      }
+    }
+
+    RowLayout {
+      visible: tuning.role !== null && tuning.role.custom
+      Layout.fillWidth: true
+      spacing: Style.space(8)
+
+      TextField {
+        Layout.fillWidth: true
+        text: tuning.model
+        placeholderText: "{model}"
+        color: tuning.owner.foreground
+        font.family: tuning.owner.fontFamily
+        font.pixelSize: Style.font.caption
+        onEditingFinished: if (text.trim() !== tuning.model) tuning.pick("--model", text.trim() || Model.DEFAULT, tuning.model)
+      }
+
+      TextField {
+        Layout.fillWidth: true
+        text: tuning.effort
+        placeholderText: "{effort}"
+        color: tuning.owner.foreground
+        font.family: tuning.owner.fontFamily
+        font.pixelSize: Style.font.caption
+        onEditingFinished: if (text.trim() !== tuning.effort) tuning.pick("--effort", text.trim() || Model.DEFAULT, tuning.effort)
+      }
+    }
+  }
 
   IpcHandler {
     target: root.ipcTarget
@@ -600,6 +727,12 @@ Panel {
               }
             }
 
+            Tuning {
+              service: forks
+              owner: root
+              width: agentSection.width
+            }
+
             Text {
               textFormat: Text.PlainText
               width: agentSection.width
@@ -733,6 +866,23 @@ Panel {
 
                   Item { visible: !reviewerRow.modelData.custom; Layout.fillWidth: true }
                 }
+              }
+
+              Tuning {
+                service: forks
+                owner: root
+                forReview: true
+                width: reviewSection.width
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                width: reviewSection.width
+                text: "A model of another family than the resolver's gives a second opinion"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
               }
 
               Row {
