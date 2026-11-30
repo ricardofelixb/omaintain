@@ -78,8 +78,28 @@ function lastRunText(lastRun, nowMs) {
   return "last run " + (hours < 48 ? hours + " h" : Math.floor(hours / 24) + " d") + " ago"
 }
 
-// What a fork's agent is doing: working on the claimed conflict since a time of day, or stopped. Empty without one.
+// Where a fork's review loop is: the resolver's round, the review's, clean, or why it needs the user. Empty without one.
+function reviewText(fork) {
+  var loop = fork && fork.enabled ? fork.review : null
+  if (!loop || typeof loop.phase !== "string") return ""
+  var round = Number(loop.round) || 1, rounds = Number(loop.rounds) || round
+  if (loop.phase === "claimed" || loop.phase === "resolving") return "agent resolving (round " + round + ")"
+  if (loop.phase === "reviewing") return "reviewing round " + round + " of " + rounds
+  if (loop.phase === "clean") return "review clean, waiting for checks"
+  return String(loop.reason || "the review needs you")
+}
+
+// The findings the review loop kept, for the text popup; empty without any.
+function reviewFindings(fork) {
+  var loop = fork && fork.enabled ? fork.review : null
+  return loop && typeof loop.findings === "string" ? loop.findings : ""
+}
+
+// What a fork's agent is doing: its review loop's line when it has one, else working on the claimed conflict since a
+// time of day, or stopped. Empty without one.
 function agentText(fork) {
+  var loop = reviewText(fork)
+  if (loop) return loop
   var agent = fork && fork.enabled ? fork.agent : null
   if (!agent) return ""
   if (!agent.working) return "agent stopped before resolving the conflicts"
@@ -91,7 +111,8 @@ function agentText(fork) {
 
 // The agent's log when this machine has it: an absolute path of plain characters, which an editor opens.
 function agentLog(fork) {
-  var log = fork && fork.enabled && fork.agent ? String(fork.agent.log || "") : ""
+  var loop = fork && fork.enabled && fork.review ? String(fork.review.log || "") : ""
+  var log = loop || (fork && fork.enabled && fork.agent ? String(fork.agent.log || "") : "")
   return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
 }
 
@@ -139,7 +160,8 @@ function keepState(old, forks) {
   return forks.map(function(fork) {
     var before = known[fork.slug]
     if (fork.needsYou !== undefined || !fork.enabled || !before) return fork
-    return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, agent: before.agent, needsYou: before.needsYou })
+    return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, agent: before.agent, review: before.review,
+                                       needsYou: before.needsYou })
   })
 }
 
@@ -154,6 +176,7 @@ var SETTINGS = [
 
 // What a custom command may hold, as the engine fills them in, shell-quoted.
 var PLACEHOLDERS = "{prompt} prompt file · {checkout} · {fork} · {upstream} · {branch} · {pr} · {files}"
+var REVIEW_PLACEHOLDERS = PLACEHOLDERS + " · {verdict} verdict file · {sha} merge under review"
 
 // The Agent section's choices: each installed preset by its harness, then the custom command; the one a run uses is
 // marked. The engine's answer is untrusted, so only its strings are kept.
@@ -179,6 +202,19 @@ function noAgent(agent) {
   if (!agent) return false
   var found = Array.isArray(agent.installed) ? agent.installed : []
   return found.length === 0 && customCommand(agent) === ""
+}
+
+// The reviewer's choices: the resolver's agent, each installed preset, then the custom command; the one in use marked.
+// `review` is status's review settings, `agent` its agent, for the presets installed.
+function reviewChoices(review, agent) {
+  var chosen = (review && review.agent) || {}
+  var rows = agentChoices({ chosen: chosen, installed: agent && agent.installed })
+  rows.unshift({ id: "same", title: "Same as resolver", hint: "", custom: false, current: !chosen.preset && typeof chosen.custom !== "string" })
+  return rows
+}
+
+function reviewCustom(review) {
+  return customCommand({ chosen: review && review.agent })
 }
 
 function instructionsText(agent) {
@@ -245,6 +281,8 @@ function changeAnswer(exitCode, out, err) {
   try {
     var answer = JSON.parse(String(out))
     if (answer.settings) return { failed: false, note: savedText(answer) }
+    if (typeof answer.rounds === "number" && typeof answer.enabled === "boolean")
+      return { failed: false, note: "Saved: review " + (answer.enabled ? "on, " + plural(answer.rounds, "round") : "off"), review: answer }
     if (typeof answer.conventions === "boolean")
       return { failed: false, note: "Saved: fork conventions " + (answer.conventions ? "on" : "off"), conventions: answer.conventions }
     if (answer.chosen !== undefined)
@@ -273,8 +311,8 @@ function runnerOf(panel) {
 }
 
 // The copy of the runner's instructions open for editing, which the service watches; "" when none is.
-function editingOf(panel) {
-  var path = panel && panel.editing
+function editingOf(panel, review) {
+  var path = panel && (review ? panel.editingReview : panel.editing)
   return runnerOf(panel) !== LOCAL && typeof path === "string" && path.charAt(0) === "/" ? path : ""
 }
 
