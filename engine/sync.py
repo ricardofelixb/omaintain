@@ -341,7 +341,7 @@ class Job:
         agent's PR. For a read that has no clone. None when GitHub can't say."""
         slug = self.fork.slug
         jq = f'[.commits[].commit.message | select(startswith("{CLAIM}"))] | length'  # a count per page
-        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/compare/{self.base}...{sha}", "--jq", jq)
+        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/compare/{self.base}...{sha}", "--jq", jq, json_out=True)
         counts = out.split()
         if code or not counts or not all(count.isdigit() for count in counts):
             return None
