@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import agents, config, github, runner, schedule, skills, status, sync, tailnet  # noqa: E402
+from engine import agents, config, github, review, runner, schedule, skills, status, sync, tailnet  # noqa: E402
 
 
 def parser() -> argparse.ArgumentParser:
@@ -79,7 +79,14 @@ def parser() -> argparse.ArgumentParser:
     instructions.add_argument("action", choices=("show", "edit", "reset", "put"))
     instructions.add_argument("--edited", action="store_true",
                               help="with put: send the runner the copy of its instructions that edit opened")
+    instructions.add_argument("--review", action="store_true", help="the reviewer's instructions, not the conflict's")
     commands.add_parser("set-conventions", allow_abbrev=False, help="recommended fork conventions, on or off").add_argument("value")
+    reviewing = commands.add_parser("set-review", allow_abbrev=False, help="the second agent that reviews the merge")
+    reviewing.add_argument("value", nargs="?", choices=("on", "off"))
+    reviewing.add_argument("--rounds", metavar="N", help="review rounds before the fork needs you, 1 to 5")
+    reviewing.add_argument("--agent", metavar="ID", help="an installed preset, or same for the resolver's agent")
+    reviewing.add_argument("--custom", metavar="COMMAND", help="a command that starts the reviewer")
+    commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
     skills_ = commands.add_parser("skills", allow_abbrev=False, help="the fork-maintenance skill in this machine's harnesses")
     skills_.add_argument("action", choices=("install", "remove", "status"))
     skills_.add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -196,6 +203,43 @@ def choose_conventions(value: str) -> int:
     return 0
 
 
+def choose_review(value: Optional[str], rounds: Optional[str], preset: Optional[str], custom: Optional[str]) -> int:
+    """`set-review`: what is given of the review, checked and saved, answered with what the config holds."""
+    if value is None and rounds is None and preset is None and custom is None:
+        return refuse("say on, off, --rounds, --agent or --custom")
+    if preset is not None and custom is not None:
+        return refuse("choose --agent or --custom, not both")
+    choice: Optional[Dict[str, str]] = None
+    try:
+        if custom is not None:
+            problem = agents.custom_problem(custom, review=True)
+            if problem:
+                return refuse(problem)
+            choice = {"custom": custom}
+        elif preset == "same":
+            choice = {}
+        elif preset is not None:
+            if preset not in {agent["id"] for agent in agents.installed()}:
+                return refuse(f"the chosen agent {preset} is not installed")
+            choice = {"preset": preset}
+        config.set_review(None if value is None else value == "on", whole(rounds), choice)
+        print(json.dumps(config.review()))
+    except (config.ConfigError, OSError) as error:
+        return refuse(str(error))
+    return 0
+
+
+def step(slug: str) -> int:
+    """`step`: what a run's exit wakes: the fork's review loop takes its next step, once the step that may have just
+    started this run (and holds the loop's lock) saved it."""
+    try:
+        review.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
+    except (OSError, ValueError, config.ConfigError) as error:
+        print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True)
+        return 1
+    return 0
+
+
 def manage_skills(action: str, as_json: bool) -> int:
     """`skills`: the fork-maintenance skill in the folders of the harnesses installed on this machine. With --json
     the answer is the state of each after the action, as the panel lists them."""
@@ -215,20 +259,20 @@ def manage_skills(action: str, as_json: bool) -> int:
     return 0
 
 
-def instructions(action: str) -> int:
+def instructions(action: str, review_: bool = False) -> int:
     """`instructions`: edit prints the user's file (a copy of the shipped one at first), reset removes it, show prints
     whose is in use, where, and what it says."""
     try:
         if action == "edit":
-            print(agents.edit_instructions())
+            print(agents.edit_instructions(review_))
         elif action == "reset":
-            agents.reset_instructions()
+            agents.reset_instructions(review_)
         elif action == "put":
-            agents.put_instructions(sys.stdin.read())
+            agents.put_instructions(sys.stdin.read(), review_)
         else:
-            source, path = agents.instructions_in_use()
+            source, path = agents.instructions_in_use(review_)
             print(f"{source}: {path}\n")
-            print(agents.instructions(), end="")
+            print(agents.instructions(review_), end="")
     except (OSError, ValueError) as error:
         return refuse(str(error))
     return 0
@@ -256,7 +300,7 @@ def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
     return 0
 
 
-UPGRADES = ("forks", "status", "set", "set-cadence", "set-agent", "set-conventions", "instructions")  # what the panel runs, from its own checkout
+UPGRADES = ("forks", "status", "set", "set-cadence", "set-agent", "set-conventions", "set-review", "instructions")  # what the panel runs, from its own checkout
 
 
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
@@ -328,6 +372,7 @@ def show_status(as_json: bool) -> int:
     answer = status.build(forks_answer(), sync.load_report())
     if as_json:
         answer["agent"] = agents.summary(agents.installed())
+        answer["review"] = review.summary()
         print(json.dumps(answer))
         return 0
     if answer["state"] != "ok":
@@ -395,7 +440,8 @@ def choose_runner(action: str, target: str) -> int:
     return 0
 
 
-FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "set-conventions", "agents", "status", "run", "instructions")
+FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "set-conventions", "set-review", "agents", "status", "run",
+             "instructions")
 
 
 def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
@@ -405,7 +451,7 @@ def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]
     target = chosen[0]
     if args.command == "instructions" and args.action == "edit":
         try:
-            print(runner.pull_instructions(target))
+            print(runner.pull_instructions(target, args.review))
         except runner.Error as error:
             refuse(str(error))
             return 2 if isinstance(error, runner.Unreachable) else 1
@@ -448,13 +494,17 @@ def main(argv: List[str]) -> int:
         return choose_agent(args.preset, args.custom)
     if args.command == "set-conventions":
         return choose_conventions(args.value)
+    if args.command == "set-review":
+        return choose_review(args.value, args.rounds, args.agent, args.custom)
+    if args.command == "step":
+        return step(args.slug)
     if args.command == "skills":
         return manage_skills(args.action, args.json)
     if args.command == "instructions":
         if args.edited:  # the panel's save of a runner's copy, arriving after this machine became the runner
             refuse("this machine runs the maintenance now: choose Edit instructions again")
             return 1
-        return instructions(args.action)
+        return instructions(args.action, args.review)
     if args.command == "status":
         return show_status(args.json)
     if args.command == "agents":

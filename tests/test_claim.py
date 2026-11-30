@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, seen, sync
+from engine import agents, config, github, review, seen, sync
 from support import load_entry
 from test_sync import SyncCase
 
@@ -27,7 +27,7 @@ CLAIM = "Claim: an agent resolves the conflicts with upstream "
 STUCK = "me/app: upstream sync conflicts in README: the agent didn't resolve them (PR #1)"
 
 
-class Claim(SyncCase):
+class ClaimCase(SyncCase):
     def setUp(self):
         super().setUp()
         self.spawned = []  # (args, kwargs) of each agent started
@@ -39,6 +39,9 @@ class Claim(SyncCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+        config.set_review(enabled=self.REVIEW)
+
+    REVIEW = False  # e01's rules: a claim without `review: on`
 
     def advance(self, hours):
         """The clock `hours` from now. Commits the run makes are dated by the real clock, whatever self.clock says."""
@@ -76,6 +79,12 @@ class Claim(SyncCase):
     def readies(self):
         return [c for c in self.gh.calls if c[:2] == ("pr", "ready")]
 
+    def pushed_a_while_ago(self, head):
+        """This machine saw head when the agent pushed it, long before the clock now."""
+        seen.note("me/app", head, datetime.datetime.now(UTC))
+
+
+class Claim(ClaimCase):
     # -- the claim
 
     def test_a_conflict_is_claimed_with_a_draft_pr_and_an_agent_is_started(self):
@@ -257,10 +266,6 @@ class Claim(SyncCase):
 
     # -- the agent's PR
 
-    def pushed_a_while_ago(self, head):
-        """This machine saw head when the agent pushed it, long before the clock now."""
-        seen.note("me/app", head, datetime.datetime.now(UTC))
-
     def test_the_agents_pr_is_left_alone_while_its_agent_may_still_work(self):
         self.claimed_run()
         head = self.agent_pushes()
@@ -426,6 +431,335 @@ class Claim(SyncCase):
         self.advance(7)
         self.assertEqual(self.run_forks(), [STUCK])
         self.assertEqual((self.readies(), self.merges()), ([], []))  # a draft with only the claim is not readied
+
+
+class ReviewClaim(ClaimCase):
+    """With review on, a second agent reviews the agent's merge, and only a clean review of the head it saw readies
+    the draft; a claim without `review: on` keeps the rules above."""
+
+    REVIEW = True
+
+    def setUp(self):
+        super().setUp()
+        self.comments = []  # the engine's, as the repo's owner
+        self.others = []  # (association, body) of comments by anyone else
+        self.ready_fails = 0  # how many `gh pr ready` calls fail first
+        self.ready_lies = 0  # how many `gh pr ready` calls take yet report a failure
+        self.draft_fails = 0  # how many `gh pr ready --undo` calls fail first
+        self.comment_fails = 0  # how many `gh pr comment` calls fail first
+        fake = self.gh
+
+        def gh(slug, *args, json_out=False):
+            if args[:2] == ("pr", "comment") and self.comment_fails:
+                self.comment_fails -= 1
+                return 1, "HTTP 502: Bad Gateway"
+            if args[:2] == ("pr", "comment"):
+                self.comments.append(args[args.index("--body") + 1])
+                return 0, ""
+            if args[:2] == ("pr", "ready") and "--undo" in args:
+                fake.calls.append(args)
+                if self.draft_fails:
+                    self.draft_fails -= 1
+                    return 1, "HTTP 502: Bad Gateway"
+                self.gh.prs[0]["draft"] = True
+                return 0, ""
+            if args[:2] == ("pr", "ready") and self.ready_lies:  # GitHub took it, the client saw an error
+                fake(slug, *args, json_out=json_out)
+                self.ready_lies -= 1
+                return 1, "connection reset by peer"
+            if args[:2] == ("pr", "ready") and self.ready_fails:
+                fake.calls.append(args)
+                self.ready_fails -= 1
+                return 1, "HTTP 502: Bad Gateway"
+            if args[0] == "api" and any(a.endswith("/issues/1/comments") for a in args):
+                said = [("OWNER", body) for body in self.comments] + self.others
+                return 0, "\n".join(json.dumps(list(pair)) for pair in said)
+            return fake(slug, *args, json_out=json_out)
+
+        patch = mock.patch.object(github, "gh", gh)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def loop(self):
+        return review.load("me/app")
+
+    def reviewing(self):
+        """A claim whose agent pushed its merge, and the run that starts the reviewer; returns the merge."""
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop()["phase"], self.loop()["reviewed"], len(self.spawned)), ("reviewing", head, 2))
+        return head
+
+    def verdict(self, text):
+        (self.agent_dir() / "me-app.verdict.md").write_text(text)
+
+    def test_the_claim_says_review_on_and_the_resolver_is_told_to_leave_the_draft(self):
+        _, claim = self.claimed_run()
+        self.assertEqual(self.git("log", "-1", "--format=%b", claim, cwd=self.origin), "omarchy-fork-maintenance on box\nreview: on")
+        self.assertEqual((self.loop()["claim"], self.loop()["phase"], self.loop()["round"]), (claim, "resolving", 1))
+        self.assertIn(agents.NO_READY, (self.agent_dir() / "me-app.prompt.md").read_text())
+        ((args, _),) = self.spawned
+        self.assertTrue(args[0][2].endswith(f"exec {review.ENTRY} step me/app"), args[0][2])
+        self.assertIn(str(self.agent_dir() / "me-app.resolver-1.done"), args[0][2])
+
+    def test_clean_first_time_readies_the_draft_and_it_merges_once_checks_pass(self):
+        head = self.reviewing()
+        worktree = self.agent_dir() / "me-app.review"
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree), head)
+        self.assertEqual(self.spawned[1][1]["cwd"], str(worktree))
+        self.assertIn("me/app: review round 1 of 3 started with Claude Code", self.said)
+        self.verdict("**VERDICT: clean**\n")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.readies(), [("pr", "ready", "1")])
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+        self.assertEqual((self.loop()["phase"], worktree.exists(), len(self.comments)), ("clean", False, 1))
+
+    def test_findings_go_back_to_the_resolver_in_the_same_clone(self):
+        head = self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
+        self.assertEqual(self.run_forks(), [])
+        checkout = self.agent_dir() / "me-app"
+        self.assertEqual((len(self.spawned), self.spawned[2][1]["cwd"]), (3, str(checkout)))
+        self.assertEqual((self.loop()["phase"], self.loop()["round"], self.loop()["base"]), ("resolving", 2, head))
+        text = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn("# Review findings (round 2)", text)
+        self.assertIn("1. README lost the fork's banner", text)
+        self.assertEqual((self.readies(), self.merges()), ([], []))
+        fixed = self.commit_to(self.origin, "banner.txt", "the fork's banner\n", branch="sync/upstream")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop()["phase"], self.loop()["reviewed"], len(self.spawned)), ("reviewing", fixed, 4))
+        self.assertIn("me/app: review round 2 of 3 started with Claude Code", self.said)
+        self.assertIn("1. README lost the fork's banner", (self.agent_dir() / "me-app.review.prompt.md").read_text())
+
+    def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
+        head = self.reviewing()
+        self.pushed_a_while_ago(head)
+        self.clock = FAR
+        needs = "me/app: the review of the agent's merge needs you: the reviewer gave no verdict"
+        self.assertEqual(self.run_forks(), [needs])
+        self.assertEqual(self.run_forks(), [needs])
+        self.assertEqual((self.readies(), self.merges(), len(self.spawned)), ([], [], 2))
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn("the reviewer gave no verdict", self.comments[0])
+        self.assertIn("me/app: sync PR #1 waits for its review", self.said)
+
+    def test_an_agent_that_never_pushes_starts_no_reviewer(self):
+        self.claimed_run()
+        self.said.clear()
+        self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent stopped without pushing"])
+        self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "no-push"))
+
+    def other_machines_claim(self, body):
+        """Another machine's claim with this body, its draft PR and its agent's merge, ten hours ago; returns the merge."""
+        self.advance(0)
+        theirs = self.conflict()
+        main = self.tip("main")
+        claim = self.git("commit-tree", f"{main}^{{tree}}", "-p", main, "-m", f"{CLAIM}{theirs}", "-m", body, cwd=self.origin)
+        self.git("update-ref", "refs/heads/sync/upstream", claim, cwd=self.origin)
+        self.gh.prs.append({"number": 1, "head": "sync/upstream", "base": "main", "title": sync.TITLE, "draft": True})
+        head = self.agent_pushes()
+        self.pushed_a_while_ago(head)
+        self.gh.runs[head] = ["completed success CI"]
+        self.clock = FAR
+        return head
+
+    def test_a_second_machine_leaves_a_review_on_draft_and_reports_it_under_review(self):
+        self.other_machines_claim("omarchy-fork-maintenance on laptop\nreview: on")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.readies(), self.merges(), self.spawned, self.loop()), ([], [], [], None))
+        self.assertIn("me/app: the sync PR is under review on laptop", self.said)
+        self.assertIn("me/app: sync PR #1 waits for its review on laptop", self.said)
+
+    def test_a_pr_the_user_marked_ready_merges(self):
+        head = self.other_machines_claim("omarchy-fork-maintenance on laptop\nreview: on")
+        self.gh.prs[0]["draft"] = False
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+
+    def test_a_claim_without_the_line_keeps_the_agent_rules(self):
+        self.other_machines_claim("omarchy-fork-maintenance on laptop")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.readies(), [("pr", "ready", "1")])
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_push_after_the_clean_review_goes_back_to_draft_and_merges_only_once_the_user_readies_it(self):
+        head = self.reviewing()
+        del self.gh.runs[head]  # its checks are still going
+        self.verdict("VERDICT: clean\n")
+        self.assertEqual(self.run_forks(), [])
+        self.assertFalse(self.gh.prs[0]["draft"])
+        pushed = self.commit_to(self.origin, "late.txt", "unreviewed\n", branch="sync/upstream")
+        self.gh.runs[pushed] = ["completed success CI"]
+        self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the branch moved during the review"])
+        self.assertEqual((self.merges(), self.gh.prs[0]["draft"], self.loop()["reason"]), ([], True, "moved"))
+        self.gh.prs[0]["draft"] = False  # the user looked and readied it
+        self.run_forks()
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", pushed)])
+
+    def test_another_machine_never_merges_a_push_after_the_clean_review(self):
+        head = self.other_machines_claim("omarchy-fork-maintenance on laptop\nreview: on")
+        claim = self.git("rev-parse", f"{head}^1", cwd=self.origin)
+        self.comments.append(f"clean\n\n{review.mark('clean', claim, head)}")
+        self.gh.prs[0]["draft"] = False
+        pushed = self.commit_to(self.origin, "late.txt", "unreviewed\n", branch="sync/upstream")
+        self.pushed_a_while_ago(pushed)
+        self.gh.runs[pushed] = ["completed success CI"]
+        self.others.append(("NONE", review.mark("clean", claim, pushed)))  # a stranger can't approve it
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges(), [])
+        self.assertIn("me/app: sync PR #1 waits: it moved after its clean review on laptop", self.said)
+        self.comments.append(review.mark("needs-you", claim))  # laptop put it back; the user readied it again
+        self.run_forks()
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", pushed)])
+
+    def test_a_failed_ready_is_tried_again_and_the_clean_comment_is_said_once(self):
+        head = self.reviewing()
+        del self.gh.runs[head]
+        self.ready_fails = 1
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        self.assertEqual((len(self.readies()), self.gh.prs[0]["draft"], self.loop()["phase"]), (1, True, "clean"))
+        self.run_forks()
+        self.assertEqual((len(self.readies()), self.gh.prs[0]["draft"], len(self.comments)), (2, False, 1))
+        self.gh.runs[head] = ["completed success CI"]
+        self.run_forks()
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_failed_draft_is_tried_again_and_the_user_is_handed_the_pr_only_once_it_is_a_draft(self):
+        head = self.reviewing()
+        del self.gh.runs[head]
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        pushed = self.commit_to(self.origin, "late.txt", "unreviewed\n", branch="sync/upstream")
+        self.gh.runs[pushed] = ["completed success CI"]
+        self.draft_fails = 1
+        self.run_forks()
+        self.assertEqual((self.merges(), self.gh.prs[0]["draft"], len(self.comments)), ([], False, 1))  # no hand-over yet
+        self.assertEqual(review.last_mark([("OWNER", c) for c in self.comments], self.loop()["claim"]), ("clean", head))
+        self.run_forks()
+        self.assertEqual((self.merges(), self.gh.prs[0]["draft"], len(self.comments)), ([], True, 2))
+        self.assertIn(review.mark("needs-you", self.loop()["claim"]), self.comments[1])
+        self.run_forks()
+        self.assertEqual((len(self.comments), self.merges()), (2, []))  # said once; the draft waits for the user
+
+    def agent_merges_main(self):
+        """The agent's merge of the fork's default branch onto a claim on top of an open PR; returns its head."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "w"
+            self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
+            self.git("merge", "-q", "-X", "theirs", "-m", "Merge main", "origin/main", cwd=work)
+            self.git("push", "-q", "origin", "HEAD", cwd=work)
+            return self.git("rev-parse", "HEAD", cwd=work)
+
+    def test_a_ready_that_took_despite_an_error_goes_back_to_draft_before_the_user_is_handed_the_pr(self):
+        head = self.reviewing()
+        del self.gh.runs[head]
+        self.ready_lies = 1
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        self.assertFalse(self.gh.prs[0]["draft"])  # it took
+        pushed = self.commit_to(self.origin, "late.txt", "unreviewed\n", branch="sync/upstream")
+        self.gh.runs[pushed] = ["completed success CI"]
+        self.run_forks()
+        self.assertEqual((self.merges(), self.gh.prs[0]["draft"]), ([], True))
+        self.assertIn("needs-you", self.comments[-1])
+
+    def test_an_earlier_claims_clean_review_does_not_block_the_users_ready_on_a_new_claim(self):
+        head = self.reviewing()
+        del self.gh.runs[head]  # its checks are still going
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        self.assertFalse(self.gh.prs[0]["draft"])
+        self.commit_to(self.origin, "README", "the fork's newer line\n")  # conflicts with the PR's merge
+        self.advance(24 * 8)
+        self.run_forks()
+        claim = self.tip("sync/upstream")
+        self.assertEqual((self.loop()["claim"], self.gh.prs[0]["draft"]), (claim, True))
+        newer = self.agent_merges_main()
+        self.gh.runs[newer] = ["completed success CI"]
+        self.run_forks()
+        self.assertEqual(self.loop()["phase"], "reviewing")
+        self.gh.prs[0]["draft"] = False  # the user readied it while its reviewer still runs
+        with mock.patch.object(review, "finished", return_value=(False, None)):
+            self.run_forks()
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", newer)])
+
+    def test_a_failed_clean_comment_is_said_again_then_the_pr_is_readied(self):
+        head = self.reviewing()
+        self.comment_fails = 1
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        self.assertEqual((self.readies(), self.comments, self.merges()), ([], [], []))
+        self.run_forks()
+        self.assertEqual((self.readies(), len(self.comments)), ([("pr", "ready", "1")], 1))
+        self.run_forks()
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+
+    def test_an_open_ready_pr_goes_back_to_draft_when_claimed_and_waits_for_its_review(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "upstream\n")
+        self.assertEqual(self.run_forks(), [])  # an ordinary sync PR, ready
+        self.assertFalse(self.gh.prs[0]["draft"])
+        self.commit_to(self.origin, "a.txt", "the fork's line\n")
+        self.advance(24 * 8)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((len(self.spawned), self.gh.prs[0]["draft"]), (1, True))
+        head = self.agent_merges_main()
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop()["phase"], self.merges()), ("reviewing", []))
+        self.gh.prs[0]["draft"] = False  # the user readied it after the claim
+        self.run_forks()
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+
+    def test_a_ready_pr_that_cannot_go_back_to_draft_is_not_claimed(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "upstream\n")
+        self.run_forks()
+        tip = self.tip("sync/upstream")
+        self.commit_to(self.origin, "a.txt", "the fork's line\n")
+        self.advance(24 * 8)
+        self.draft_fails = 1
+        self.assertEqual(len(self.run_forks()), 1)
+        self.assertEqual((self.tip("sync/upstream"), self.spawned, self.loop()), (tip, [], None))
+
+    def test_an_overrun_reviewer_keeps_its_worktree_until_it_exits(self):
+        self.reviewing()
+        worktree = self.agent_dir() / "me-app.review"
+        self.clock = FAR
+        with mock.patch.object(review, "finished", return_value=(False, None)):
+            self.run_forks()
+        self.assertEqual((self.loop()["reason"], worktree.exists()), ("no-verdict", True))
+        self.run_forks()  # it exited
+        self.assertFalse(worktree.exists())
+
+    def test_the_first_resolver_starts_under_the_loops_lock(self):
+        held = []
+
+        def spawn(*args, **kwargs):
+            with review.lock("me/app") as mine:
+                held.append(not mine)
+
+        with mock.patch.object(sync, "spawn", spawn):
+            self.claimed_run()
+        self.assertEqual(held, [True])
+
+    def test_a_finished_loop_whose_claim_left_the_branch_is_dropped(self):
+        self.claimed_run()
+        self.run_forks()
+        self.assertEqual(self.loop()["phase"], "needs-you")
+        self.git("update-ref", "refs/heads/sync/upstream", self.tip("main"), cwd=self.origin)
+        self.assertIsNone(review.advance("me/app", self.said.append, sync.spawn))
+        self.assertIsNone(self.loop())
+
+    def test_a_loop_whose_claim_left_the_branch_is_dropped(self):
+        self.claimed_run()
+        self.git("update-ref", "refs/heads/sync/upstream", self.tip("main"), cwd=self.origin)
+        self.assertIsNone(review.advance("me/app", self.said.append, sync.spawn))
+        self.assertIsNone(self.loop())
 
 
 if __name__ == "__main__":

@@ -124,9 +124,14 @@ def selection() -> str:
     return choice()[1]
 
 
-def editing() -> str:
-    """The copy of the runner's instructions that is open for editing; '' when none is, as after choosing a runner."""
-    path = panel().get("editing")
+def editing_key(review: bool = False) -> str:
+    return "editingReview" if review else "editing"
+
+
+def editing(review: bool = False) -> str:
+    """The copy of the runner's instructions (with `review` the reviewer's) that is open for editing; '' when none
+    is, as after choosing a runner."""
+    path = panel().get(editing_key(review))
     inside = isinstance(path, str) and os.path.dirname(os.path.dirname(path)) == edit_dir()
     return path if inside and os.path.isfile(path) else ""
 
@@ -146,13 +151,17 @@ def session() -> Iterator[None]:
         lock.__exit__(None, None, None)
 
 
-def save(target: str, opened: str = "") -> None:
+def save(target: str, opened: str = "", review: bool = False) -> None:
     """The runner and the copy of its instructions open for editing. Without a copy this is a new choice of a runner:
-    one opened before belongs to none, and what an editor still saves to it stays in it and goes nowhere."""
+    one opened before belongs to none, and what an editor still saves to it stays in it and goes nowhere. With
+    `review` the copy opened is the reviewer's instructions, and the conflict's stays open, and the other way round."""
     with session():
         held = {"runner": target, "selection": selection() if opened else secrets.token_hex(8)}
         if opened:
-            held["editing"] = opened
+            other = editing(not review)
+            if other:
+                held[editing_key(not review)] = other
+            held[editing_key(review)] = opened
         os.makedirs(config.config_dir(), exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
         with os.fdopen(fd, "w") as f:
@@ -186,9 +195,9 @@ def choose(target: str) -> str:
     says when its editor is done with it: its path is returned when it says what its runner does not have, as when
     the runner was unreachable or the choice came before the panel sent it, '' otherwise."""
     with session():
-        path = editing()
+        paths = [path for path in (editing(), editing(review=True)) if path and not sent(path)]
         save(target)
-        return path if path and not sent(path) else ""
+        return " and ".join(paths)
 
 
 def unsent(old: str, kept: str) -> str:
@@ -253,7 +262,9 @@ def hand_over(target: str) -> str:
         held = None
     except (OSError, ValueError) as error:
         raise Error(f"{config.path()} can't be read ({error})") from None
-    payload = json.dumps({"config": held, "instructions": agents.own_instructions() or None}).encode()
+    payload = json.dumps({
+        "config": held, "instructions": agents.own_instructions() or None, "review": agents.own_instructions(review=True) or None,
+    }).encode()
     answer = remote(target, f"{ENTRY} runner receive", "receive the config", payload).splitlines()
     return answer[-1] if answer else ""
 
@@ -263,7 +274,7 @@ def receive(raw: bytes) -> str:
     Says what it took: `config`, `instructions`, both, `nothing`, or `kept` when it has a config of its own."""
     try:
         payload = json.loads(raw)
-        held, text = payload.get("config"), payload.get("instructions")
+        held, text, review = payload.get("config"), payload.get("instructions"), payload.get("review")
     except (ValueError, AttributeError):
         raise Error("the config sent is not JSON") from None
     with config.transaction():
@@ -279,6 +290,9 @@ def receive(raw: bytes) -> str:
         if isinstance(text, str) and text.strip() and not agents.own_instructions():
             agents.put_instructions(text)  # even with no config sent: the user's instructions come before any fork
             took.append("instructions")
+        if isinstance(review, str) and review.strip() and not agents.own_instructions(review=True):
+            agents.put_instructions(review, review=True)
+            took.append("review instructions")
     return " and ".join(took) or "nothing"
 
 
@@ -396,29 +410,29 @@ def forward(target: str, args: List[str], data: Optional[bytes] = None, detach: 
     return code
 
 
-def pull_instructions(target: str) -> str:
+def pull_instructions(target: str, review: bool = False) -> str:
     """`instructions edit` with a remote runner: the runner's instructions (its own or the shipped ones) copied to a
     file kept for this choice of that runner, which the panel opens and the service sends back on each change; returns
     its path. A copy already open is returned as it is and never written again, since an editor may be saving to it.
-    This machine's own instructions are not touched."""
+    This machine's own instructions are not touched. With `review` these are the reviewer's instructions."""
     with session():
-        path, chosen = editing() if current() == target else "", selection()
+        path, chosen = editing(review) if current() == target else "", selection()
     if path:
         return path
-    code, out = call(target, ["instructions", "show"])
+    code, out = call(target, ["instructions", "show", *(["--review"] if review else [])])
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
     with session():  # the fetch took a while: a machine may have been chosen, this one again too
         if choice() != (target, chosen):
             raise Error(f"a machine was chosen while {target} showed its instructions: choose Edit instructions again")
-        path = editing()
+        path = editing(review)
         if not path:  # else another edit opened one meanwhile
             os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
-            path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
+            path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), agents.instructions_name(review))
             text = out.split("\n\n", 1)[1] if "\n\n" in out else ""
             agents.write_private(path, text)
             mark_sent(path, text.encode())
-            save(target, path)
+            save(target, path, review)
     return path
 
 
@@ -427,7 +441,7 @@ def send_edited(target: str, args: List[str]) -> int:
     it. Refused when this runner has none open, as when another was chosen since the caller read which one runs. The
     lock is kept until the runner has the text, so no switch and no later save can pass a save under way."""
     with session():
-        path = editing() if current() == target else ""
+        path = editing("--review" in args) if current() == target else ""
         if not path:
             raise Error(f"no instructions are open for {target}: choose Edit instructions again")
         with open(path, "rb") as f:

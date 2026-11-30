@@ -211,6 +211,13 @@ class Use(RunnerCase):
         self.assertFalse((self.vps / ".config/omarchy-fork-maintenance/config.json").exists())
         self.assertIn("sent this machine's instructions to vps", self.out.getvalue().splitlines())
 
+    def test_the_review_instructions_override_goes_too(self):
+        Path(agents.user_instructions(review=True)).write_text("review closely\n")
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/review.md").read_text(), "review closely\n")
+        self.assertFalse((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").exists())
+        self.assertIn("sent this machine's config and review instructions to vps", self.out.getvalue().splitlines())
+
     def test_a_refused_linger_says_the_line_to_run_there(self):
         (self.vps / ".linger-refused").touch()
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
@@ -382,6 +389,20 @@ class Instructions(RunnerCase):
     def test_a_save_from_the_editor_reaches_the_runner_it_was_opened_from(self):
         opened = self.edit_on("vps", self.vps, "theirs\n")
         self.editor_saves(opened, "edited\n")
+        self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
+        self.assertEqual(self.theirs(self.vps).read_text(), "edited\n")
+
+    def test_the_review_instructions_are_edited_on_the_runner_beside_the_conflicts(self):
+        conflicts = self.edit_on("vps", self.vps, "theirs\n")
+        self.out = io.StringIO()
+        self.assertEqual(self.main("instructions", "edit", "--review"), 0, self.err.getvalue())
+        opened = Path(self.out.getvalue().strip())
+        self.assertEqual((opened.name, opened.read_text()), ("review.md", (ROOT / "prompts/review.md").read_text()))
+        self.editor_saves(opened, "review edited\n")
+        self.err = io.StringIO()
+        self.assertEqual(self.main("instructions", "put", "--edited", "--review"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/review.md").read_text(), "review edited\n")
+        self.editor_saves(conflicts, "edited\n")  # the conflict's copy stays open beside it
         self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
         self.assertEqual(self.theirs(self.vps).read_text(), "edited\n")
 

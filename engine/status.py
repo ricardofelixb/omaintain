@@ -13,13 +13,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from engine import config, github, seen, sync
+from engine import config, github, review, seen, sync
 
 PARALLEL = 6
 STUCK = re.compile(r"^upstream sync conflicts in .*: the agent didn't resolve them")  # see sync.Job.resolve
 NO_AGENT = re.compile(r"^upstream sync conflicts in .*: no agent is installed")
 BY_HAND = re.compile(r"^upstream sync conflicts in .*: resolve them by hand")  # the fork's agent is off
 CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning the PR's live checks say better
+REVIEW_WARNING = re.compile(r"^the review of the agent's merge needs you")  # a run's warning the loop says better
 
 
 def behind(slug: str, branch: str, parent: str) -> Optional[int]:
@@ -95,13 +96,35 @@ def agent_of(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
     return {"since": seen_agent["since"], "log": log if isinstance(log, str) else "", "working": working}
 
 
-def needs_you(pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """What the user must look at: the PR's failed checks as they are now, and the last run's other warnings. The
-    run's own words about failed checks are dropped while the PR is known: its live state says if they still hold."""
+def review_of(slug: str) -> Optional[Dict[str, Any]]:
+    """The review loop of the fork's claimed conflict on this machine, None when it runs none."""
+    state = review.load(slug)
+    if not state:
+        return None
+    findings = state.get("findings")
+    run = state.get("run") if isinstance(state.get("run"), dict) else {}
+    log = run.get("log")
+    return {
+        "phase": state["phase"], "round": state.get("round"), "rounds": state.get("rounds"),
+        "reason": review.words(state) if state["phase"] == "needs-you" else "",
+        "findings": findings if isinstance(findings, str) else "", "log": log if isinstance(log, str) else "",
+    }  # fmt: skip
+
+
+def needs_you(
+    pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]], loop: Optional[Dict[str, Any]] = None
+) -> List[Dict[str, str]]:
+    """What the user must look at: the PR's failed checks as they are now, the review loop that stopped, and the last
+    run's other warnings. The run's own words about failed checks are dropped while the PR is known, and about the
+    review while the loop is: their live state says if they still hold."""
     found = []
     if pr and pr["checks"] == "failed":
         found.append({"kind": "checks-failed", "text": f"sync PR #{pr['number']} checks failed: {', '.join(pr['failed'])}"})
+    if loop and loop["phase"] == "needs-you":
+        found.append({"kind": "review", "text": f"the review of the agent's merge needs you: {loop['reason']}"})
     for warning in last["warnings"] if last else []:
+        if loop and REVIEW_WARNING.match(warning):
+            continue
         if pr is None or not CHECKS_FAILED.match(warning):
             kinds = ((STUCK, "agent-stuck"), (NO_AGENT, "no-agent"), (BY_HAND, "conflict"))
             kind = next((name for pattern, name in kinds if pattern.match(warning)), "warning")
@@ -119,8 +142,11 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
         job.base = branch
         job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
         pr = pull_request(job)
-    last = last_run(report, slug)
-    return {"behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "needsYou": needs_you(pr, last), "settings": chosen}
+    last, loop = last_run(report, slug), review_of(slug)
+    return {
+        "behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "review": loop,
+        "needsYou": needs_you(pr, last, loop), "settings": chosen,
+    }  # fmt: skip
 
 
 def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
@@ -128,7 +154,7 @@ def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     on = [fork for fork in answer["forks"] if fork["enabled"]]
     with ThreadPoolExecutor(PARALLEL) as pool:
         states = dict(zip((str(fork["slug"]) for fork in on), pool.map(lambda fork: fork_state(fork, report), on)))
-    forks = [{**fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
+    forks = [{"review": None, **fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
     total = sum(len(state["needsYou"]) for state in states.values())
     cadence = {"cadence": config.cadence()} if answer["state"] == "ok" else {}
     return {**answer, "forks": forks, "needsYouTotal": total, **cadence}

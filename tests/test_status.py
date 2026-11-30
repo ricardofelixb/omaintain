@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, seen, status
+from engine import agents, config, review, seen, status
 from support import ROOT, load_entry
 from support import listed as repo_entry
 from test_sync import SyncCase
@@ -255,6 +255,44 @@ class Agent(StatusCase):
         self.assertIsNone(self.fork()["agent"])
         self.write_report(agent={"claim": True, "since": 5})
         self.assertIsNone(self.fork()["agent"])
+
+
+class Review(StatusCase):
+    """The review loop of a claimed conflict: null without one, else where it is, and kind review when it needs you."""
+
+    def loop(self, **fields):
+        state = {**review.begin("c" * 40, 3, {"base": "main", "theirs": "main", "sha": "u" * 40, "files": [], "pr": 1}), **fields}
+        review.save("me/app", state)
+
+    def test_every_fork_has_a_review_field(self):
+        self.write_report()
+        self.assertTrue(all("review" in fork for fork in self.answer()["forks"]))
+        self.assertIsNone(self.fork()["review"])
+
+    def test_a_loop_under_way_is_shown_with_its_round(self):
+        self.write_report()
+        self.loop(phase="reviewing", round=2, run={"role": "reviewer", "started": 0, "log": "/state/agents/me-app.reviewer-2.log"})
+        self.assertEqual(
+            self.fork()["review"],
+            {"phase": "reviewing", "round": 2, "rounds": 3, "reason": "", "findings": "", "log": "/state/agents/me-app.reviewer-2.log"},
+        )
+        self.assertEqual(self.fork()["needsYou"], [])
+
+    def test_a_loop_that_needs_you_says_why_once(self):
+        self.write_report(warnings=["the review of the agent's merge needs you: the reviewer gave no verdict"])
+        self.loop(phase="needs-you", round=3, reason="cap", findings="1. src/app.ts lost the banner")
+        fork = self.fork()
+        self.assertEqual(fork["review"]["reason"], "the reviewer still had findings after 3 rounds")
+        self.assertEqual(fork["review"]["findings"], "1. src/app.ts lost the banner")
+        self.assertEqual(
+            fork["needsYou"],
+            [{"kind": "review", "text": "the review of the agent's merge needs you: the reviewer still had findings after 3 rounds"}],
+        )
+
+    def test_status_says_the_review_settings(self):
+        self.write_report()
+        config.set_review(rounds=2)
+        self.assertEqual(self.answer()["review"], {"enabled": True, "rounds": 2, "agent": None, "instructions": "shipped"})
 
 
 class Installed(StatusCase):

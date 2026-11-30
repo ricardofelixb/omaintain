@@ -1,0 +1,59 @@
+id: e02
+slug: conflict-review
+title: A second agent reviews the conflict merge, with a chosen model and effort per role
+status: planned
+scope: specs/epics/e02-conflict-review/scope.yaml
+updated: 2026-11-29
+goal: >-
+  An agent's conflict merge reaches the fork's default branch only after a second agent's clean review, with findings
+  looped back to the resolver, and each role runs the harness, model and effort the user picked.
+stack: >-
+  e02s01 stacks on e01s08 (recommended conventions); e02s02 stacks on e02s01; e01s09 (removal of the previous fork script) comes
+  after e03 (machines updated), which follows e02s02.
+decisions:
+  - >-
+    The loop is a pure state machine in `engine/review.py` (phases resolving, reviewing, clean, needs-you) over one
+    state file per fork, keyed by the claim commit, so it spans scheduled runs and tests drive it without agents.
+  - >-
+    Each agent run is wrapped so its exit writes a done file and runs `omarchy-fork-maintenance step <fork>`; the
+    agent's exit wakes the loop and the scheduled run is only the fallback. A per fork lock keeps one step, and one
+    agent, at a time.
+  - >-
+    The reviewer writes a verdict file outside the checkout whose first line is `VERDICT: clean` or
+    `VERDICT: findings`; harness output format doesn't matter. No file or no verdict line is "no verdict".
+  - >-
+    A clean verdict counts only for the head it reviewed; the engine marks the draft ready only when the branch's
+    head on GitHub is still that sha.
+  - >-
+    GitHub stays the lock - a claim made with review on carries `review: on` in its body, and no machine marks such a
+    draft ready except the claimer's loop on a clean verdict. A PR the user marks ready merges under e01's rules, which
+    is the user's way out of needs-you.
+  - >-
+    The reviewer runs in a detached worktree of the resolver's clone, so its checks never touch the resolver's tree.
+  - >-
+    The review prompt is shipped (`prompts/review.md`) and overridable like the conflict instructions; with the
+    conventions switch on, the engine adds the docs/fork.md check.
+  - >-
+    Model and effort are chosen per role, each passed with the harness's own flag; unset means no flag (the
+    harness's default). Models are listed with the harness's own command where one exists, else typed; effort levels
+    are the harness's own, and a harness without effort control shows no effort field.
+  - >-
+    Plug and play - harnesses are detected, the user picks model and effort for the resolver and, behind the optional
+    review switch, for the reviewer; the loop is built into the plugin.
+stories:
+  - id: e02s01
+    title: A second agent reviews the conflict merge before it can merge
+    spec: e02s01-review-loop.md
+    bcps: 8
+    risk: P0
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e02s02
+    title: Choose the model and effort for the resolver and the reviewer
+    spec: e02s02-model-per-role.md
+    bcps: 5
+    risk: P2
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"

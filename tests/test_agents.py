@@ -233,6 +233,7 @@ class Choice(SyncCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+        config.set_review(enabled=False)  # the agent's own command, unwrapped: tests/test_claim.py has the review loop
 
     def main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -294,6 +295,42 @@ class Choice(SyncCase):
         self.assertEqual(agents.chosen().id, "pi")
         self.login_shell()
         self.assertIsNone(agents.chosen())
+
+    # -- the review settings
+
+    def test_set_review_saves_the_switch_the_rounds_and_the_reviewer(self):
+        self.login_shell("claude", "pi")
+        self.assertEqual(self.main("set-review", "on", "--rounds", "2"), 0, self.err)
+        self.assertEqual(json.loads(self.out), {"enabled": True, "rounds": 2, "agent": {}})
+        self.assertEqual(self.main("set-review", "--agent", "pi"), 0, self.err)
+        self.assertEqual(config.review(), {"enabled": True, "rounds": 2, "agent": {"preset": "pi"}})
+        self.assertEqual(agents.chosen(config.review()["agent"], review=True).id, "pi")
+        command = "my-review {prompt} --verdict {verdict} --sha {sha}"
+        self.assertEqual(self.main("set-review", "--custom", command), 0, self.err)
+        self.assertEqual(config.review()["agent"], {"custom": command})
+        self.assertEqual(self.main("set-review", "--agent", "same", "off"), 0, self.err)
+        self.assertEqual(config.review(), {"enabled": False, "rounds": 2, "agent": {}})
+
+    def test_set_review_refuses_what_it_cant_keep(self):
+        self.login_shell("claude")
+        before = config.load()["review"]
+        for argv in (("--rounds", "0"), ("--rounds", "6"), ("--rounds", "x"), ("--agent", "codex"), ("--custom", "my-review"),
+                     ("--custom", "my-review {prompt} {nope}"), ()):  # fmt: skip
+            self.assertEqual(self.main("set-review", *argv), 2, argv)
+            self.assertEqual(len(self.err.splitlines()), 1, self.err)
+        self.assertEqual(config.load()["review"], before)
+
+    def test_the_review_instructions_are_edited_shown_and_reset_apart(self):
+        mine = self.base / "config/omarchy-fork-maintenance/review.md"
+        self.assertEqual(self.main("instructions", "edit", "--review"), 0, self.err)
+        self.assertEqual(self.out, f"{mine}\n")
+        self.assertEqual(mine.read_text(), (ROOT / "prompts/review.md").read_text())
+        mine.write_text("review mine\n")
+        self.assertEqual(self.main("instructions", "show", "--review"), 0)
+        self.assertEqual(self.out, f"user: {mine}\n\nreview mine\n")
+        self.assertFalse(self.override().exists())  # the conflict's are not touched
+        self.assertEqual(self.main("instructions", "reset", "--review"), 0)
+        self.assertFalse(mine.exists())
 
     # -- the custom command
 

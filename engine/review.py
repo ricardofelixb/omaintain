@@ -1,0 +1,508 @@
+"""The review loop: after the resolver pushes its merge, a second agent reviews it; its findings go back to the
+resolver until the review is clean, the rounds run out, or something needs the user. `step` is the state machine,
+pure; `advance` gathers what it needs, under a lock per fork, and does what it says."""
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+from engine import agents, config, github
+
+BRANCH = "sync/upstream"
+CLAIM_WAIT = 6 * 3600  # seconds a run has before it needs the user; sync.CLAIM_WAIT, which imports this module
+WAKE_WAIT = 600  # seconds an exit wake waits for the step that holds the loop's lock
+FINDINGS_MAX = 8000  # characters of findings kept
+VERDICT = re.compile(r"^\W*VERDICT:\s*(clean|findings)\b", re.IGNORECASE)
+FINDINGS = "\n\n# Review findings (round "
+FIX = (
+    "Fix each finding and push to `sync/upstream`, or, where a finding is wrong, say why in your report and push "
+    "nothing for it."
+)
+CONVENTIONS = (
+    "The fork keeps a `docs/fork.md` inventory: every entry on the default branch must still be present after the "
+    "merge and still true; a hook or fork-owned file that disappeared is a finding."
+)
+REASONS = {
+    "cap": "the reviewer still had findings after {rounds} rounds",
+    "no-verdict": "the reviewer gave no verdict",
+    "no-push": "the agent stopped without pushing",
+    "overrun": "an agent ran over 6 hours",
+    "moved": "the branch moved during the review",
+}
+ACTIVE = ("claimed", "resolving", "reviewing")  # the phases in which the loop still runs
+WATCHED = ACTIVE + ("clean",)  # the phases a step moves on; a clean one until its PR merges
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+MARK = re.compile(r"<!-- omarchy-fork-maintenance review: (clean|needs-you) claim ([0-9a-f]{40})(?: ([0-9a-f]{40}))? -->")
+ENTRY = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), config.NAME)
+
+
+def begin(claim: str, rounds: int, facts: Dict[str, Any]) -> Dict[str, Any]:
+    """A new loop for the claim: its first step starts the resolver. `facts` are the conflict's, for the prompts:
+    base, theirs, sha, files, parent, pr."""
+    return {
+        "claim": claim, "phase": "claimed", "round": 0, "rounds": rounds, "base": claim, "reviewed": "",
+        "findings": "", "reason": "", "detail": "", "facts": dict(facts), "run": None,
+    }  # fmt: skip
+
+
+def verdict(text: Optional[str]) -> Tuple[Optional[str], str]:
+    """("clean" | "findings" | None, the findings): the first line that is a verdict, and the rest of the file."""
+    lines = (text or "").splitlines()
+    for index, line in enumerate(lines):
+        match = VERDICT.match(line)
+        if match:
+            return match.group(1).lower(), "\n".join(lines[index + 1 :]).strip()[:FINDINGS_MAX]
+    return None, ""
+
+
+def blocked(log: str) -> str:
+    """The last `BLOCKED:` line of a run's log, '' when it has none."""
+    found = [line.strip() for line in log.splitlines() if line.strip().startswith("BLOCKED:")]
+    return found[-1][:500] if found else ""
+
+
+def words(state: Dict[str, Any]) -> str:
+    """Why the fork needs the user, in words."""
+    said = REASONS.get(state.get("reason", ""), "the review needs you").format(rounds=state.get("rounds"))
+    return f"{said}: {state['detail']}" if state.get("detail") else said
+
+
+def run(role: str, now: float) -> Dict[str, Any]:
+    return {"role": role, "started": now}
+
+
+def mark(kind: str, claim: str, sha: str = "") -> str:
+    """The hidden line in the loop's PR comments that tells every machine how the review of a claim ended:
+    `clean <sha>` lets that head merge; `needs-you` hands the PR to the user, whose ready then merges it."""
+    return f"<!-- {config.NAME} review: {kind} claim {claim}{f' {sha}' if sha else ''} -->"
+
+
+def last_mark(said: List[Tuple[str, str]], claim: str) -> Tuple[str, str]:
+    """(kind, sha) of the claim's last mark in the PR's comments by the repo's owner or collaborators, ("", "") for
+    none: anyone may comment on a public repo's PR, and only they may approve its head; an earlier claim's review
+    says nothing of this one."""
+    found = ("", "")
+    for association, body in said:
+        if association not in TRUSTED:
+            continue
+        for kind, of, sha in MARK.findall(body):
+            if of == claim:
+                found = (kind, sha)
+    return found
+
+
+def clean_text(state: Dict[str, Any]) -> str:
+    return (
+        f"The review of {state['reviewed']} is clean (round {state['round']} of {state['rounds']}): this PR merges "
+        f"once its checks pass.\n\n{mark('clean', state['claim'], state['reviewed'])}"
+    )
+
+
+def needs_text(state: Dict[str, Any]) -> str:
+    text = f"The review loop stopped and needs you: {words(state)}."
+    if state.get("findings"):
+        text += f"\n\nOpen findings:\n\n{state['findings']}"
+    return f"{text}\n\n{mark('needs-you', state['claim'])}"
+
+
+def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """The next state and what to do, from what the engine saw: whether the current run is done, its exit code, the
+    branch's head on GitHub, the verdict file's text and the run's log. The state given is left as it is. What the
+    engine does on GitHub is taken as done (`told`, `marked`, `readied`); it says otherwise when it failed, and the
+    next step does it again."""
+    state = dict(state)
+    phase = state["phase"]
+
+    def needs_you(reason: str, detail: str = "") -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        # a PR the loop may have readied goes back to draft first, whatever its ready request said
+        drafting = bool(state.get("phase") == "clean" or state.get("readied") or state.get("drafting"))
+        state.update(phase="needs-you", reason=reason, detail=detail, told=True, readied=False, drafting=drafting)
+        undo = [{"do": "draft-pr"}] if drafting else []
+        return state, undo + [{"do": "comment", "text": needs_text(state), "key": "told"}]
+
+    if phase == "claimed":
+        state.update(phase="resolving", round=1, base=state["claim"], run=run("resolver", now))
+        return state, [{"do": "start-resolver"}]
+    if phase == "needs-you" and (state.get("drafting") or state.get("told") is False):
+        actions = [{"do": "draft-pr"}] if state.get("drafting") else []
+        if state.get("told") is False:
+            actions.append({"do": "comment", "text": needs_text(state), "key": "told"})
+        state["told"] = True
+        return state, actions
+    if phase == "clean":
+        return settled(state, seen.get("head"), needs_you)
+    if phase not in ("resolving", "reviewing"):
+        return state, [{"do": "none"}]
+    started = (state.get("run") or {}).get("started", now)
+    if not seen.get("done"):
+        if now - started < CLAIM_WAIT:
+            return state, [{"do": "none"}]
+        return needs_you("overrun" if phase == "resolving" else "no-verdict")
+    head = seen.get("head")
+    if not head:  # GitHub can't say: the next step looks again
+        return state, [{"do": "none"}]
+    if phase == "resolving":
+        if head == state["base"]:
+            return needs_you("no-push", blocked(seen.get("log") or ""))
+        state.update(phase="reviewing", reviewed=head, run=run("reviewer", now))
+        return state, [{"do": "start-reviewer"}]
+    if head != state["reviewed"]:
+        return needs_you("moved")
+    kind, findings = verdict(seen.get("verdict"))
+    if kind == "clean":
+        state.update(phase="clean", run=None, marked=False, readied=False)
+        return settled(state, head, needs_you)
+    if kind is None:
+        return needs_you("no-verdict")
+    state["findings"] = findings
+    if state["round"] >= state["rounds"]:
+        return needs_you("cap")
+    state.update(phase="resolving", round=state["round"] + 1, base=head, run=run("resolver", now))
+    return state, [{"do": "start-resolver"}]
+
+
+def settled(state: Dict[str, Any], head: Optional[str], needs_you: Callable[..., Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """A clean review stays watched until the PR merges: the mark that approves its head first, then the ready, each
+    until it took; a push after the review puts the PR back to draft for the user."""
+    if not head:
+        return state, [{"do": "none"}]
+    if head != state["reviewed"]:
+        return needs_you("moved")
+    actions: List[Dict[str, Any]] = []
+    if not state.get("marked"):
+        actions.append({"do": "comment", "text": clean_text(state), "key": "marked"})
+    if not state.get("readied"):
+        actions.append({"do": "ready-pr"})
+    state.update(marked=True, readied=True)
+    return state, actions or [{"do": "none"}]
+
+
+def with_findings(prompt: str, round_: int, findings: str) -> str:
+    """The resolver's prompt for a later round: the first round's, with this round's findings instead of earlier ones."""
+    head = prompt.split(FINDINGS, 1)[0].rstrip()
+    return f"{head}{FINDINGS}{round_})\n\n{FIX}\n\n{findings.strip()}\n"
+
+
+def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_path: str) -> str:
+    """What the reviewer is told: the facts of the merge under review, then the review prompt in use, then the
+    conventions check when the user turned the conventions on."""
+    facts = state["facts"]
+    shown = ", ".join(map(agents.printable, facts.get("files") or []))
+    lines = [
+        "# The merge under review",
+        "",
+        f"- Fork: {slug}, default branch `{facts['base']}` at {base_sha}.",
+        f"- Upstream: {facts.get('parent') or 'upstream'}, `upstream/{facts['theirs']}` at {facts['sha']}.",
+        f"- Merge under review: {state['reviewed']}, on `{BRANCH}`.",
+        f"- Files that conflicted: {shown}.",
+        f"- Review round {state['round']} of {state['rounds']}.",
+        f"- Verdict file: {verdict_path}",
+    ]
+    if state.get("findings"):
+        lines += ["", "# The previous round's findings", "", state["findings"]]
+    told = "\n".join(lines) + "\n\n" + agents.instructions(review=True)
+    if config.conventions():
+        told = f"{told.rstrip()}\n\n{CONVENTIONS}\n"
+    return told
+
+
+def wrap(cmd: str, done: str, slug: str, engine: str = ENTRY) -> str:
+    """The run's command, then its exit code into the done file, then the loop's next step."""
+    return f"(\n{cmd}\n); echo $? > {shlex.quote(done)}; exec {shlex.quote(engine)} step {shlex.quote(slug)}"
+
+
+def summary() -> Dict[str, Any]:
+    """What status says of the review: its settings, and whose review instructions are in use."""
+    try:
+        held = config.review()
+    except config.ConfigError:
+        held = {"enabled": True, "rounds": config.DEFAULT_REVIEW_ROUNDS, "agent": {}}  # status reports the broken config
+    try:
+        whose = agents.instructions_in_use(review=True)[0]
+    except (OSError, ValueError):
+        whose = "user"
+    return {**held, "agent": held["agent"] or None, "instructions": whose}
+
+
+# -- files
+
+
+def state_path(slug: str) -> str:
+    return agents.named(slug, ".loop.json")
+
+
+def load(slug: str) -> Optional[Dict[str, Any]]:
+    """The fork's loop, None when it has none or it can't be read."""
+    try:
+        with open(state_path(slug)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(data, dict) and isinstance(data.get("claim"), str) and isinstance(data.get("phase"), str)
+    return data if ok else None
+
+
+def save(slug: str, state: Dict[str, Any]) -> None:
+    agents.write_private(state_path(slug), json.dumps(state, indent=2) + "\n")
+
+
+def drop(slug: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(state_path(slug))
+
+
+@contextlib.contextmanager
+def lock(slug: str, wait: float = 0) -> Iterator[bool]:
+    """Whether this step holds the fork's lock; a second step at the same time gets False and leaves at once, or
+    after `wait` seconds of trying: an agent's exit wake waits, so that the step holding the lock, which may just
+    have started that agent, saves its state before the wake reads it."""
+    path = agents.named(slug, ".lock")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.2)
+        yield True
+    finally:
+        os.close(fd)
+
+
+def finished(run_: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
+    """(done, exit code): done when the done file exists, or its unit or process is gone; a missing done file then
+    means the exit code is unknown."""
+    done = run_.get("done") or ""
+    try:
+        with open(done) as f:
+            text = f.read().strip()
+        return True, int(text) if text.lstrip("-").isdigit() else None
+    except (OSError, ValueError):
+        pass
+    if run_.get("unit"):
+        try:
+            active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", run_["unit"]], check=False).returncode == 0
+        except OSError:
+            active = False
+        return (False, None) if active else (True, None)
+    if isinstance(run_.get("pid"), int):
+        try:
+            os.kill(run_["pid"], 0)
+        except ProcessLookupError:
+            return True, None
+        except PermissionError:
+            pass
+        return False, None
+    return True, None
+
+
+def tail(path: str, size: int = 65536) -> str:
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - size))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def read(path: str) -> Optional[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(FINDINGS_MAX * 4)
+    except OSError:
+        return None
+
+
+# -- the engine's side
+
+
+def run_files(slug: str, role: str, round_: int) -> Tuple[str, str]:
+    """(log, done file) of a run."""
+    return agents.named(slug, f".{role}-{round_}.log"), agents.named(slug, f".{role}-{round_}.done")
+
+
+def facts_of(slug: str, state: Dict[str, Any], checkout: str) -> agents.Facts:
+    f = state["facts"]
+    return agents.Facts(slug, f["base"], f["theirs"], f["sha"], f.get("files") or [], BRANCH, f.get("pr"), checkout, False, f.get("parent", ""))
+
+
+def environment(state: Dict[str, Any]) -> Dict[str, str]:
+    """As a person runs: the user's environment, the run's identity when its git had none, without CI."""
+    return {k: v for k, v in {**os.environ, **(state["facts"].get("identity") or {})}.items() if k != "CI"}
+
+
+def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, where: str,
+           spawn: Callable[..., Any]) -> Dict[str, Any]:  # fmt: skip
+    """Start the run the state names, wrapped so that its exit wakes the loop; returns the run with how to find it."""
+    role, round_ = state["run"]["role"], state["round"]
+    log, done = run_files(slug, role, round_)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(done)
+    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{int(time.time())}")
+    found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit)
+    return {**state["run"], **found, "done": done, "log": log, "agent": preset.name}
+
+
+def git(where: str, *args: str) -> Tuple[int, str]:
+    return github.run("git", *github.GIT_AUTH, "-C", where, *args)
+
+
+def start_resolver(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) -> Dict[str, Any]:
+    """A later round of the resolver: in its clone, which stays, with this round's findings in its prompt."""
+    where = agents.checkout_path(slug)
+    prompt_path = agents.named(slug, ".prompt.md")
+    with open(prompt_path, encoding="utf-8") as f:
+        told = with_findings(f.read(), state["round"], state["findings"])
+    agents.write_private(prompt_path, told)
+    preset = agents.chosen()
+    if not preset:
+        raise agents.Error("no agent is installed")
+    return launch(slug, state, preset, agents.command(preset, prompt_path, facts_of(slug, state, where)), where, spawn)
+
+
+def review_dir(slug: str) -> str:
+    return agents.named(slug, ".review")
+
+
+def remove_review(slug: str) -> None:
+    """The review worktree, gone, as git knows it too."""
+    where = agents.checkout_path(slug)
+    if not os.path.isdir(review_dir(slug)):
+        return
+    git(where, "worktree", "remove", "--force", review_dir(slug))
+    git(where, "worktree", "prune")
+
+
+def start_reviewer(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) -> Dict[str, Any]:
+    """The reviewer, in a detached worktree of the resolver's clone at the merge under review."""
+    clone, where, verdict_path = agents.checkout_path(slug), review_dir(slug), agents.named(slug, ".verdict.md")
+    remove_review(slug)
+    git(clone, "worktree", "prune")  # one whose folder went missing would block the add
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(verdict_path)
+    base = state["facts"]["base"]
+    for args in (("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}", f"+refs/heads/{base}:refs/remotes/origin/{base}"),
+                 ("worktree", "add", "-q", "--detach", where, state["reviewed"])):  # fmt: skip
+        code, out = git(clone, *args)
+        if code:
+            raise agents.Error(f"git {args[0]} failed (exit {code}): {github.last(out)}")
+    base_sha = git(clone, "rev-parse", f"origin/{base}")[1]
+    prompt_path = agents.named(slug, ".review.prompt.md")
+    agents.write_private(prompt_path, reviewer_prompt(slug, state, base_sha, verdict_path))
+    preset = agents.chosen(config.review()["agent"] or None, review=True)
+    if not preset:
+        raise agents.Error("no agent is installed")
+    extra = {"verdict": verdict_path, "sha": state["reviewed"]}
+    return launch(slug, state, preset, agents.command(preset, prompt_path, facts_of(slug, state, where), extra), where, spawn)
+
+
+def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What step needs, None when the claim is no longer on the branch (or the branch is gone)."""
+    run_ = state.get("run") or {}
+    done, code = finished(run_) if run_ else (False, None)
+    head: Optional[str] = None
+    clone = agents.checkout_path(slug)
+    out_code, out = github.run("git", *github.GIT_AUTH, "ls-remote", github.remote_url(slug), f"refs/heads/{BRANCH}")
+    if out_code == 0:
+        if not out.strip():
+            return None
+        head = out.split()[0]
+        if head != state["claim"] and os.path.isdir(clone):
+            git(clone, "fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
+            if git(clone, "merge-base", "--is-ancestor", state["claim"], head)[0] == 1:
+                return None
+    verdict_text = read(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" else None
+    log = tail(run_.get("log", "")) if done else ""
+    return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "log": log}
+
+
+def is_draft(slug: str, pr: int) -> bool:
+    """Whether the PR is a draft, as GitHub says, or no longer open; False when GitHub can't say."""
+    code, out = github.gh(slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", "number,isDraft", json_out=True)
+    try:
+        listed = {int(p["number"]): bool(p.get("isDraft")) for p in json.loads(out)} if code == 0 else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        listed = None
+    return listed is not None and listed.get(int(pr), True)
+
+
+def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say: Callable[[str], object],
+            spawn: Callable[..., Any]) -> Dict[str, Any]:  # fmt: skip
+    pr = state["facts"].get("pr")
+    for action in actions:
+        if action["do"] == "start-resolver":
+            say(f"{slug}: review: findings, back to the resolver (round {state['round']})")
+            try:
+                state["run"] = start_resolver(slug, state, spawn)
+            except (agents.Error, OSError, ValueError) as error:
+                say(f"{slug}: the resolver didn't start: {error}")
+                state["run"]["done"] = ""  # read as done: the head didn't move, so the user is told
+        elif action["do"] == "start-reviewer":
+            try:
+                state["run"] = start_reviewer(slug, state, spawn)
+                say(f"{slug}: review round {state['round']} of {state['rounds']} started with {state['run']['agent']}")
+            except (agents.Error, OSError, ValueError) as error:
+                say(f"{slug}: the reviewer didn't start: {error}")
+                state["run"]["done"] = ""  # read as done: no verdict, so the user is told
+        elif action["do"] == "ready-pr" and pr and not state.get("marked"):  # never readied before its mark is said
+            state["readied"] = False
+        elif action["do"] == "ready-pr" and pr:
+            code, out = github.gh(slug, "pr", "ready", str(pr))
+            if code:
+                state["readied"] = False  # the next step tries again
+                say(f"{slug}: marking sync PR #{pr} ready failed (exit {code}): {github.last(out)}")
+            else:
+                say(f"{slug}: review: clean")
+        elif action["do"] == "draft-pr" and pr:
+            code, out = github.gh(slug, "pr", "ready", "--undo", str(pr))
+            state["drafting"] = not is_draft(slug, pr)  # what GitHub says it is, not what the request said
+            if state["drafting"]:
+                say(f"{slug}: putting sync PR #{pr} back to draft failed (exit {code}): {github.last(out)}")
+        elif action["do"] == "comment" and pr and action["key"] == "told" and state.get("drafting"):
+            state["told"] = False  # the needs-you mark hands a ready PR to the user: said once it is a draft
+        elif action["do"] == "comment" and pr:
+            code, out = github.gh(slug, "pr", "comment", str(pr), "--body", action["text"])
+            if code:
+                state[action["key"]] = False  # the next step says it again
+                say(f"{slug}: commenting on sync PR #{pr} failed (exit {code}): {github.last(out)}")
+    if any(action.get("key") == "told" for action in actions) and state.get("told"):
+        say(f"{slug}: review: needs you ({words(state)})")
+    return state
+
+
+def advance(
+    slug: str, say: Callable[[str], object] = print, spawn: Callable[..., Any] = subprocess.Popen,
+    clock: Callable[[], float] = time.time, wait: float = 0,
+) -> Optional[Dict[str, Any]]:  # fmt: skip
+    """One step of the fork's loop, when no other step holds it (within `wait` seconds); returns the state it left,
+    None when there is none. A loop whose claim left the branch is dropped, whatever its phase."""
+    with lock(slug, wait) as mine:
+        if not mine:
+            return load(slug)
+        state = load(slug)
+        if not state:
+            return None
+        seen = look(slug, state)
+        if seen is None:
+            if not (state.get("run") and not finished(state["run"])[0]):
+                remove_review(slug)
+            drop(slug)
+            return None
+        state, actions = step(state, seen, clock())
+        if state["phase"] != "reviewing" and not seen["running"]:  # a reviewer that ran over keeps its worktree
+            remove_review(slug)
+        state = perform(slug, state, actions, say, spawn)
+        save(slug, state)
+        return state

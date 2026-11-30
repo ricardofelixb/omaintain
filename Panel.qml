@@ -42,6 +42,8 @@ Panel {
   Service { id: forks }
 
   property bool resetConfirmOpen: false
+  property bool resetReview: false  // the reset asked for is of the reviewer's instructions
+  property string findingsText: ""  // the review findings on show in their popup; empty while it is closed
 
   IpcHandler {
     target: root.ipcTarget
@@ -110,7 +112,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      onCloseRequested: if (root.resetConfirmOpen) root.resetConfirmOpen = false; else root.close()
+      onCloseRequested: if (root.resetConfirmOpen) root.resetConfirmOpen = false; else if (root.findingsText !== "") root.findingsText = ""; else root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text) { if (text === "r" || text === "R") forks.refresh(true) }
 
@@ -292,6 +294,16 @@ Panel {
                     fontSize: Style.font.caption
                     tooltipText: "Opens what the agent wrote, in your editor"
                     onClicked: forks.openLog(Model.agentLog(forkRow.modelData))
+                  }
+
+                  Button {
+                    visible: Model.reviewFindings(forkRow.modelData) !== ""
+                    text: "Show findings"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    tooltipText: "What the reviewer found in the agent's merge"
+                    onClicked: root.findingsText = Model.reviewFindings(forkRow.modelData)
                   }
                 }
 
@@ -617,7 +629,172 @@ Panel {
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 tooltipText: "Remove your copy and use the shipped instructions"
-                onClicked: root.resetConfirmOpen = true
+                onClicked: { root.resetReview = false; root.resetConfirmOpen = true }
+              }
+            }
+
+            RowLayout {
+              width: agentSection.width
+              spacing: Style.space(8)
+
+              Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: "Review the agent's merge"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                elide: Text.ElideRight
+              }
+
+              ToggleSwitch {
+                checked: forks.review === null || forks.review.enabled !== false
+                foreground: root.foreground
+                onToggled: forks.setReview(!(forks.review === null || forks.review.enabled !== false))
+              }
+            }
+
+            Column {
+              id: reviewSection
+              visible: forks.review !== null && forks.review.enabled !== false
+              width: agentSection.width
+              spacing: Style.space(4)
+
+              Text {
+                textFormat: Text.PlainText
+                width: reviewSection.width
+                text: "A second agent reviews each merge the agent pushes; its findings go back to the agent until it is clean"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Repeater {
+                model: reviewSection.visible ? Model.reviewChoices(forks.review, forks.agent) : []
+
+                RowLayout {
+                  id: reviewerRow
+                  required property var modelData
+                  width: reviewSection.width
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: reviewerRow.modelData.current ? "●" : "○"
+                    color: reviewerRow.modelData.current ? root.foreground : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+
+                  Button {
+                    visible: !reviewerRow.modelData.custom
+                    text: reviewerRow.modelData.title
+                    bordered: reviewerRow.modelData.current
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    tooltipText: reviewerRow.modelData.hint
+                    onClicked: if (!reviewerRow.modelData.current) forks.setReviewer(reviewerRow.modelData.id)
+                  }
+
+                  ColumnLayout {
+                    visible: reviewerRow.modelData.custom
+                    Layout.fillWidth: true
+                    spacing: Style.space(2)
+
+                    Text {
+                      textFormat: Text.PlainText
+                      text: "Custom command"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      text: Model.reviewCustom(forks.review)
+                      placeholderText: "my-review --task {prompt} --verdict {verdict}"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      onEditingFinished: if (text.trim() !== "" && text !== Model.reviewCustom(forks.review)) forks.setCustomReviewer(text)
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      Layout.fillWidth: true
+                      text: Model.REVIEW_PLACEHOLDERS
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.WordWrap
+                    }
+                  }
+
+                  Item { visible: !reviewerRow.modelData.custom; Layout.fillWidth: true }
+                }
+              }
+
+              Row {
+                spacing: Style.space(4)
+
+                Text {
+                  textFormat: Text.PlainText
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "Rounds"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                Repeater {
+                  model: [1, 2, 3, 4, 5]
+
+                  Button {
+                    required property int modelData
+                    text: String(modelData)
+                    bordered: forks.review !== null && forks.review.rounds === modelData
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    tooltipText: "Review rounds before the fork needs you"
+                    onClicked: if (forks.review === null || forks.review.rounds !== modelData) forks.setReviewRounds(modelData)
+                  }
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                width: reviewSection.width
+                text: forks.review !== null && forks.review.instructions === "user"
+                  ? "Your own review instructions are in use" : "The shipped review instructions are in use"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Row {
+                spacing: Style.space(8)
+
+                Button {
+                  text: "Edit review instructions"
+                  bordered: true
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  tooltipText: "Open your copy of the reviewer's instructions in your editor"
+                  onClicked: forks.instructions("edit", true)
+                }
+
+                Button {
+                  visible: forks.review !== null && forks.review.instructions === "user"
+                  text: "Reset to shipped"
+                  bordered: true
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  tooltipText: "Remove your copy and use the shipped review instructions"
+                  onClicked: { root.resetReview = true; root.resetConfirmOpen = true }
+                }
               }
             }
 
@@ -797,14 +974,72 @@ Panel {
         anchors.fill: parent
         z: 10
         opened: root.resetConfirmOpen
-        message: "Remove your instructions and use the shipped ones?"
+        message: root.resetReview ? "Remove your review instructions and use the shipped ones?"
+          : "Remove your instructions and use the shipped ones?"
         confirmText: "Reset"
         foreground: root.foreground
         fontFamily: root.fontFamily
         onCanceled: root.resetConfirmOpen = false
         onConfirmed: {
           root.resetConfirmOpen = false
-          forks.instructions("reset")
+          forks.instructions("reset", root.resetReview)
+        }
+      }
+
+      // The review findings of a fork, as text: a popup over the panel, closed with its button or Escape.
+      Rectangle {
+        anchors.fill: parent
+        z: 10
+        visible: root.findingsText !== ""
+        color: Color.background
+
+        MouseArea { anchors.fill: parent }
+
+        ColumnLayout {
+          anchors.fill: parent
+          anchors.margins: Style.space(12)
+          spacing: Style.space(8)
+
+          Text {
+            textFormat: Text.PlainText
+            text: "Review findings"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Flickable {
+            id: findingsFlick
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: width
+            contentHeight: findingsBody.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            TextEdit {
+              id: findingsBody
+              width: findingsFlick.width
+              readOnly: true
+              selectByMouse: true
+              textFormat: TextEdit.PlainText
+              text: root.findingsText
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: TextEdit.Wrap
+            }
+          }
+
+          Button {
+            Layout.alignment: Qt.AlignRight
+            text: "Close"
+            bordered: true
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            onClicked: root.findingsText = ""
+          }
         }
       }
     }

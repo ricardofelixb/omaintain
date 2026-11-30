@@ -35,7 +35,7 @@ import tempfile
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from engine import agents, config, github, seen, tags
+from engine import agents, config, github, review, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
@@ -48,7 +48,9 @@ GRACE = 900  # seconds a commit may go without check runs before having none cou
 OFF = {"disabled_fork", "disabled_inactivity"}  # a workflow's states when GitHub turned it off
 CLA = re.compile(r"\bcla\b", re.IGNORECASE)  # the CLA check, which fails over 100 commits and means nothing to a fork
 CLAIM = "Claim: an agent resolves the conflicts with upstream "  # the subject of the commit that hands a conflict to an agent
-CLAIM_WAIT = 6 * 3600  # seconds an agent has to push its merge onto its claim
+CLAIM_WAIT = review.CLAIM_WAIT  # seconds an agent has to push its merge onto its claim
+HOST = "omarchy-fork-maintenance on "  # the claim body's first line, then the claimer's host name
+REVIEW_ON = "review: on"  # the claim body's line that says only the claimer's review loop readies the PR
 STALE = 24 * 3600  # seconds after which a clone left by a killed run is removed
 NOBODY = {
     "GIT_AUTHOR_NAME": "omarchy-fork-maintenance",
@@ -120,6 +122,7 @@ class Job:
         self.identity: Dict[str, str] = {}
         self.required_checks: Optional[Set[str]] = None  # read once, when first needed
         self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
+        self.loop_said = False  # this run said the review loop needs the user
 
     def log(self, line: str) -> None:
         self.say(f"{self.fork.slug}: {line}")
@@ -199,6 +202,8 @@ class Job:
         if not open_pr and (off or not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
             return self.log("nothing to sync")
         held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
+        if live and self.under_review(tip):
+            return  # the claimer's review loop, or another machine's, has the branch
         claimed = self.claimed(tip) if live else None
         claim = bool(claimed)  # an agent is to merge on this branch
         if claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
@@ -290,6 +295,8 @@ class Job:
             self.track(listed[0].number if listed else None, tip, claimed[1], True)
             if not listed:
                 self.log(f"the sync PR was closed: upstream sync conflicts in {shown} wait for the next sync")
+            elif self.loop_said:
+                pass  # the review loop's warning says why
             else:
                 self.warn(f"upstream sync conflicts in {shown}: the agent didn't resolve them{pr}")
             return
@@ -305,7 +312,19 @@ class Job:
             return self.warn(f"upstream sync conflicts in {shown}: no agent is installed to resolve them")
         if self.dry:
             return self.log(f"conflicts in {shown}: would claim {BRANCH} and start an agent")
-        host = f"omarchy-fork-maintenance on {socket.gethostname()}"
+        reviewed = config.review()["enabled"]
+        if reviewed:  # an open PR the user may have readied goes back to draft: only the review readies it now
+            for pr in self.prs():
+                if pr.draft:
+                    continue
+                code, out = github.gh(self.fork.slug, "pr", "ready", "--undo", str(pr.number))
+                if code:
+                    return self.warn(
+                        f"upstream sync conflicts in {shown} wait: sync PR #{pr.number} didn't go back to draft for "
+                        f"its review (exit {code}): {github.last(out)}"
+                    )
+                self.log(f"put sync PR #{pr.number} back to draft: an agent resolves its conflicts, then a review")
+        host = f"omarchy-fork-maintenance on {socket.gethostname()}" + (f"\n{REVIEW_ON}" if reviewed else "")
         claim = self.must("commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", f"{CLAIM}{theirs}", "-m", host)
         code, out = self.git("push", "-q", "origin", f"{claim}:refs/heads/{BRANCH}")
         if code:
@@ -317,13 +336,71 @@ class Job:
         self.note(claim, now())
         self.log(f"claimed {BRANCH} for an agent: conflicts in {shown}")
         self.open_pr(news, draft=True)
-        self.start_agent(preset, claim, theirs, files, not self.is_ancestor(f"origin/{self.base}", parent))
+        self.start_agent(preset, claim, theirs, files, not self.is_ancestor(f"origin/{self.base}", parent), reviewed)
 
     def agent_works(self, tip: str, since: int) -> None:
         """The claim at tip is younger than CLAIM_WAIT: its agent has its time, and the branch stays as it is."""
         listed = self.prs()
         self.track(listed[0].number if listed else None, tip, since, True)
         self.log(f"an agent resolves the upstream sync conflicts{f' (PR #{listed[0].number})' if listed else ''}")
+
+    def review_claim(self, sha: str) -> Optional[Tuple[str, str]]:
+        """(claim, host) of the newest claim among the branch's own commits at sha when it says `review: on`: only
+        the claimer's review loop readies its PR. None for a claim without the line, which keeps the agent's rules."""
+        out = self.git("log", "--format=%H%x00%B%x1e", f"origin/{self.base}..{sha}")[1]
+        for entry in out.split("\x1e"):
+            commit, _, body = entry.strip().partition("\x00")
+            if not body.startswith(CLAIM):
+                continue
+            if REVIEW_ON not in body.splitlines():
+                return None
+            hosts = [line[len(HOST) :] for line in body.splitlines() if line.startswith(HOST)]
+            return commit, hosts[0] if hosts else "another machine"
+        return None
+
+    def review_mark(self, number: int, claim: str) -> Optional[Tuple[str, str]]:
+        """How the review of the claim ended, as the PR's comments say to every machine: ("clean", the head it approved),
+        ("needs-you", "") or ("", "") when it said nothing, so a ready PR is the user's. None when GitHub can't say."""
+        slug = self.fork.slug
+        jq = ".[] | [.author_association, .body] | @json"
+        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/issues/{number}/comments", "--jq", jq, json_out=True)
+        if code:
+            return None
+        try:
+            said = [(str(who), str(body)) for who, body in (json.loads(line) for line in out.splitlines() if line.strip())]
+        except (ValueError, TypeError):
+            return None
+        return review.last_mark(said, claim)
+
+    def loop_of(self, claim: str) -> Optional[Dict[str, Any]]:
+        """This machine's review loop of the claim, None when it runs none."""
+        state = review.load(self.fork.slug)
+        return state if state and state["claim"] == claim else None
+
+    def under_review(self, tip: str) -> bool:
+        """Whether a review loop holds the branch at tip, so that upstream's news wait, whatever the claim's age: this
+        machine's while it resolves or reviews, another machine's always. A loop that needs the user says so, and
+        e01's rules take the branch on from there."""
+        found = self.review_claim(tip)
+        if not found:
+            return False
+        claim, host = found
+        listed = self.prs()
+        number = listed[0].number if listed else None
+        state = self.loop_of(claim)
+        if state is None:
+            self.track(number, tip, self.made(claim), tip == claim)
+            self.log(f"the sync PR is under review on {host}")
+            return True
+        self.track(number, tip, self.made(claim), tip == claim, state)
+        if state["phase"] in review.ACTIVE:
+            doing = "reviewing" if state["phase"] == "reviewing" else "an agent resolves"
+            self.log(f"{doing} the upstream sync conflicts (round {state['round']} of {state['rounds']})")
+            return True
+        if state["phase"] == "needs-you":
+            self.loop_said = True
+            self.warn(f"the review of the agent's merge needs you: {review.words(state)}")
+        return False
 
     def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
         """(upstream commit, time) of the claim commit sha is, None when it is none."""
@@ -357,31 +434,57 @@ class Job:
         when = self.git("show", "-s", "--format=%ct", sha)[1]
         return int(when) if when.isdigit() else None
 
-    def track(self, number: Optional[int], head: str, since: Optional[int], claim: bool) -> None:
-        """What the report says of the agent: its PR and head, since when it has worked, its log if this machine has it,
-        and whether it still has to push its merge."""
-        log = agents.named(self.fork.slug, ".log")
+    def track(self, number: Optional[int], head: str, since: Optional[int], claim: bool, loop: Optional[Dict[str, Any]] = None) -> None:
+        """What the report says of the agent: its PR and head, since when it has worked, its log if this machine has it
+        (the current run's, with a review loop), and whether it still has to push its merge."""
+        loop = loop if loop is not None else review.load(self.fork.slug)
+        log = ((loop or {}).get("run") or {}).get("log") or agents.named(self.fork.slug, ".log")
         when = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).isoformat() if since else None
         self.agent = {"pr": number, "head": head, "since": when, "log": log if os.path.exists(log) else "", "claim": claim}
 
-    def start_agent(self, preset: agents.Preset, claim: str, theirs: str, files: List[str], lacks_base: bool) -> None:
+    def start_agent(
+        self, preset: agents.Preset, claim: str, theirs: str, files: List[str], lacks_base: bool, reviewed: bool = False
+    ) -> None:
         """The agent, in a checkout of its own, with the facts and the instructions as its prompt. lacks_base:
-        the claim is on top of an older sync PR that lacks the fork's newest commits, which the agent merges too."""
+        the claim is on top of an older sync PR that lacks the fork's newest commits, which the agent merges too.
+        reviewed: its review loop begins, and its exit wakes the loop."""
         slug = self.fork.slug
         listed = self.prs()
+        number = listed[0].number if listed else None
         prompt_path, log = agents.named(slug, ".prompt.md"), agents.named(slug, ".log")
-        try:
-            where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
-            facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, listed[0].number if listed else None, where, lacks_base, self.fork.parent)
-            agents.private(prompt_path)
-            with open(prompt_path, "w") as f:
-                f.write(agents.prompt(facts, agents.instructions(), agents.conventions()))
-            env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
-            agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn)
-        except (agents.Error, OSError, ValueError) as error:
-            raise Failed(f"claimed {BRANCH}, but {preset.name} didn't start: {error}") from None
-        self.track(listed[0].number if listed else None, claim, int(now().timestamp()), True)
+        loop: Optional[Dict[str, Any]] = None
+        if reviewed:
+            rounds = config.review()["rounds"]
+            known = {"base": self.base, "theirs": self.theirs, "sha": theirs, "files": files, "parent": self.fork.parent, "pr": number, "identity": self.identity}
+            loop, _ = review.step(review.begin(claim, rounds, known), {"done": False}, now().timestamp())
+            log = review.run_files(slug, "resolver", 1)[0]
+        with review.lock(slug, review.WAKE_WAIT if reviewed else 0):  # its exit wake reads the loop once saved
+            try:
+                where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
+                facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
+                agents.private(prompt_path)
+                with open(prompt_path, "w") as f:
+                    f.write(agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed))
+                env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
+                if loop is None:
+                    agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn)
+                else:
+                    loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
+            except (agents.Error, OSError, ValueError) as error:
+                if loop is not None:  # its next step finds the run done and the branch unmoved: the user is told
+                    loop["run"]["done"] = ""
+                    self.save_loop(loop)
+                raise Failed(f"claimed {BRANCH}, but {preset.name} didn't start: {error}") from None
+            if loop is not None:
+                self.save_loop(loop)
+        self.track(number, claim, int(now().timestamp()), True, loop)
         self.log(f"started {preset.name} on the conflicts, writing to {log}")
+
+    def save_loop(self, loop: Dict[str, Any]) -> None:
+        try:
+            review.save(self.fork.slug, loop)
+        except OSError as error:
+            self.warn(f"can't save the review loop: {error}")
 
     def due(self) -> bool:
         """Whether a sync is due: the fork's last one, the merge of its latest sync PR as GitHub has it, is
@@ -455,6 +558,22 @@ class Job:
                 continue
             since = self.claimed_since(pr.head)
             agent = since is not None  # the agent's PR: its branch carries a claim
+            found = self.review_claim(pr.head) if agent else None
+            if found:  # only the claimer's loop readies it, on a clean review; one the user readied merges
+                if pr.draft:
+                    state = self.loop_of(found[0])
+                    self.track(pr.number, pr.head, since, False, state)
+                    self.log(f"sync PR #{pr.number} waits for its review" + ("" if state else f" on {found[1]}"))
+                    continue
+                self.track(pr.number, pr.head, since, False)
+                approved = self.review_mark(pr.number, found[0])
+                if approved is None:
+                    self.log(f"sync PR #{pr.number} waits: its review comments can't be read")
+                elif approved[0] == "clean" and approved[1] != pr.head:  # pushed after the review; its claimer drafts it
+                    self.log(f"sync PR #{pr.number} waits: it moved after its clean review on {found[1]}")
+                else:  # its clean review's head, or the user's ready
+                    self.settle(pr, *self.checks(pr.head, agent))
+                continue
             if agent:
                 self.track(pr.number, pr.head, since, False)
                 if self.young(pr.head):
@@ -777,6 +896,8 @@ def run_forks(
             warn(f"{slug}: its upstream is unknown (no parent on GitHub)")
         else:
             try:
+                if not dry and review.load(slug):  # a reboot or a lost wrapper left the loop where it was
+                    review.advance(slug, tell, spawn, lambda: now().timestamp())
                 chosen, days = config.settings(slug), config.cadence()["syncEveryDays"]
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
                     job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, days, verbose)

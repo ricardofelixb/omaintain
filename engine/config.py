@@ -17,6 +17,8 @@ SYNC_DAYS = (1, 30)  # the days between upstream syncs the user may choose
 RUN_HOURS = (1, 2, 3, 4, 6, 8, 12, 24)  # the hours between runs: each maps onto one OnCalendar expression
 DEFAULT_SYNC_DAYS = 7
 DEFAULT_RUN_HOURS = 6
+REVIEW_ROUNDS = (1, 5)  # the review rounds the user may choose
+DEFAULT_REVIEW_ROUNDS = 3
 
 
 class ConfigError(Exception):
@@ -146,6 +148,44 @@ def set_conventions(on: bool) -> None:
     with transaction():
         data = load()
         data["conventions"] = on
+        save(data)
+
+
+def review() -> Dict[str, Any]:
+    """The review of the agent's merge, for all forks: {"enabled", "rounds", "agent"}, the default for each the
+    config lacks or holds wrong; "agent" {} is the resolver's."""
+    held = load().get("review")
+    held = held if isinstance(held, dict) else {}
+    rounds = held.get("rounds")
+    choice = held.get("agent")
+    ok = isinstance(choice, dict) and len(choice) == 1
+    kind, value = next(iter(choice.items())) if ok else ("", "")
+    return {
+        "enabled": held.get("enabled") is not False,
+        "rounds": rounds if type(rounds) is int and REVIEW_ROUNDS[0] <= rounds <= REVIEW_ROUNDS[1] else DEFAULT_REVIEW_ROUNDS,
+        "agent": {kind: value} if kind in ("preset", "custom") and isinstance(value, str) and value else {},
+    }
+
+
+def set_review(enabled: Optional[bool] = None, rounds: Optional[int] = None, choice: Optional[Dict[str, str]] = None) -> None:
+    """Save what is given of the review, keeping the rest; `choice` {} is the resolver's agent."""
+    if rounds is not None and not REVIEW_ROUNDS[0] <= rounds <= REVIEW_ROUNDS[1]:
+        raise ConfigError(f"{rounds} review rounds is not possible; choose {REVIEW_ROUNDS[0]} to {REVIEW_ROUNDS[1]}")
+    with transaction():
+        data = load()
+        held = {key: value for key, value in review().items() if key != "agent"}
+        current = review()["agent"]
+        if current:
+            held["agent"] = current
+        if enabled is not None:
+            held["enabled"] = enabled
+        if rounds is not None:
+            held["rounds"] = rounds
+        if choice is not None:
+            held.pop("agent", None)
+            if choice:
+                held["agent"] = choice
+        data["review"] = held
         save(data)
 
 

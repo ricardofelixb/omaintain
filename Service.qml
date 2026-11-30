@@ -33,6 +33,8 @@ Item {
     // whose fork-maintenance skill each holds, as `skills` answered (null until it has).
     property bool conventions: false
     property var skills: null
+    // The review of the agent's merge, for all forks: {enabled, rounds, agent, instructions}, as status said.
+    property var review: null
     // The skill folders are brought in step with the switch when the widget loads, which is also after a plugin
     // update, each time the panel opens and when another runner is chosen: by the first listing after, which says
     // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
@@ -58,6 +60,7 @@ Item {
     // The copy of a remote runner's instructions that `instructions edit` opened: each change to it is sent back.
     // Choosing a runner names none, so a copy opened before is no longer watched.
     property string editing: ""
+    property string editingReview: ""
     readonly property bool remote: runner !== Model.LOCAL
     property int remoteBadge: 0
     property bool unreachable: false
@@ -159,6 +162,8 @@ Item {
                 cadence = Model.cadenceOf(data.cadence);
             if (data.agent !== undefined)
                 agent = data.agent;
+            if (data.review !== undefined)
+                review = data.review;
             if (typeof data.conventions === "boolean") {
                 conventions = data.conventions;
                 if (skillsDue) {
@@ -248,6 +253,23 @@ Item {
 
     // The switch is the runner's; the skill's copies are this machine's, made once the runner saved the switch on
     // and taken back once it saved it off.
+    // The review switch, the rounds before the fork needs the user, and the reviewer ("same" is the resolver's agent).
+    function setReview(on) {
+        change(["set-review", on ? "on" : "off"], "agent");
+    }
+
+    function setReviewRounds(rounds) {
+        change(["set-review", "--rounds", String(rounds)], "agent");
+    }
+
+    function setReviewer(id) {
+        change(["set-review", "--agent", id], "agent");
+    }
+
+    function setCustomReviewer(command) {
+        change(["set-review", "--custom", command], "agent");
+    }
+
     function setConventions(on) {
         change(["set-conventions", on ? "on" : "off"], "agent");
     }
@@ -264,13 +286,14 @@ Item {
         skillsProcess.running = true;
     }
 
-    // Edit opens the user's copy (made from the shipped file at first) in their editor; reset removes it.
-    function instructions(action) {
+    // Edit opens the user's copy (made from the shipped file at first) in their editor; reset removes it. With
+    // `forReview` these are the reviewer's instructions.
+    function instructions(action, forReview) {
         if (!ready || instructionsProcess.running)
             return ;
         agentNote = "";
         agentFailed = false;
-        instructionsProcess.command = [helperPath(), "instructions", action];
+        instructionsProcess.command = [helperPath(), "instructions", action].concat(forReview ? ["--review"] : []);
         instructionsProcess.running = true;
     }
 
@@ -338,10 +361,12 @@ Item {
             }
             root.runner = Model.runnerOf(panel);
             root.editing = Model.editingOf(panel);
+            root.editingReview = Model.editingOf(panel, true);
         }
         onLoadFailed: {
             root.runner = Model.LOCAL;
             root.editing = "";
+            root.editingReview = "";
         }
     }
 
@@ -363,6 +388,16 @@ Item {
         }
     }
 
+    FileView {
+        path: root.editingReview
+        watchChanges: true
+        printErrors: false
+        onFileChanged: {
+            reload();
+            putReviewTimer.restart();
+        }
+    }
+
     // An editor saves in a burst of writes: the last one is sent. The engine reads the copy itself and sends it only
     // while it is still the one open for the runner.
     Timer {
@@ -375,6 +410,20 @@ Item {
                 return ;
             }
             putProcess.command = [root.helperPath(), "instructions", "put", "--edited"];
+            putProcess.running = true;
+        }
+    }
+
+    Timer {
+        id: putReviewTimer
+
+        interval: 500
+        onTriggered: {
+            if (putProcess.running) {
+                restart();
+                return ;
+            }
+            putProcess.command = [root.helperPath(), "instructions", "put", "--edited", "--review"];
             putProcess.running = true;
         }
     }
