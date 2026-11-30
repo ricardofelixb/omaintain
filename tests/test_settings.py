@@ -148,7 +148,8 @@ class Settings(SettingsCase):
 
 class Upgrade(SettingsCase):
     def test_the_version_is_past_the_one_that_ignores_settings_and_cadence(self):
-        self.assertNotEqual((ROOT / "VERSION").read_text().strip(), "0.1.0")
+        for older in ("0.1.0", "0.2.0"):  # 0.2.0 was installed before the timer and config locks
+            self.assertNotEqual((ROOT / "VERSION").read_text().strip(), older)
         self.assertEqual((ROOT / "VERSION").read_text().strip(), json.loads((ROOT / "manifest.json").read_text())["version"])
 
     def test_the_panels_own_commands_bring_an_older_installed_engine_up_to_date(self):
