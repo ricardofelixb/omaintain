@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, schedule
+from engine import config, schedule, sync
 from support import load_entry
 from test_sync import JAN_5, SyncCase
 
@@ -182,6 +182,8 @@ class Cadence(SettingsCase):
             ("--sync-days", "0"),
             ("--sync-days", "31"),
             ("--sync-days", "x"),
+            ("--sync-days", "\u00b2"),
+            ("--run-hours", "-6"),
             ("--run-hours", "5"),
             ("--run-hours", "0"),
             ("--run-hours", "25"),

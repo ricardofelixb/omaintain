@@ -409,7 +409,7 @@ Panel {
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                onEditingFinished: forks.setCadence(text, hoursField.text)
+                onEditingFinished: if (text !== String(forks.cadence.syncEveryDays)) forks.setCadence(text, hoursField.text)
               }
 
               Text {
@@ -429,7 +429,7 @@ Panel {
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                onEditingFinished: forks.setCadence(daysField.text, text)
+                onEditingFinished: if (text !== String(forks.cadence.runEveryHours)) forks.setCadence(daysField.text, text)
               }
 
               Text {

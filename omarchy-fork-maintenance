@@ -125,7 +125,7 @@ def choose(slug: str, name: str, value: str) -> int:
 
 def whole(text: Optional[str]) -> Optional[int]:
     """A cadence value from the command line: None when absent."""
-    if text is not None and not text.isdigit():
+    if text is not None and not (text.isascii() and text.isdigit()):
         raise config.ConfigError(f"{text} is not a whole number")
     return None if text is None else int(text)
 

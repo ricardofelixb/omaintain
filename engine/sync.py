@@ -38,8 +38,8 @@ from engine import config, github, seen, tags
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
-SYNC_EVERY = config.DEFAULT_SYNC_DAYS  # UTC dates between upstream syncs, unless the cadence says otherwise: a run
-# earlier in the day than the last merge still waits
+# UTC dates between upstream syncs unless the cadence says otherwise: a run earlier in the day than the last merge waits
+SYNC_EVERY = config.DEFAULT_SYNC_DAYS
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
 GRACE = 900  # seconds a commit may go without check runs before having none counts as passing

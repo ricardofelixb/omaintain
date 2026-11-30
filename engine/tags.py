@@ -38,4 +38,3 @@ def parse(refs: Iterable[str]) -> List[Number]:
 def next_after(found: List[Number], day: Tuple[int, int]) -> str:
     """The tag for today: n counts up from the highest of today's, and starts at 1 on a new day."""
     return name((*day, 1 + max((n for year, month_day, n in found if (year, month_day) == day), default=0)))
-

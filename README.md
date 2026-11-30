@@ -17,7 +17,7 @@ commits as a merge commit. You never clone or list anything yourself.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
   branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
-  A new PR is opened only when the last merged sync is at least 7 days old (the cadence setting) (UTC dates).
+  A new PR is opened only when the last merged sync is at least 7 days old (by default, see Settings) (UTC dates).
 - A push restarts a PR's checks, so upstream's news go onto an open PR only once it has gone 7 days without a push;
   the fork's own new commits go on at once.
 - A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.
@@ -124,7 +124,7 @@ jq '.forks | map_values(.warnings)' ~/.local/state/omarchy-fork-maintenance/stat
 ## Schedule
 
 Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`, that runs the engine every
-6 hours (the setting) (with `Persistent=true`, so a run missed while the machine slept happens at wake-up); switching the last one
+6 hours by default, see Settings (with `Persistent=true`, so a run missed while the machine slept happens at wake-up); switching the last one
 off removes it. The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
 `VERSION` differs. `journalctl --user -u omarchy-fork-maintenance` holds each run's lines.
 
