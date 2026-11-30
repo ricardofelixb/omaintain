@@ -94,12 +94,20 @@ function needsRows(forks) {
   return rows
 }
 
+// The slugs switched on in the engine's config, which needs no GitHub to be read.
+function enabledSlugs(config) {
+  if (!config || config.version !== 1 || typeof config.forks !== "object" || config.forks === null) return []
+  return Object.keys(config.forks).filter(function(slug) {
+    return config.forks[slug] && config.forks[slug].enabled === true
+  }).sort()
+}
+
 // The badge: what the last run's report warned of, for the forks that are switched on.
-function badgeTotal(report, forks) {
+function badgeTotal(report, slugs) {
   if (!report || typeof report.forks !== "object" || report.forks === null || report.version !== 1) return 0
   var total = 0
-  for (var i = 0; i < forks.length; i++) {
-    var entry = forks[i].enabled ? report.forks[forks[i].slug] : null
+  for (var i = 0; i < slugs.length; i++) {
+    var entry = report.forks[slugs[i]]
     if (entry && Array.isArray(entry.warnings)) total += entry.warnings.length
   }
   return total

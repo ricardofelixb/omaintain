@@ -20,14 +20,22 @@ Item {
     property string syncingSlug: ""
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
-    readonly property int badgeCount: Model.badgeTotal(report, forks)
+    // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
+    property var configured: null
+    readonly property var enabledSlugs: Model.enabledSlugs(configured)
+    readonly property int badgeCount: Model.badgeTotal(report, enabledSlugs)
     property bool runStarted: false
     property bool detailedQueued: false
-    readonly property int enabledCount: Model.enabledCount(forks)
+    readonly property int enabledCount: enabledSlugs.length
 
     function reportPath() {
         var state = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state");
         return state + "/omarchy-fork-maintenance/status.json";
+    }
+
+    function configPath() {
+        var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
+        return config + "/omarchy-fork-maintenance/config.json";
     }
 
     function helperPath() {
@@ -38,6 +46,8 @@ Item {
         if (ready)
             return ;
         ready = true;
+        // A plugin upgraded under a timer that runs the old installed copy: this checkout brings the copy up to date.
+        Quickshell.execDetached([helperPath(), "schedule", "refresh"]);
         refresh();
     }
 
@@ -102,6 +112,21 @@ Item {
     }
 
     visible: false
+
+    FileView {
+        path: root.configPath()
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                root.configured = JSON.parse(text());
+            } catch (failure) {
+                root.configured = null;
+            }
+        }
+        onLoadFailed: root.configured = null
+    }
 
     FileView {
         path: root.reportPath()
