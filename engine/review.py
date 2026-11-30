@@ -374,7 +374,10 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
     return state
 
 
-def advance(slug: str, say: Callable[[str], object] = print, spawn: Callable[..., Any] = subprocess.Popen) -> Optional[Dict[str, Any]]:
+def advance(
+    slug: str, say: Callable[[str], object] = print, spawn: Callable[..., Any] = subprocess.Popen,
+    clock: Callable[[], float] = time.time,
+) -> Optional[Dict[str, Any]]:  # fmt: skip
     """One step of the fork's loop, when no other step holds it; returns the state it left, None when there is none."""
     with lock(slug) as mine:
         if not mine:
@@ -387,7 +390,7 @@ def advance(slug: str, say: Callable[[str], object] = print, spawn: Callable[...
             drop(slug)
             return None
         was = state["phase"]
-        state, actions = step(state, seen, time.time())
+        state, actions = step(state, seen, clock())
         if was == "reviewing" and state["phase"] != "reviewing" or state["phase"] == "needs-you":
             remove_review(slug)
         state = perform(slug, state, actions, say, spawn)

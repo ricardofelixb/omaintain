@@ -233,6 +233,7 @@ class Choice(SyncCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+        config.set_review(enabled=False)  # the agent's own command, unwrapped: tests/test_claim.py has the review loop
 
     def main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
