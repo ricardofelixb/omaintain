@@ -1109,7 +1109,7 @@ def well_formed(forks: Any) -> bool:
     def copy_ok(copy: Any) -> bool:
         return (isinstance(copy, dict) and copy.get("state") in COPY_STATES
                 and all(isinstance(copy.get(key), str) for key in ("path", "kind", "reason"))
-                and (copy.get("command") is None or isinstance(copy.get("command"), str)))  # fmt: skip
+                and "command" in copy and (copy["command"] is None or isinstance(copy["command"], str)))  # fmt: skip
 
     return isinstance(forks, dict) and all(
         isinstance(slug, str) and isinstance(fork, dict) and isinstance(fork.get("head"), str)

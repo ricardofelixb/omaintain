@@ -9,6 +9,7 @@ transport, quoting and stream are what is tested, without a network."""
 
 import json
 import os
+import shlex
 import socket
 import sys
 import unittest
@@ -132,9 +133,11 @@ class Due(unittest.TestCase):
 
     def test_a_malformed_record_is_pushed_to_again(self):
         records = {"bad": {"at": "t", "reached": True, "error": "", "forks": {"me/app": "bad"}},
-                   "copy": self.record(copies=["updated"])}
+                   "copy": self.record(copies=["updated"]), "command": self.record(copies=["current"])}
         records["copy"]["forks"]["me/app"]["copies"][0] = "bad"
-        self.assertEqual(sync.due(["bad", "copy"], self.HEADS, records), ["bad", "copy"])
+        del records["command"]["forks"]["me/app"]["copies"][0]["command"]
+        listed = ["bad", "copy", "command"]
+        self.assertEqual(sync.due(listed, self.HEADS, records), listed)
 
     def test_no_head_known_pushes_nothing(self):
         self.assertEqual(sync.due(["new"], {}, {}), [])
@@ -218,10 +221,18 @@ class Push(MachinesCase):
         self.assertEqual(self.ssh_targets(), ["vps", "vps"])
 
     def test_a_malformed_answer_is_a_failed_push_and_the_next_machine_is_still_pushed_to(self):
+        self.malformed_answer({"forks": {"me/app": "bad"}})
+
+    def test_an_answer_with_a_copy_missing_a_field_is_a_failed_push(self):
+        copy = {"path": "/tmp/app", "kind": "clone", "state": "current", "reason": ""}
+        self.malformed_answer({"forks": {"me/app": {"head": "b" * 40, "at": "t", "copies": [copy]}}})
+
+    def malformed_answer(self, answer):
+        """vps answers `answer` once: a failed push, mac after it still updated, vps updated once it answers well."""
         clone = self.far_clone("vps")
         other = self.far_clone("mac")
         self.listed("vps", "mac")
-        self.tools_without("vps", "python3", python='#!/bin/sh\necho \'{"forks": {"me/app": "bad"}}\'\n')
+        self.tools_without("vps", "python3", python=f"#!/bin/sh\necho {shlex.quote(json.dumps(answer))}\n")
         head = self.moved()
         self.assertEqual(self.update(), ["vps: its answer can't be read"])
         record = self.held()["machines"]["vps"]
