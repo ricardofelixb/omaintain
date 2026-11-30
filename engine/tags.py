@@ -1,4 +1,4 @@
-"""The calendar release tags, carried over from the orchestrator's maintenance/forks.py: `v<year>.<month*100+day>.<n>`
+"""The calendar release tags pushed on a fork's default branch once its checks pass: `v<year>.<month*100+day>.<n>`
 (UTC date, no leading zeros, n counting up per day). The rules are pure, so that tests need no repo; the step that
 reads the fork's tags, checks its head and pushes the next one is `sync.Job.tag`. A tag is never moved or deleted.
 

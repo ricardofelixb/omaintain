@@ -9,7 +9,7 @@ happen.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P1 (tags trigger release workflows) · **context:** engine config and tag rules, panel
-settings · **repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** stacks on e01s03
+settings · **repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** stacks on e01s03
 
 Expected size: about 400 changed lines without tests.
 

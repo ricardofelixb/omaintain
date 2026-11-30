@@ -1,7 +1,7 @@
 {
   "Self": {
-    "HostName": "omarchy",
-    "DNSName": "omarchy.example.ts.net.",
+    "HostName": "laptop",
+    "DNSName": "laptop.example.ts.net.",
     "Online": true,
     "OS": "linux",
     "TailscaleIPs": [
@@ -11,8 +11,8 @@
   },
   "Peer": {
     "nodekey:peer0": {
-      "HostName": "MacBook Air de Rodrigo",
-      "DNSName": "macbook-air-de-rodrigo.example.ts.net.",
+      "HostName": "Guest\u2019s Mac",
+      "DNSName": "guests-mac.example.ts.net.",
       "Online": false,
       "OS": "macOS",
       "TailscaleIPs": [
@@ -21,8 +21,8 @@
       ]
     },
     "nodekey:peer1": {
-      "HostName": "omarchybook",
-      "DNSName": "omarchybook.example.ts.net.",
+      "HostName": "desktop",
+      "DNSName": "desktop.example.ts.net.",
       "Online": false,
       "OS": "linux",
       "TailscaleIPs": [
@@ -31,8 +31,8 @@
       ]
     },
     "nodekey:peer2": {
-      "HostName": "agents-runtime-la",
-      "DNSName": "agents-runtime-la.example.ts.net.",
+      "HostName": "build-server",
+      "DNSName": "build-server.example.ts.net.",
       "Online": true,
       "OS": "linux",
       "TailscaleIPs": [
@@ -41,8 +41,8 @@
       ]
     },
     "nodekey:peer3": {
-      "HostName": "Ricardo\u2019s Mac mini",
-      "DNSName": "ricardos-mac-mini.example.ts.net.",
+      "HostName": "Family\u2019s Mac",
+      "DNSName": "mac.example.ts.net.",
       "Online": true,
       "OS": "macOS",
       "TailscaleIPs": [
@@ -51,8 +51,8 @@
       ]
     },
     "nodekey:peer4": {
-      "HostName": "DESKTOP-BC7NOT7",
-      "DNSName": "desktop-bc7not7.example.ts.net.",
+      "HostName": "WINDOWS-PC",
+      "DNSName": "windows-pc.example.ts.net.",
       "Online": false,
       "OS": "windows",
       "TailscaleIPs": [
@@ -61,8 +61,8 @@
       ]
     },
     "nodekey:peer5": {
-      "HostName": "Xiaomi 18 Fold",
-      "DNSName": "xiaomi-18-fold-1.example.ts.net.",
+      "HostName": "Phone",
+      "DNSName": "phone-1.example.ts.net.",
       "Online": true,
       "OS": "android",
       "TailscaleIPs": [
@@ -72,7 +72,7 @@
     },
     "nodekey:peer6": {
       "HostName": "localhost",
-      "DNSName": "iphone-14-pro.example.ts.net.",
+      "DNSName": "tablet.example.ts.net.",
       "Online": true,
       "OS": "iOS",
       "TailscaleIPs": [
@@ -81,8 +81,8 @@
       ]
     },
     "nodekey:peer7": {
-      "HostName": "orgo-desktop",
-      "DNSName": "orgo-desktop.example.ts.net.",
+      "HostName": "workstation",
+      "DNSName": "workstation.example.ts.net.",
       "Online": true,
       "OS": "linux",
       "TailscaleIPs": [
@@ -91,8 +91,8 @@
       ]
     },
     "nodekey:peer8": {
-      "HostName": "Ricardo\u2019s MacBook Air",
-      "DNSName": "ricardos-macbook-air.example.ts.net.",
+      "HostName": "Old Laptop",
+      "DNSName": "old-laptop.example.ts.net.",
       "Online": false,
       "OS": "macOS",
       "TailscaleIPs": [

@@ -9,7 +9,7 @@ merge commit, without my cloning or listing anything.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P1 (pushes to the user's GitHub repos) · **context:** new plugin, engine + panel ·
-**repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** bottom layer, branched from `main`
+**repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** bottom layer, branched from `main`
 
 Expected size: about 480 changed lines without tests. It is above the usual 400 because the tracer carries the
 plugin's skeleton (manifest, panel, service, engine entry, test runner, CI).
@@ -28,27 +28,27 @@ Accepted limits:
 
 ## 3. Context
 
-Today `/home/ricardo/Projects/orchestrator/maintenance/forks.py` does this from the owner's daily maintenance, for the
+Today the owner's previous fork script (`maintenance/forks.py`) does this from the owner's daily maintenance, for the
 git repos under `~/Projects/forks` that have an `upstream` remote. Its docstring is the behavior spec; step 1 (Sync)
 is what this story carries over, without the claim. The plugin replaces the folder scan with the GitHub API and an
 opt-in switch per fork, so anyone can use it.
 
 `gh repo list --fork --json nameWithOwner,parent,defaultBranchRef,isArchived` (gh 2.106.0) returns, per fork,
 `parent` as `{"name": ..., "owner": {"login": ...}}` without the parent's default branch, so the engine reads that
-branch from git (`git ls-remote --symref <url> HEAD`) as forks.py's `default_of` does. All six forks the orchestrator
+branch from git (`git ls-remote --symref <url> HEAD`) as forks.py's `default_of` does. All six forks the previous fork script
 maintains today have their `upstream` remote equal to their GitHub parent.
 
 ## 4. Zoom-out (existing modules)
 
 New repo: only `README.md` and `LICENSE`. Prior art to follow:
 
-- `/home/ricardo/Projects/omarchy/omarchy-unsaved-work`: `manifest.json` (bar-widget kind, `entryPoints.barWidget`,
+- The omarchy-unsaved-work plugin: `manifest.json` (bar-widget kind, `entryPoints.barWidget`,
   `activation: on-demand`), `Panel.qml` holding a `Service.qml` that runs one Python helper with `Process` and
   `Quickshell.execDetached`, `Model.js` for pure view logic, `tests/run.sh` (unittest with `python3 -I`, `jq empty
   manifest.json`, then `omarchy plugin validate` and `qmllint` when Omarchy is installed).
-- `/home/ricardo/Projects/forks/omarchy-github`: a logged-out gh is a state with the message to sign in, never an
+- The omarchy-github plugin: a logged-out gh is a state with the message to sign in, never an
   error; secrets are redacted from any gh output shown.
-- `/home/ricardo/Projects/orchestrator/tests/test_maintenance_forks.py`: `FakeGh` (PRs, merges and check runs of one
+- The previous fork script's `tests/test_maintenance_forks.py`: `FakeGh` (PRs, merges and check runs of one
   repo, backed by a bare origin) and real bare repos for the fork and its upstream.
 
 ## 5. Requirements
@@ -146,7 +146,7 @@ folder into the worktree and commit it.
 
 ## 13. Steps
 
-1. Port FakeGh and the bare-repo fixture from the orchestrator's tests; failing tests for news → one sync PR, a second
+1. Port FakeGh and the bare-repo fixture from the previous fork script's tests; failing tests for news → one sync PR, a second
    run changes nothing, a merged sync is followed by the next a week later, different default branch names, a PR or
    branch another machine made first, conflict is a WARN, dry run → verify: `python3 -I -m unittest discover -s tests -p 'test_sync.py' -v` fails first.
 2. `engine/github.py`, `engine/config.py`, the fork list and switches → verify: `python3 -I -m unittest discover -s tests -p 'test_forks.py' -v`

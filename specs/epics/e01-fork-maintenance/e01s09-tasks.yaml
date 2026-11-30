@@ -1,34 +1,34 @@
 story_id: e01s09
-title: Remove forks.py from the orchestrator repo
+title: Remove forks.py from the owner's maintenance repo
 spec: e01s09-remove-orchestrator-forks.md
-repo: /home/ricardo/Projects/orchestrator
+repo: owner's maintenance repo (holds the previous fork script)
 status: failing
 bcps: 2
 tasks:
   - id: 1
     description: Gate - the plugin maintains the owner's forks, conventions on, before anything is removed
-    verify: cd /home/ricardo/Projects/omarchy/omarchy-fork-maintenance && ./omarchy-fork-maintenance status --json | jq -e '.conventions == true and ([.forks[] | select(.enabled)] | length >= 6)'
+    verify: cd <this plugin's checkout> && ./omarchy-fork-maintenance status --json | jq -e '.conventions == true and ([.forks[] | select(.enabled)] | length >= 6)'
     risk: P1
     security: low
     status: failing
     allure: { severity: high, categories: [gate] }
   - id: 2
     description: Remove forks.py, its tests and fork-conflicts.md, and its calls from linux.py and the macOS daily task
-    verify: cd /home/ricardo/Projects/orchestrator && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && test ! -e maintenance/fork-conflicts.md && ! grep -n "import forks\|t_forks" maintenance/linux.py maintenance/macos/daily.sh maintenance/macos/lib.sh
+    verify: cd <previous fork script's repo> && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && test ! -e maintenance/fork-conflicts.md && ! grep -n "import forks\|t_forks" maintenance/linux.py maintenance/macos/daily.sh maintenance/macos/lib.sh
     risk: P2
     security: low
     status: failing
     allure: { severity: normal, categories: [removal] }
   - id: 3
     description: README and docs point at the plugin instead of forks.py
-    verify: cd /home/ricardo/Projects/orchestrator && ! git grep -n "forks\.py\|fork-conflicts\.md" -- ':!specs'
+    verify: cd <previous fork script's repo> && ! git grep -n "forks\.py\|fork-conflicts\.md" -- ':!specs'
     risk: P2
     security: low
     status: failing
     allure: { severity: minor, categories: [docs] }
   - id: 4
-    description: The orchestrator suite and a dry maintenance run still pass
-    verify: cd /home/ricardo/Projects/orchestrator && python3 -m unittest discover -s tests && python3 maintenance/linux.py --dry-run >/dev/null
+    description: The maintenance repo's suite and a dry maintenance run still pass
+    verify: cd <previous fork script's repo> && python3 -m unittest discover -s tests && python3 maintenance/linux.py --dry-run >/dev/null
     risk: P2
     security: low
     status: failing

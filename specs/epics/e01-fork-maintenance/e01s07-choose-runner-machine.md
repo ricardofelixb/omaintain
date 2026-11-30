@@ -9,7 +9,7 @@ the maintenance can live on an always-on machine such as a headless VPS.
 ## 2. Type, risk, context
 
 **type:** feat · **risk:** P1 (installs software and a timer on another machine) · **context:** engine runner and
-forwarding, panel machine picker · **repo:** `ricardofelixb/omarchy-fork-maintenance` · **stack:** stacks on e01s06
+forwarding, panel machine picker · **repo:** this plugin's repo, `omarchy-fork-maintenance` · **stack:** stacks on e01s06
 
 Expected size: about 420 changed lines without tests.
 
@@ -27,7 +27,7 @@ Accepted limits:
 
 ## 3. Context
 
-forks.py ran on every machine the orchestrator's maintenance runs on, safely because GitHub is the lock. Owner
+forks.py, the owner's previous fork script, ran on every machine the owner's maintenance runs on, safely because GitHub is the lock. Owner
 decision 6: the user picks one runner from this machine, the Tailscale peers and a typed ssh host; one machine runs,
 two are still safe. omarchy-unsaved-work already finds peers with `tailscale status --json`, names them by their
 MagicDNS label, prefers an ssh-config alias that resolves to the peer (`ssh -G`), and runs its script there with
