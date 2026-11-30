@@ -17,10 +17,14 @@ ShellRoot {
       reset()
       forks.setTuning(false, "--model", "too-long")  // refused, so the effort picked after it is not sent
       forks.setTuning(false, "--effort", "high")
+      forks.setSetting("demo", "auto-merge", false)  // another control's change still is
     },
     function() {
-      expect(calls(), ["set-agent --model too-long", "status --json"], "the change after a refused one")
-      expect([forks.agentFailed, forks.agentNote], [true, "model name is longer than 200 characters"], "the refusal")
+      expect(calls(), ["set-agent --model too-long", "set demo auto-merge off", "status --json"],
+        "the changes after a refused one")
+      expect([forks.agentFailed, forks.agentNote],
+        [true, "model name is longer than 200 characters (the changes after it were not made)"], "the refusal")
+      expect(forks.settingFailed, false, "the other control's change")
     },
   ]
   property int step: 0

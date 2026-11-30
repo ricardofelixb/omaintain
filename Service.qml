@@ -238,14 +238,20 @@ Item {
         pending[part] = value;
         if (pending.exit === null || pending.out === null || pending.err === null)
             return ;
-        const answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
+        let answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
         pending = ({ exit: null, out: null, err: null });
         changing = false;
+        if (answer.failed) {
+            // The same control's later changes were picked against the refused one: drop them, say so, and keep its
+            // reason on show. Other controls' changes go on.
+            const kept = changeQueue.filter(function(c) { return c.target !== changeTarget });
+            if (kept.length < changeQueue.length)
+                answer = { failed: true, note: answer.note + " (the changes after it were not made)" };
+            changeQueue = kept;
+        }
         note(changeTarget, answer);
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
-        if (answer.failed)
-            changeQueue = [];  // those picked after it were picked against it; its reason stays on show
         if (changeQueue.length > 0)
             Qt.callLater(function() { root.nextChange() });  // the last one's answer is listed
         else
