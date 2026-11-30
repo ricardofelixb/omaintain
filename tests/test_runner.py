@@ -172,6 +172,13 @@ class Use(RunnerCase):
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
         self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "be careful\n")
 
+    def test_the_instructions_override_goes_even_when_this_machine_has_no_config(self):
+        Path(config.path()).unlink()
+        Path(agents.user_instructions()).write_text("be careful\n")
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "be careful\n")
+        self.assertFalse((self.vps / ".config/omarchy-fork-maintenance/config.json").exists())
+
     def test_a_refused_linger_says_the_line_to_run_there(self):
         (self.vps / ".linger-refused").touch()
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())

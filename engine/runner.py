@@ -175,13 +175,15 @@ def receive(raw: bytes) -> str:
     except (ValueError, AttributeError):
         raise Error("the config sent is not JSON") from None
     with config.transaction():
-        if os.path.exists(config.path()) or held is None:
+        if os.path.exists(config.path()):
             return "kept"
-        if not isinstance(held, dict) or held.get("version") != config.VERSION or not isinstance(held.get("forks"), dict):
+        if held is not None and (not isinstance(held, dict) or held.get("version") != config.VERSION
+                                 or not isinstance(held.get("forks"), dict)):
             raise Error(f"the config sent is not a version {config.VERSION} config")
         if isinstance(text, str) and text.strip() and not agents.own_instructions():
-            agents.put_instructions(text)
-        config.save(held)
+            agents.put_instructions(text)  # even with no config sent: the user's instructions come before any fork
+        if held is not None:
+            config.save(held)
     return "received"
 
 
