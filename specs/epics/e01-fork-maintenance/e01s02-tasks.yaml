@@ -10,21 +10,21 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_merge.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, merge] }
   - id: 2
     description: Merge, retitle, required checks, statuses, grace and disabled workflow rules in engine/sync.py
     verify: python3 -I -m unittest discover -s tests -p 'test_merge.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, merge] }
   - id: 3
     description: Self-install copy, systemd user units, enable/disable keep the schedule, per-machine run lock
     verify: python3 -I -m unittest discover -s tests -p 'test_schedule.py' -v
     risk: P1
     security: low
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, schedule] }
   - id: 4
     description: With a fork switched on, the timer is enabled on this machine
