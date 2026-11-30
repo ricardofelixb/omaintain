@@ -38,5 +38,5 @@ tasks:
     verify: ./omarchy-fork-maintenance forks --json | jq -e '.state == "ok" and (.forks | length) > 0'
     risk: P1
     security: low
-    status: failing
+    status: passing
     allure: { severity: high, categories: [live] }
