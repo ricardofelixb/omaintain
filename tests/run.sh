@@ -7,6 +7,7 @@ plugin_dir="$(cd -- "$test_dir/.." && pwd)"
 export PYTHONDONTWRITEBYTECODE=1
 python3 -I -m unittest discover -s "$test_dir" -p 'test_*.py' -v
 jq empty "$plugin_dir/manifest.json"
+[[ "$(jq -r .version "$plugin_dir/manifest.json")" == "$(<"$plugin_dir/VERSION")" ]] || { echo "VERSION and manifest.json disagree" >&2; exit 1; }
 
 # These need an Omarchy install (its shell modules and CLI); CI runs the rest.
 if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then

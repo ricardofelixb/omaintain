@@ -68,7 +68,7 @@ class Schedule(SyncCase):
         self.assertEqual((self.units / "omarchy-fork-maintenance.service").read_text(), schedule.service_text())
         self.assertEqual((self.units / TIMER).read_text(), schedule.timer_text())
         self.assertEqual(self.calls, [("daemon-reload",), ("enable", "--now", TIMER)])
-        self.assertEqual(sorted(p.name for p in self.units.iterdir()), [TIMER, "omarchy-fork-maintenance.service"])
+        self.assertEqual(sorted(p.name for p in self.units.iterdir()), ["omarchy-fork-maintenance.service", TIMER])
 
     def test_the_copy_it_installs_runs_without_the_checkout(self):
         self.main("enable", "me/app")
