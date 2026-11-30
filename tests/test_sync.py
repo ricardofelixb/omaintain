@@ -1,0 +1,436 @@
+"""`run` keeps switched-on forks current with their upstream through one sync PR, working in throwaway clones."""
+
+# pyright: basic
+
+import datetime
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.dont_write_bytecode = True
+from engine import config, github, sync
+
+UTC = datetime.timezone.utc
+JAN_5 = datetime.datetime(2026, 1, 5, 10, 0, tzinfo=UTC)
+TOKEN = "ghp_" + "a1B2c3D4" * 5
+
+
+def load_entry():
+    path = str(ROOT / "omarchy-fork-maintenance")
+    loader = importlib.machinery.SourceFileLoader("omarchy_fork_maintenance", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def repo_entry(slug, parent, default="main", archived=False):
+    owner, _, name = parent.partition("/")
+    return {
+        "nameWithOwner": slug,
+        "parent": {"name": name, "owner": {"login": owner}},
+        "defaultBranchRef": {"name": default},
+        "isArchived": archived,
+    }
+
+
+class FakeGh:
+    """GitHub as the engine meets it: the sync pull requests of one repo, backed by its bare origin."""
+
+    def __init__(self, git, origin_of):
+        self.git, self.origin_of = git, origin_of
+        self.prs = []  # the open ones
+        self.merged = []  # when each merged one was, as GitHub prints it
+        self.races = False  # another machine opens the PR first
+        self.down = False
+        self.calls = []
+        self.number = 0
+
+    def __call__(self, slug, *args):
+        self.calls.append(args)
+        if self.down:
+            return 127, "gh: command not found"
+        if args[:2] == ("pr", "list") and args[args.index("--state") + 1] == "merged":
+            return 0, json.dumps([{"mergedAt": at} for at in self.merged])
+        if args[:2] == ("pr", "list"):
+            return 0, json.dumps([{"number": p["number"], "title": p["title"]} for p in self.prs])
+        if args[:2] == ("pr", "create"):
+            self.number += 1
+            self.prs.append(
+                {
+                    "number": self.number,
+                    "head": args[args.index("--head") + 1],
+                    "base": args[args.index("--base") + 1],
+                    "title": args[args.index("--title") + 1],
+                }
+            )
+            if self.races:
+                return 1, "a pull request for branch already exists"
+            return 0, f"https://github.com/{slug}/pull/{self.number}"
+        return 1, f"unexpected gh {' '.join(args)}"
+
+
+class SyncCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.env = {
+            "HOME": str(self.base),
+            "XDG_CONFIG_HOME": str(self.base / "config"),
+            "XDG_STATE_HOME": str(self.base / "state"),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t",
+        }
+        self.clock = JAN_5
+        self.said = []
+        self.cloned = []  # the slugs a remote was asked for
+        self.listing = [repo_entry("me/app", "up/app")]
+        self.account_calls = []
+        self.gh = FakeGh(self.git, lambda: self.origin)
+        for patch in (
+            mock.patch.dict(os.environ, self.env),
+            mock.patch.object(github, "gh", self.gh),
+            mock.patch.object(github, "account", self.account),
+            mock.patch.object(github, "remote_url", self.remote_url),
+            mock.patch.object(sync, "now", lambda: self.clock),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.build("main", "main")
+        config.set_enabled("me/app", True)
+
+    def git(self, *args, cwd):
+        done = subprocess.run(["git", *args], cwd=cwd, env={**os.environ}, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def build(self, fork_branch, upstream_branch):
+        """The fork's bare repo and its upstream's, both from one commit, with the given default branches."""
+        self.upstream, self.origin = self.base / "upstream.git", self.base / "origin.git"
+        for bare, branch in ((self.upstream, upstream_branch), (self.origin, fork_branch)):
+            subprocess.run(["rm", "-rf", str(bare), str(self.base / "seed")], check=True)
+            self.git("init", "-q", "--bare", "-b", branch, str(bare), cwd=self.base)
+        seed = self.base / "seed"
+        self.git("init", "-q", "-b", "main", str(seed), cwd=self.base)
+        (seed / "README").write_text("hello\n")
+        self.git("add", "README", cwd=seed)
+        self.git("commit", "-q", "-m", "init", cwd=seed)
+        for bare, branch in ((self.upstream, upstream_branch), (self.origin, fork_branch)):
+            self.git("push", "-q", str(bare), f"main:refs/heads/{branch}", cwd=seed)
+        self.seed = self.git("rev-parse", "HEAD", cwd=seed)
+
+    def account(self, *args):
+        self.account_calls.append(args)
+        if args[:2] == ("auth", "status"):
+            host = {"state": "success", "active": True, "host": "github.com", "login": "me"}
+            return 0, json.dumps({"hosts": {"github.com": [host]}})
+        if args[:2] == ("repo", "list"):
+            return 0, json.dumps(self.listing)
+        return 1, f"unexpected gh {' '.join(args)}"
+
+    def remote_url(self, slug):
+        self.cloned.append(slug)
+        urls = {"me/app": self.origin, "up/app": self.upstream}
+        if slug not in urls:
+            raise RuntimeError(f"no remote for {slug}")
+        return str(urls[slug])
+
+    def commit_to(self, bare, name, text, branch="main"):
+        """A commit on the bare repo's branch, made by someone else; returns its id."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            self.git("clone", "-q", "-b", branch, str(bare), str(work), cwd=Path(tmp))
+            (work / name).write_text(text)
+            self.git("add", name, cwd=work)
+            self.git("commit", "-q", "-m", f"change {name}", cwd=work)
+            self.git("push", "-q", "origin", "HEAD", cwd=work)
+            return self.git("rev-parse", "HEAD", cwd=work)
+
+    def tip(self, branch):
+        return self.git("rev-parse", f"refs/heads/{branch}", cwd=self.origin)
+
+    def has_branch(self, name):
+        done = subprocess.run(
+            ["git", "rev-parse", "-q", "--verify", f"refs/heads/{name}"], cwd=self.origin, capture_output=True
+        )
+        return done.returncode == 0
+
+    def refs(self):
+        return self.git("for-each-ref", cwd=self.origin)
+
+    def run_forks(self, dry=False, slugs=("me/app",)):
+        return sync.run_forks(list(slugs), dry, self.said.append)
+
+    def creates(self):
+        return [c for c in self.gh.calls if c[:2] == ("pr", "create")]
+
+    def work_dirs(self):
+        work = self.base / "state/omarchy-fork-maintenance/work"
+        return list(work.iterdir()) if work.exists() else []
+
+    def merge_parents(self, branch):
+        return self.git("rev-list", "--parents", "-n1", self.tip(branch), cwd=self.origin).split()
+
+
+class Sync(SyncCase):
+    def test_upstream_news_arrive_as_one_sync_pr_from_a_merge_commit(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        tip = self.tip("sync/upstream")
+        self.assertEqual(self.merge_parents("sync/upstream"), [tip, self.seed, news])
+        self.assertEqual(self.tip("main"), self.seed)  # the PR is how it lands
+        self.assertEqual(
+            [(p["title"], p["head"], p["base"]) for p in self.gh.prs],
+            [("chore(sync): merge upstream", "sync/upstream", "main")],
+        )
+        self.assertEqual(
+            sorted(line.split()[1] for line in self.refs().splitlines()), ["refs/heads/main", "refs/heads/sync/upstream"]
+        )
+        self.assertTrue(all(line.startswith("me/app: ") for line in self.said), self.said)
+        self.assertEqual(self.work_dirs(), [])  # the throwaway clone is gone
+
+    def test_a_second_run_changes_nothing(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        before = self.refs()
+        self.said.clear()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.refs(), len(self.creates()), len(self.gh.prs)), (before, 1, 1))
+        self.assertEqual(self.said, ["me/app: nothing to sync"])
+
+    def test_a_fork_without_news_is_left_alone(self):
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.has_branch("sync/upstream"), self.creates()), (False, []))
+
+    def test_the_next_sync_is_a_week_after_the_last_one_merged(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        # GitHub merges the PR and deletes its branch
+        self.git("update-ref", "refs/heads/main", self.tip("sync/upstream"), cwd=self.origin)
+        self.git("update-ref", "-d", "refs/heads/sync/upstream", cwd=self.origin)
+        self.gh.prs.clear()
+        self.gh.merged.append("2026-01-05T09:00:00Z")
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        for days in (0, 3, 6):  # a run earlier in the week, even on the merge's own date, does nothing
+            self.clock = JAN_5 + datetime.timedelta(days=days)
+            self.assertEqual(self.run_forks(), [])
+            self.assertEqual((self.has_branch("sync/upstream"), len(self.creates())), (False, 1))
+        self.clock = JAN_5 + datetime.timedelta(days=7)
+        self.assertEqual(self.run_forks(), [])
+        self.assertIn(news, self.merge_parents("sync/upstream"))
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_an_open_sync_pr_is_left_as_it_is_even_when_upstream_moves_on(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        first = self.tip("sync/upstream")
+        self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.tip("sync/upstream"), len(self.creates())), (first, 1))
+
+    def test_the_fork_and_its_upstream_may_name_their_default_branches_differently(self):
+        self.build("trunk", "master")
+        self.commit_to(self.upstream, "a.txt", "1", branch="master")
+        news = self.commit_to(self.upstream, "b.txt", "2", branch="master")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merge_parents("sync/upstream")[1:], [self.seed, news])
+        self.assertEqual([(p["head"], p["base"]) for p in self.gh.prs], [("sync/upstream", "trunk")])
+        self.assertEqual(self.tip("trunk"), self.seed)
+
+    def test_the_forks_own_commits_stay_and_merge_in_one_commit_with_upstreams(self):
+        mine = self.commit_to(self.origin, "mine.txt", "fork")
+        theirs = self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merge_parents("sync/upstream")[1:], [mine, theirs])
+
+    def test_a_branch_another_machine_pushed_first_is_kept_and_gets_its_pr(self):
+        theirs = self.commit_to(self.upstream, "a.txt", "1")
+        self.other_machine_pushes(theirs)
+        first = self.tip("sync/upstream")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.tip("sync/upstream"), len(self.gh.prs)), (first, 1))
+
+    def other_machine_pushes(self, theirs):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            self.git("clone", "-q", str(self.origin), str(work), cwd=Path(tmp))
+            self.git("fetch", "-q", str(self.upstream), "main", cwd=work)
+            self.git("merge", "-q", "--no-ff", "-m", "merged elsewhere", theirs, cwd=work)
+            self.git("push", "-q", "origin", "HEAD:refs/heads/sync/upstream", cwd=work)
+
+    def test_a_push_that_loses_the_race_to_another_machine_is_not_an_error(self):
+        theirs = self.commit_to(self.upstream, "a.txt", "1")
+        prepare = sync.Job.prepare
+
+        def prepare_then_lose_the_race(job):
+            prepare(job)
+            self.other_machine_pushes(theirs)
+
+        with mock.patch.object(sync.Job, "prepare", prepare_then_lose_the_race):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.git("log", "-1", "--format=%s", self.tip("sync/upstream"), cwd=self.origin), "merged elsewhere")
+        self.assertIn("me/app: sync/upstream was pushed by another machine", self.said)
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_a_pr_another_machine_opened_first_is_not_an_error(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.gh.races = True
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_a_conflict_is_a_warning_that_names_the_files_and_pushes_nothing(self):
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        self.commit_to(self.upstream, "README", "their line\n")
+        before = self.refs()
+        self.assertEqual(self.run_forks(), ["me/app: upstream conflicts with the fork in README"])
+        self.assertEqual(self.said, ["WARN me/app: upstream conflicts with the fork in README"])
+        self.assertEqual((self.refs(), self.creates()), (before, []))
+        self.assertEqual(self.work_dirs(), [])
+
+    def test_a_dry_run_clones_and_merges_but_only_says_what_it_would_do(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        before = self.refs()
+        self.assertEqual(self.run_forks(dry=True), [])
+        self.assertEqual((self.refs(), self.creates()), (before, []))
+        self.assertEqual(
+            self.said, ["me/app: would push sync/upstream", 'me/app: would open PR "chore(sync): merge upstream" into main']
+        )
+
+    def test_a_dry_run_reports_a_conflict_too(self):
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        self.commit_to(self.upstream, "README", "their line\n")
+        self.assertEqual(self.run_forks(dry=True), ["me/app: upstream conflicts with the fork in README"])
+
+    def test_a_fork_that_raises_is_a_warning_and_the_others_go_on(self):
+        config.set_enabled("me/a-bad", True)
+        self.listing.append(repo_entry("me/a-bad", "up/bad"))
+        self.commit_to(self.upstream, "a.txt", "1")
+        warnings = self.run_forks(slugs=("me/a-bad", "me/app"))
+        self.assertEqual(warnings, ["me/a-bad: RuntimeError: no remote for me/a-bad"])
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_a_gh_that_does_not_work_is_a_warning(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.gh.down = True
+        before = self.refs()
+        self.assertEqual(self.run_forks(), ["me/app: gh pr list failed (exit 127): gh: command not found"])
+        self.assertEqual(self.refs(), before)
+
+    def test_gh_output_is_shown_without_tokens(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        down = lambda slug, *args: (1, f"HTTP 401 for {TOKEN}")  # noqa: E731
+        with mock.patch.object(github, "gh", down):
+            warnings = self.run_forks()
+        self.assertEqual(len(warnings), 1)
+        self.assertNotIn(TOKEN, " ".join(self.said + warnings))
+        self.assertIn("[redacted]", warnings[0])
+
+    def test_a_fork_that_is_gone_from_the_account_or_has_no_parent_is_a_warning(self):
+        config.set_enabled("me/gone", True)
+        config.set_enabled("me/orphan", True)
+        self.listing.append({**repo_entry("me/orphan", "x/y"), "parent": None})
+        warnings = self.run_forks(slugs=("me/gone", "me/orphan"))
+        self.assertEqual(
+            warnings, ["me/gone: not one of the forks of me", "me/orphan: its upstream is unknown (no parent on GitHub)"]
+        )
+
+    def test_an_archived_fork_is_left_alone(self):
+        self.listing[0]["isArchived"] = True
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.cloned, self.said), ([], ["me/app: archived, left alone"]))
+
+    def test_a_listing_that_fails_is_a_warning_for_each_fork(self):
+        with mock.patch.object(github, "account", lambda *args: (1, f"boom {TOKEN}")):
+            warnings = self.run_forks()
+        self.assertEqual(len(warnings), 1)
+        self.assertTrue(warnings[0].startswith("me/app: "), warnings)
+        self.assertNotIn(TOKEN, warnings[0])
+
+    def test_a_commit_without_a_git_identity_still_merges(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "", "GIT_COMMITTER_NAME": ""}):  # git refuses an empty one
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.gh.prs), 1)
+
+
+class Entry(SyncCase):
+    """The entry script: arguments in, exit code out."""
+
+    def setUp(self):
+        super().setUp()
+        self.entry = load_entry()
+        self.out, self.err = io.StringIO(), io.StringIO()
+
+    def main(self, *argv):
+        with redirect_stdout(self.out), redirect_stderr(self.err):
+            return self.entry.main(list(argv))
+
+    def refused(self, *argv):
+        with self.assertRaises(SystemExit) as raised:
+            self.main(*argv)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertEqual((self.account_calls, self.gh.calls, self.cloned), ([], [], []))
+
+    def test_an_unknown_argument_is_refused_before_anything_runs(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        before = self.refs()
+        for argv in (("run", "--bogus"), ("run", "--fork"), ("sync",), ("run", "extra"), ()):
+            self.refused(*argv)
+        self.assertEqual(self.refs(), before)
+
+    def test_run_exits_0_when_nothing_warned_and_1_when_anything_did(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.main("run"), 0)
+        self.assertEqual(len(self.gh.prs), 1)
+        self.gh.down = True
+        self.assertEqual(self.main("run"), 1)
+        self.assertIn("WARN me/app: gh pr list failed (exit 127)", self.out.getvalue())
+
+    def test_a_switched_off_fork_is_left_alone(self):
+        config.set_enabled("me/other", False)
+        self.listing.append(repo_entry("me/other", "up/other"))
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.main("run"), 0)
+        self.assertNotIn("me/other", self.cloned)
+        self.assertEqual(len(self.gh.prs), 1)
+
+    def test_nothing_switched_on_does_nothing_at_all(self):
+        config.set_enabled("me/app", False)
+        self.assertEqual(self.main("run"), 0)
+        self.assertEqual((self.account_calls, self.gh.calls, self.cloned, self.out.getvalue()), ([], [], [], ""))
+
+    def test_run_fork_tends_only_the_one_named_and_only_when_it_is_switched_on(self):
+        config.set_enabled("me/two", True)
+        self.listing.append(repo_entry("me/two", "up/two"))
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.main("run", "--fork", "me/app"), 0)
+        self.assertEqual(set(self.cloned), {"me/app", "up/app"})
+        config.set_enabled("me/other", False)
+        self.assertEqual(self.main("run", "--fork", "me/other"), 1)
+        self.assertIn("WARN me/other: not switched on", self.out.getvalue())
+
+    def test_run_dry_run_changes_nothing(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        before = self.refs()
+        self.assertEqual(self.main("run", "--dry-run"), 0)
+        self.assertEqual((self.refs(), self.creates()), (before, []))
+
+
+if __name__ == "__main__":
+    unittest.main()
