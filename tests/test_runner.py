@@ -324,78 +324,94 @@ class Instructions(RunnerCase):
         self.assertEqual(self.main("instructions", "put", stdin=b"theirs\n"), 0, self.err.getvalue())
         self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "theirs\n")
 
-    def test_edit_with_a_remote_runner_copies_the_runners_file_to_the_override_here(self):
-        self.use("vps")
-        (self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").write_text("on the vps\n")
+    def theirs(self, machine):
+        return machine / ".config/omarchy-fork-maintenance/fork-conflicts.md"
+
+    def edit(self):
+        """`instructions edit` as the panel calls it: the file it opens in the editor."""
         self.out = io.StringIO()
         self.assertEqual(self.main("instructions", "edit"), 0, self.err.getvalue())
-        self.assertEqual(self.out.getvalue().strip(), agents.user_instructions())
-        self.assertEqual(Path(agents.user_instructions()).read_text(), "on the vps\n")
+        return Path(self.out.getvalue().strip())
+
+    def edit_on(self, name, machine, text):
+        self.assertEqual(self.use(name), 0, self.err.getvalue())
+        self.theirs(machine).write_text(text)
+        opened = self.edit()
+        self.assertEqual(opened.read_text(), text)
+        return opened
+
+    def editor_saves(self, opened, text):
+        """An editor still open on that file saves it, making its folder again when it is gone."""
+        opened.parent.mkdir(parents=True, exist_ok=True)
+        opened.write_text(text)
+
+    def panel_sends(self):
+        """What the panel runs when the file it watches changes."""
+        self.err = io.StringIO()
+        return self.main("instructions", "put", "--edited")
+
+    def test_edit_with_a_remote_runner_opens_a_copy_of_the_runners_file_kept_for_that_runner(self):
+        Path(agents.user_instructions()).write_text("mine\n")
+        opened = self.edit_on("vps", self.vps, "on the vps\n")
+        self.assertEqual(opened.parent.parent, Path(runner.edit_dir()))
+        self.assertEqual(os.stat(opened).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(opened.parent).st_mode & 0o777, 0o700)
+        self.assertEqual(Path(agents.user_instructions()).read_text(), "mine\n")  # this machine's own stay as they are
+        self.assertEqual(self.edit(), opened)  # the same file while that runner is the one
 
     def test_edit_with_a_remote_runner_without_its_own_starts_from_the_shipped_file(self):
         self.use("vps")
-        self.assertEqual(self.main("instructions", "edit"), 0, self.err.getvalue())
-        self.assertEqual(Path(agents.user_instructions()).read_text(), (ROOT / "prompts/fork-conflicts.md").read_text())
-
-    def edit_on_the_vps(self, theirs):
-        self.use("vps")
-        (self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").write_text(theirs)
-        self.assertEqual(self.main("instructions", "edit"), 0, self.err.getvalue())
-        self.assertEqual(Path(agents.user_instructions()).read_text(), theirs)
-
-    def test_this_machines_own_instructions_come_back_with_it(self):
-        Path(agents.user_instructions()).write_text("mine\n")
-        self.edit_on_the_vps("theirs\n")
-        self.assertEqual(self.use("local"), 0, self.err.getvalue())
-        self.assertEqual(Path(agents.user_instructions()).read_text(), "mine\n")
-        self.assertEqual(sorted(p.name for p in Path(agents.user_instructions()).parent.glob("fork-conflicts*")),
-                         ["fork-conflicts.md"])
-
-    def test_this_machines_instructions_wait_where_only_its_user_can_read_them(self):
-        old = os.umask(0o022)
-        self.addCleanup(os.umask, old)
-        self.assertEqual(self.main("instructions", "put", stdin=b"mine\n"), 0, self.err.getvalue())
-        self.edit_on_the_vps("theirs\n")
-        self.assertEqual(os.stat(runner.kept_instructions()).st_mode & 0o777, 0o600)
+        self.assertEqual(self.edit().read_text(), (ROOT / "prompts/fork-conflicts.md").read_text())
+        self.assertFalse(os.path.exists(agents.user_instructions()))
 
     def test_a_save_from_the_editor_reaches_the_runner_it_was_opened_from(self):
-        self.edit_on_the_vps("theirs\n")
-        Path(agents.user_instructions()).write_text("edited\n")
-        self.assertEqual(self.main("instructions", "put", "--edited", stdin=b"edited\n"), 0, self.err.getvalue())
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "edited\n")
+        opened = self.edit_on("vps", self.vps, "theirs\n")
+        self.editor_saves(opened, "edited\n")
+        self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
+        self.assertEqual(self.theirs(self.vps).read_text(), "edited\n")
 
-    def test_a_save_from_an_editor_opened_on_the_old_runner_does_not_reach_the_new_one(self):
-        self.edit_on_the_vps("theirs\n")
+    def test_an_editor_left_open_on_the_old_runner_changes_nothing_after_a_switch_to_another(self):
+        Path(agents.user_instructions()).write_text("mine\n")
+        old = self.edit_on("vps", self.vps, "theirs\n")
         box = self.machine("box")
-        self.assertEqual(self.use("box"), 0, self.err.getvalue())
-        (box / ".config/omarchy-fork-maintenance/fork-conflicts.md").write_text("box's\n")
-        self.err = io.StringIO()
-        self.assertEqual(self.main("instructions", "put", "--edited", stdin=b"theirs, edited\n"), 1)
-        self.assertEqual((box / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "box's\n")
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "theirs\n")
-        self.assertIn("vps", self.err.getvalue())
-        self.assertIn("box", self.err.getvalue())
+        opened = self.edit_on("box", box, "box's\n")
+        self.assertNotEqual(opened, old)
+        self.assertFalse(old.exists())
+        self.editor_saves(old, "theirs, edited\n")
+        self.assertEqual(self.panel_sends(), 0, self.err.getvalue())  # the file the panel watches is box's
+        self.assertEqual(self.theirs(box).read_text(), "box's\n")
+        self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
+        self.assertEqual(Path(agents.user_instructions()).read_text(), "mine\n")
 
-    def test_a_save_from_the_editor_after_coming_back_here_reaches_no_runner(self):
-        self.edit_on_the_vps("theirs\n")
+    def test_an_editor_left_open_on_the_old_runner_changes_nothing_after_a_switch_back_here(self):
+        Path(agents.user_instructions()).write_text("mine\n")
+        old = self.edit_on("vps", self.vps, "theirs\n")
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertFalse(old.exists())
+        self.editor_saves(old, "theirs, edited\n")
+        calls = len(self.ssh_calls)
+        self.assertEqual(self.panel_sends(), 1)
+        self.assertEqual(len(self.ssh_calls), calls)
+        self.assertEqual(Path(agents.user_instructions()).read_text(), "mine\n")
+        self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
+
+    def test_a_save_after_choosing_the_same_runner_again_reaches_no_runner(self):
+        old = self.edit_on("vps", self.vps, "theirs\n")
         self.assertEqual(self.use("local"), 0, self.err.getvalue())
         self.use("vps")
+        self.editor_saves(old, "theirs, edited\n")
         calls = len(self.ssh_calls)
-        self.assertEqual(self.main("instructions", "put", "--edited", stdin=b"mine\n"), 1)
+        self.assertEqual(self.panel_sends(), 1)
         self.assertEqual(len(self.ssh_calls), calls)
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "theirs\n")
-
-    def test_no_instructions_of_its_own_stays_none_when_it_comes_back(self):
-        self.edit_on_the_vps("theirs\n")
-        self.assertEqual(self.use("local"), 0, self.err.getvalue())
-        self.assertEqual(agents.own_instructions(), "")
+        self.assertIn("Edit instructions", self.err.getvalue())
+        self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
 
     def test_a_new_runner_gets_this_machines_own_instructions_not_the_old_runners(self):
         Path(agents.user_instructions()).write_text("mine\n")
-        self.edit_on_the_vps("theirs\n")
+        self.edit_on("vps", self.vps, "theirs\n")
         box = self.machine("box")
         self.assertEqual(self.use("box"), 0, self.err.getvalue())
-        self.assertEqual((box / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "mine\n")
+        self.assertEqual(self.theirs(box).read_text(), "mine\n")
 
 
 if __name__ == "__main__":

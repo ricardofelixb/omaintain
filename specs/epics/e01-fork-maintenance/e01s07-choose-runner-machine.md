@@ -24,6 +24,9 @@ Accepted limits:
 - For a remote runner the bar badge is read over SSH when the panel opens and then once per run interval, since the
   local `status.json` watch of e01s03 sees only this machine. That timer is part of the accepted schedule exception.
 - "Open log" for a remote runner opens a terminal with `ssh <host> less +G <log>`.
+- The Machine section's clicks in the installed panel are checked in the epic's last story, when the plugin is
+  installed for real. This story ran the commands the panel runs (`runner use`, `instructions edit`,
+  `instructions put --edited`) against a live runner over ssh.
 
 ## 3. Context
 
@@ -79,9 +82,13 @@ runner prints `the runner <target> is unreachable` and exits 2.
 
 #### ADDED: R4 Instructions on a remote runner
 
-`instructions edit` with a remote runner copies the runner's file (or the shipped one) to the local override path,
-which the panel opens; the service watches that file and, on each change, sends it to the runner
-(`instructions put` reading stdin there).
+`instructions edit` with a remote runner copies the runner's file (or the shipped one) to a file of its own under
+`$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by the user only, names it in `panel.json` (`editing`) and
+prints its path, which the panel opens; this machine's own override is not touched. The service watches the file
+`panel.json` names and, on each change, runs `instructions put --edited`: the engine reads that file and sends it to
+the runner (`instructions put` reading stdin there). `runner use` removes those copies and the `editing` entry, so an
+editor left open across a switch saves to a file nothing watches or sends: it can change neither another runner's
+instructions nor this machine's. (The first design copied to the local override path, which every editor shared.)
 
 #### ADDED: R5 Panel
 
@@ -100,7 +107,8 @@ Installing python3, git, gh or a harness on the runner; macOS runners; several r
 
 ## 8. Data and contracts
 
-- `panel.json`: `{"runner": "local" | "<ssh target>"}`, on the desktop only.
+- `panel.json`: `{"runner": "local" | "<ssh target>"}`, on the desktop only; with a remote runner, also
+  `"editing": "<path>"` while a copy of its instructions is open for editing (R4).
 - Forwarded commands keep their local contracts; exit 2 means the runner is unreachable.
 
 ## 9. Design

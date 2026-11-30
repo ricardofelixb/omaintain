@@ -239,6 +239,12 @@ function runnerOf(panel) {
   return typeof runner === "string" && runner !== LOCAL && validTarget(runner) ? runner : LOCAL
 }
 
+// The copy of the runner's instructions open for editing, which the service watches; "" when none is.
+function editingOf(panel) {
+  var path = panel && panel.editing
+  return runnerOf(panel) !== LOCAL && typeof path === "string" && path.charAt(0) === "/" ? path : ""
+}
+
 // The Machine section's rows: `machines --json` (this machine first), each marked when it runs the maintenance; a
 // typed ssh host that runs it is listed too. The engine's answer is untrusted, so only its strings are kept.
 function machineRows(machines, runner) {

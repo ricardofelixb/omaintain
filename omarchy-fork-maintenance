@@ -71,7 +71,7 @@ def parser() -> argparse.ArgumentParser:
     instructions = commands.add_parser("instructions", allow_abbrev=False, help="manage the agent's instructions")
     instructions.add_argument("action", choices=("show", "edit", "reset", "put"))
     instructions.add_argument("--edited", action="store_true",
-                              help="with put: an editor's save of what edit opened, sent only to the runner it came from")
+                              help="with put: send the runner the copy of its instructions that edit opened")
     state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
     state.add_argument("--json", action="store_true", help="print the answer the panel reads")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
@@ -356,7 +356,7 @@ FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "a
 
 def on_runner(target: str, args: argparse.Namespace, argv: List[str]) -> int:
     """A panel command with another machine as the runner: run there. Editing the instructions copies the runner's to
-    the override here, which the panel opens and sends back with `instructions put`."""
+    a file here, which the panel opens and sends back with `instructions put --edited`."""
     if args.command == "instructions" and args.action == "edit":
         try:
             print(runner.pull_instructions(target))
@@ -368,13 +368,12 @@ def on_runner(target: str, args: argparse.Namespace, argv: List[str]) -> int:
         return 0
     data = None
     if args.command == "instructions" and args.action == "put":
-        if args.edited:
-            stale = runner.send_edited(target)
-            if stale:
-                refuse(stale)
-                return 1  # not 2, which says the runner is unreachable
-            argv = [arg for arg in argv if arg != "--edited"]
-        data = sys.stdin.buffer.read()
+        try:
+            data = runner.edited(target) if args.edited else sys.stdin.buffer.read()
+        except (runner.Error, OSError) as error:
+            refuse(str(error))
+            return 1  # not 2, which says the runner is unreachable
+        argv = [arg for arg in argv if arg != "--edited"]
     return runner.forward(target, argv, data, detach=args.command == "run" and args.now)
 
 
@@ -399,6 +398,9 @@ def main(argv: List[str]) -> int:
     if args.command == "set-agent":
         return choose_agent(args.preset, args.custom)
     if args.command == "instructions":
+        if args.edited:  # the panel's save of a runner's copy, arriving after this machine became the runner
+            refuse("this machine runs the maintenance now: choose Edit instructions again")
+            return 1
         return instructions(args.action)
     if args.command == "status":
         return show_status(args.json)

@@ -225,10 +225,11 @@ credential is copied: the runner uses its own `gh` login, and its own agent's.
 From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`, `agents`,
 `status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
 there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
-`the runner <target> is unreachable`. "Edit instructions" copies the runner's to your local override, and each saved
-change is sent back to that runner only: once you choose another, saves of the file still open are not sent. This
-machine's own instructions wait in `fork-conflicts.here.md`, readable by you only, and come back when you choose this
-machine again. The bar badge of a remote runner is read when the panel opens and once per run interval.
+`the runner <target> is unreachable`. "Edit instructions" copies the runner's to a file of its own under
+`$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by you only, and each saved change of that file is sent
+back to that runner. This machine's own instructions are left as they are. Choosing a machine removes those copies:
+an editor still open on one saves to a file nothing reads, so choose "Edit instructions" again after a switch. The
+bar badge of a remote runner is read when the panel opens and once per run interval.
 
 ## Development
 

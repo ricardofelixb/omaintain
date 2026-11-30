@@ -8,12 +8,12 @@ Every remote command goes through `run`, so that tests check the commands and th
 
 from __future__ import annotations
 
-import contextlib
 import io
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -89,23 +89,44 @@ def panel_path() -> str:
     return os.path.join(config.config_dir(), "panel.json")
 
 
-def current() -> str:
-    """The machine the panel's commands go to: `local`, or an ssh target."""
+def edit_dir() -> str:
+    """Where a remote runner's instructions are copied for editing, a folder of its own for each time."""
+    return os.path.join(config.state_dir(), "edit")
+
+
+def panel() -> dict:
     try:
         with open(panel_path()) as f:
-            chosen = json.load(f).get("runner")
-    except (OSError, ValueError, AttributeError):
-        return tailnet.LOCAL
+            held = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def current() -> str:
+    """The machine the panel's commands go to: `local`, or an ssh target."""
+    chosen = panel().get("runner")
     return chosen if isinstance(chosen, str) and valid(chosen) else tailnet.LOCAL
 
 
-def save(target: str) -> None:
+def editing() -> str:
+    """The copy of the runner's instructions that is open for editing; '' when none is, as after choosing a runner."""
+    path = panel().get("editing")
+    inside = isinstance(path, str) and os.path.dirname(os.path.dirname(path)) == edit_dir()
+    return path if inside and os.path.isfile(path) else ""
+
+
+def save(target: str, opened: str = "") -> None:
+    """The runner, and the copy of its instructions open for editing. Choosing a runner names none, so a copy opened
+    before belongs to no runner and what an editor still saves to it goes nowhere."""
     os.makedirs(config.config_dir(), exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
     with os.fdopen(fd, "w") as f:
-        json.dump({"runner": target}, f)
+        json.dump({"runner": target, "editing": opened} if opened else {"runner": target}, f)
         f.write("\n")
     os.replace(temp, panel_path())
+    if not opened:
+        shutil.rmtree(edit_dir(), ignore_errors=True)
 
 
 def check(target: str) -> str:
@@ -166,7 +187,7 @@ def hand_over(target: str) -> str:
         held = None
     except (OSError, ValueError) as error:
         raise Error(f"{config.path()} can't be read ({error})") from None
-    payload = json.dumps({"config": held, "instructions": own_instructions() or None}).encode()
+    payload = json.dumps({"config": held, "instructions": agents.own_instructions() or None}).encode()
     answer = remote(target, f"{ENTRY} runner receive", "receive the config", payload).splitlines()
     return answer[-1] if answer else ""
 
@@ -224,7 +245,6 @@ def use(target: str, say: Callable[[str], None]) -> int:
         except (schedule.Error, config.ConfigError) as error:
             print(github.redact(str(error)), file=sys.stderr)
             return 1
-        restore_instructions()
         save(tailnet.LOCAL)
         if old == tailnet.LOCAL:
             say("this machine runs the maintenance")
@@ -304,60 +324,25 @@ def forward(target: str, args: List[str], data: Optional[bytes] = None, detach: 
 
 
 def pull_instructions(target: str) -> str:
-    """`instructions edit` with a remote runner: the runner's instructions (its own or the shipped ones) copied to the
-    override here, which the panel opens and the service sends back on each change; returns its path."""
+    """`instructions edit` with a remote runner: the runner's instructions (its own or the shipped ones) copied to a
+    file kept for this runner, which the panel opens and the service sends back on each change; returns its path.
+    This machine's own instructions are not touched."""
     code, out = call(target, ["instructions", "show"])
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
-    if not os.path.exists(kept_instructions()):
-        agents.write_private(kept_instructions(), agents.own_instructions())
-    agents.put_instructions(out.split("\n\n", 1)[1] if "\n\n" in out else "")
-    agents.write_private(edited_marker(), target)
-    return agents.user_instructions()
+    path = editing()
+    if not path:
+        os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
+        path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
+    agents.write_private(path, out.split("\n\n", 1)[1] if "\n\n" in out else "")
+    save(target, path)
+    return path
 
 
-def kept_instructions() -> str:
-    """Where this machine's own instructions wait while the override holds a remote runner's, for editing."""
-    return os.path.join(config.config_dir(), "fork-conflicts.here.md")
-
-
-def edited_marker() -> str:
-    """Which runner's instructions the override holds, for editing."""
-    return os.path.join(config.config_dir(), "fork-conflicts.from")
-
-
-def edited_on() -> str:
-    """The runner whose instructions the override holds; '' when it holds this machine's own."""
-    try:
-        with open(edited_marker(), encoding="utf-8") as f:
-            return f.read().strip()
-    except FileNotFoundError:
-        return ""
-
-
-def send_edited(target: str) -> Optional[str]:
-    """Why a save of the override, opened by `instructions edit`, must not go to this runner; None when it may."""
-    source = edited_on()
-    if source == target:
-        return None
-    if not source:
-        return f"the instructions open in your editor are this machine's, so they were not sent to {target}"
-    return f"the instructions open in your editor are {source}'s; {target} runs the maintenance now, so they were not sent"
-
-
-def own_instructions() -> str:
-    """This machine's own instructions, '' when it has none, even while the override holds a runner's."""
-    try:
-        with open(kept_instructions(), encoding="utf-8") as f:
-            return f.read()
-    except FileNotFoundError:
-        return agents.own_instructions()
-
-
-def restore_instructions() -> None:
-    """Back on this machine: its own instructions in the override again, none when it had none."""
-    if os.path.exists(kept_instructions()):
-        agents.put_instructions(own_instructions())  # nothing in them is a reset
-        os.remove(kept_instructions())
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(edited_marker())
+def edited(target: str) -> bytes:
+    """`instructions put --edited`: what the copy open for editing says now, to send to the runner it came from."""
+    path = editing()
+    if not path:
+        raise Error(f"no instructions are open for {target}: choose Edit instructions again")
+    with open(path, "rb") as f:
+        return f.read()

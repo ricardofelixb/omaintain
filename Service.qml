@@ -42,6 +42,9 @@ Item {
     // them over ssh. Its status.json and config are not here, so the badge comes from its status, read when the panel
     // opens and once per run interval.
     property string runner: Model.LOCAL
+    // The copy of a remote runner's instructions that `instructions edit` opened: each change to it is sent back.
+    // Choosing a runner names none, so a copy opened before is no longer watched.
+    property string editing: ""
     readonly property bool remote: runner !== Model.LOCAL
     property int remoteBadge: 0
     property bool unreachable: false
@@ -70,13 +73,6 @@ Item {
     function panelPath() {
         var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
         return config + "/omarchy-fork-maintenance/panel.json";
-    }
-
-    // The instructions override here: with a remote runner, `instructions edit` copies the runner's to it, and each
-    // change is sent back.
-    function instructionsPath() {
-        var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
-        return config + "/omarchy-fork-maintenance/fork-conflicts.md";
     }
 
     function helperPath() {
@@ -285,13 +281,18 @@ Item {
         printErrors: false
         onFileChanged: reload()
         onLoaded: {
+            var panel = null;
             try {
-                root.runner = Model.runnerOf(JSON.parse(text()));
+                panel = JSON.parse(text());
             } catch (failure) {
-                root.runner = Model.LOCAL;
             }
+            root.runner = Model.runnerOf(panel);
+            root.editing = Model.editingOf(panel);
         }
-        onLoadFailed: root.runner = Model.LOCAL
+        onLoadFailed: {
+            root.runner = Model.LOCAL;
+            root.editing = "";
+        }
     }
 
     // A remote runner's badge, read again once per run interval.
@@ -303,17 +304,17 @@ Item {
     }
 
     FileView {
-        path: root.instructionsPath()
+        path: root.editing
         watchChanges: true
         printErrors: false
         onFileChanged: {
             reload();
-            if (root.remote)
-                putTimer.restart();
+            putTimer.restart();
         }
     }
 
-    // An editor saves in a burst of writes: the last one is sent, and only to the runner the file was opened from.
+    // An editor saves in a burst of writes: the last one is sent. The engine reads the copy itself and sends it only
+    // while it is still the one open for the runner.
     Timer {
         id: putTimer
 
@@ -323,7 +324,7 @@ Item {
                 restart();
                 return ;
             }
-            putProcess.command = ["sh", "-c", "exec \"$1\" instructions put --edited < \"$2\"", "sh", root.helperPath(), root.instructionsPath()];
+            putProcess.command = [root.helperPath(), "instructions", "put", "--edited"];
             putProcess.running = true;
         }
     }
