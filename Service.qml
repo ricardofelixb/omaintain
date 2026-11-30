@@ -34,7 +34,8 @@ Item {
     property bool conventions: false
     property var skills: null
     // The skill folders are brought in step with the switch when the widget loads, which is also after a plugin
-    // update, and each time the panel opens: by the first listing after, which says whether the switch is on.
+    // update, each time the panel opens and when another runner is chosen: by the first listing after, which says
+    // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
     property bool skillsDue: false
     property string skillsNext: ""
     // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
@@ -162,7 +163,7 @@ Item {
                 conventions = data.conventions;
                 if (skillsDue) {
                     skillsDue = false;
-                    tendSkills(conventions ? "install" : "status");
+                    tendSkills(conventions ? "install" : "remove");
                 }
             }
             if (remote && typeof data.needsYouTotal === "number")

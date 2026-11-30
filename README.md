@@ -141,10 +141,15 @@ plugin's only while it is recorded and unchanged. The states `skills status` and
 | `edited`    | the plugin's copy, changed by you since: left as is, and yours once the switch goes off  |
 | `absent`    | nothing there                                                                            |
 
-`skills remove` deletes the recorded copies that are unchanged and nothing else. While the switch is on, the panel
-runs `skills install` when it opens and when the widget loads (so after a plugin update): a harness installed since
-gets its copy, and unchanged copies are replaced by a newer shipped skill. A remote runner's conflict agent gets the
-conventions through its prompt; that machine's everyday agents don't get the skill.
+`skills remove` deletes the recorded copies that are unchanged and nothing else. No link below your home folder is
+followed on the way to a copy: where one of the folders above is reached through a link, nothing is installed, and a
+copy the plugin made there before is left as is (`edited`).
+
+The panel keeps the copies in step with the switch when it opens, when the widget loads (so after a plugin update)
+and when you choose another runner. While the switch is on it runs `skills install`: a harness installed since gets
+its copy, and unchanged copies are replaced by a newer shipped skill. While it is off it runs `skills remove`, so
+copies made for a runner whose switch was on go when the runner now chosen has it off. A remote runner's conflict
+agent gets the conventions through its prompt; that machine's everyday agents don't get the skill.
 
 Omarchy plugins have no uninstall hook, so removing the plugin with the switch on leaves the copies: turn the switch
 off first (or run `skills remove`).
