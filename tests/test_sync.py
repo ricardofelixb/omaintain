@@ -82,7 +82,7 @@ class FakeGh:
         return {
             "number": pr["number"],
             "title": pr["title"],
-            "headRefOid": self.case.tip(pr["head"]),
+            "headRefOid": pr.get("oid") or self.case.tip(pr["head"]),
             "baseRefName": pr["base"],
             "isCrossRepository": pr["number"] in self.cross_repo,
         }
@@ -350,6 +350,19 @@ class Sync(SyncCase):
         with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears):
             self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.tip("sync/upstream"), self.creates()), (before, []))
+        self.assertIn("me/app: new upstream commits wait for the weekly sync", self.said)  # a PR now open holds its branch
+
+    def test_a_pr_that_appears_before_the_first_push_leaves_the_branch_to_it(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        prepare = sync.Job.prepare
+
+        def prepare_then_a_pr_appears(job):
+            prepare(job)
+            self.gh.prs.append({"number": 7, "head": "sync/upstream", "base": "main", "title": sync.TITLE, "oid": "0" * 40})
+
+        with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears), mock.patch.object(sync.Job, "merge"):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.has_branch("sync/upstream"), self.creates()), (False, []))
         self.assertIn("me/app: nothing to sync", self.said)
 
     def upstream_tip(self):
@@ -544,7 +557,7 @@ class Entry(SyncCase):
         (self.base / "blocked").write_text("a file where the folder should go")
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "blocked/state")}):
             self.assertEqual(self.main("run"), 1)
-        self.assertTrue(self.out.getvalue().startswith("WARN me/app: can't prepare "), self.out.getvalue())
+        self.assertTrue(self.out.getvalue().startswith("WARN can't open "), self.out.getvalue())  # the run lock can't be taken
 
     def test_run_dry_run_changes_nothing(self):
         self.commit_to(self.upstream, "a.txt", "1")

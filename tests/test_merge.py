@@ -102,10 +102,10 @@ class Merge(SyncCase):
         self.gh.runs[head] = ["completed success CI"]
         real = self.gh.__call__
 
-        def racing(slug, *args):
+        def racing(slug, *args, **kw):
             if args[:2] == ("pr", "merge"):
-                real(slug, *args)  # the other machine gets there first
-            return real(slug, *args)
+                real(slug, *args, **kw)  # the other machine gets there first
+            return real(slug, *args, **kw)
 
         with mock.patch.object(github, "gh", racing):
             self.assertEqual(self.run_forks(), [])
@@ -116,8 +116,8 @@ class Merge(SyncCase):
         self.gh.runs[head] = ["completed success CI"]
         real = self.gh.__call__
 
-        def refusing(slug, *args):
-            return (1, "Pull request is not mergeable") if args[:2] == ("pr", "merge") else real(slug, *args)
+        def refusing(slug, *args, **kw):
+            return (1, "Pull request is not mergeable") if args[:2] == ("pr", "merge") else real(slug, *args, **kw)
 
         with mock.patch.object(github, "gh", refusing):
             warnings = self.run_forks()
@@ -129,10 +129,10 @@ class Merge(SyncCase):
         real = self.gh.__call__
         pushed = []
 
-        def raced(slug, *args):
+        def raced(slug, *args, **kw):
             if args[:2] == ("pr", "merge") and not pushed:
                 pushed.append(self.commit_to(self.origin, "c.txt", "3", branch="sync/upstream"))  # checks not run yet
-            return real(slug, *args)
+            return real(slug, *args, **kw)
 
         with mock.patch.object(github, "gh", raced):
             self.assertEqual(self.run_forks(), [])
@@ -193,10 +193,10 @@ class Merge(SyncCase):
         self.gh.runs[head] = ["completed success CI"]
         real = self.gh.__call__
 
-        def broken(slug, *args):
+        def broken(slug, *args, **kw):
             if any(a.endswith("/protection/required_status_checks") for a in args):
                 return 1, "HTTP 500 server error"
-            return real(slug, *args)
+            return real(slug, *args, **kw)
 
         with mock.patch.object(github, "gh", broken):
             warnings = self.run_forks()
@@ -362,10 +362,10 @@ class Merge(SyncCase):
         real = self.gh.__call__
         landed = []
 
-        def racing(slug, *args):
+        def racing(slug, *args, **kw):
             if any("/check-runs" in a for a in args) and not landed:
                 landed.append(self.commit_to(self.origin, "c.txt", "3"))
-            return real(slug, *args)
+            return real(slug, *args, **kw)
 
         with mock.patch.object(github, "gh", racing):
             self.assertEqual(self.run_forks(), [])

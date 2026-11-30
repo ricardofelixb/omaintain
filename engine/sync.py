@@ -307,7 +307,7 @@ class Job:
         if self.required_checks is None:
             slug = self.fork.slug
             endpoint = f"repos/{slug}/branches/{self.base}/protection/required_status_checks"
-            code, out = github.gh(slug, "api", endpoint, "--jq", ".contexts // [] | .[]")
+            code, out = github.gh(slug, "api", endpoint, "--jq", ".contexts // [] | .[]", json_out=True)
             if code and "HTTP 404" not in out:
                 raise Failed(f"reading the required checks of {self.base} failed (exit {code}): {github.last(out)}")
             self.required_checks = set() if code else {line.strip() for line in out.splitlines() if line.strip()}
@@ -318,7 +318,7 @@ class Job:
         slug = self.fork.slug
         jq = r'.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.name)"'
         endpoint = f"repos/{slug}/commits/{sha}/check-runs?per_page=100"
-        code, out = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq)
+        code, out = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq, json_out=True)
         if code:
             raise Failed(f"reading the check runs of {sha[:7]} failed (exit {code}): {github.last(out)}")
         newest: Dict[str, Tuple[int, Run]] = {}
@@ -335,7 +335,7 @@ class Job:
         slug = self.fork.slug
         jq = r'.statuses[] | "\(.state) \(.context)"'
         endpoint = f"repos/{slug}/commits/{sha}/status?per_page=100"
-        code, posted = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq)
+        code, posted = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq, json_out=True)
         if code:
             raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}")
         as_run = {"success": ("completed", "success"), "pending": ("in_progress", "null")}
@@ -365,7 +365,7 @@ class Job:
 
     def workflows(self) -> int:
         slug = self.fork.slug
-        code, out = github.gh(slug, "api", f"repos/{slug}/actions/workflows", "--jq", ".total_count")
+        code, out = github.gh(slug, "api", f"repos/{slug}/actions/workflows", "--jq", ".total_count", json_out=True)
         if code or not out.strip().isdigit():
             raise Failed(f"reading the workflows of {slug} failed (exit {code}): {github.last(out)}")
         return int(out.strip())
@@ -374,7 +374,7 @@ class Job:
         """A fork's Actions stay off until enabled on GitHub: then no check runs, and nothing merges."""
         slug = self.fork.slug
         jq = r'.workflows[] | "\(.state) \(.name)"'
-        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/actions/workflows?per_page=100", "--jq", jq)
+        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/actions/workflows?per_page=100", "--jq", jq, json_out=True)
         if code:
             raise Failed(f"reading the workflows of {slug} failed (exit {code}): {github.last(out)}")
         off = [name for state, _, name in (line.partition(" ") for line in out.splitlines()) if state in OFF]
