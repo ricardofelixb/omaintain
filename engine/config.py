@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import tempfile
-from typing import Any, Dict, List, Optional
+import threading
+from typing import Any, Dict, Iterator, List, Optional
 
 NAME = "omarchy-fork-maintenance"
 VERSION = 1
@@ -35,6 +38,55 @@ def work_dir() -> str:
 
 def path() -> str:
     return os.path.join(config_dir(), "config.json")
+
+
+class LockError(Exception):
+    """A lock file can't be opened; the message says where."""
+
+
+_depth = threading.local()  # per lock name, how deep this thread is in it: asking again inside it is free
+
+
+@contextlib.contextmanager
+def locked(name: str) -> Iterator[None]:
+    """Hold the named lock, a file beside the config, against every process; wait for its turn."""
+    held = getattr(_depth, "held", None)
+    if held is None:
+        held = _depth.held = {}
+    if held.get(name):
+        held[name] += 1
+        try:
+            yield
+        finally:
+            held[name] -= 1
+        return
+    try:
+        os.makedirs(config_dir(), exist_ok=True)
+        lock = open(os.path.join(config_dir(), name), "a")
+    except OSError as error:
+        raise LockError(f"can't open the {name} lock in {config_dir()}: {error}") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        held[name] = 1
+        try:
+            yield
+        finally:
+            held[name] = 0
+
+
+@contextlib.contextmanager
+def transaction() -> Iterator[None]:
+    """Every read-modify-write of the config happens in one, so that two writers (the panel's settings and cadence,
+    a switch) can't each save what they read before the other's change."""
+    try:
+        lock = locked("config.lock")
+        lock.__enter__()
+    except LockError as error:
+        raise ConfigError(str(error)) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def load() -> Dict[str, Any]:
@@ -91,21 +143,23 @@ def save(data: Dict[str, Any]) -> None:
 
 def set_enabled(slug: str, enabled: bool) -> None:
     """Switch a fork on or off, keeping everything else the config holds, its settings included."""
-    data = load()
-    entry = data["forks"].get(slug)
-    data["forks"][slug] = {**(entry if isinstance(entry, dict) else {}), "enabled": enabled}
-    save(data)
+    with transaction():
+        data = load()
+        entry = data["forks"].get(slug)
+        data["forks"][slug] = {**(entry if isinstance(entry, dict) else {}), "enabled": enabled}
+        save(data)
 
 
 def set_setting(slug: str, name: str, on: bool) -> None:
     """Change one setting of a fork the config holds."""
     if name not in SETTINGS:
         raise ConfigError(f"{name} is not a setting; the settings are {', '.join(SETTINGS)}")
-    data = load()
-    if not isinstance(data["forks"].get(slug), dict):
-        raise ConfigError(f"{slug} is not switched on yet; switch it on first")
-    data["forks"][slug] = {**settings(slug), **data["forks"][slug], name: on}
-    save(data)
+    with transaction():
+        data = load()
+        if not isinstance(data["forks"].get(slug), dict):
+            raise ConfigError(f"{slug} is not switched on yet; switch it on first")
+        data["forks"][slug] = {**settings(slug), **data["forks"][slug], name: on}
+        save(data)
 
 
 def set_cadence(sync_days: Optional[int], run_hours: Optional[int]) -> None:
@@ -115,8 +169,9 @@ def set_cadence(sync_days: Optional[int], run_hours: Optional[int]) -> None:
     if run_hours is not None and run_hours not in RUN_HOURS:
         choices = ", ".join(map(str, RUN_HOURS))
         raise ConfigError(f"runs every {run_hours} hours is not possible; choose one of {choices}")
-    data = load()
-    for key, value in (("syncEveryDays", sync_days), ("runEveryHours", run_hours)):
-        if value is not None:
-            data[key] = value
-    save(data)
+    with transaction():
+        data = load()
+        for key, value in (("syncEveryDays", sync_days), ("runEveryHours", run_hours)):
+            if value is not None:
+                data[key] = value
+        save(data)

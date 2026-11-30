@@ -200,6 +200,31 @@ class Races(SettingsCase):
         self.assertEqual(config.cadence()["runEveryHours"], 12)
         self.assertIn("OnCalendar=*-*-* 00/12:00:00\n", self.timer())
 
+    def test_a_setting_saved_while_a_cadence_is_saved_keeps_both(self):
+        self.main("enable", "me/app")
+        entered, release, setter = threading.Event(), threading.Event(), []
+        real = config.load
+
+        def slow():
+            data = real()
+            if threading.current_thread() is setter[0] and not entered.is_set():
+                entered.set()
+                release.wait(5)
+            return data
+
+        with mock.patch.object(config, "load", slow):
+            setter.append(threading.Thread(target=lambda: config.set_setting("me/app", "tags", True)))
+            setter[0].start()
+            self.assertTrue(entered.wait(5))
+            changer = threading.Thread(target=lambda: config.set_cadence(None, 12))
+            changer.start()
+            changer.join(0.5)  # it has to wait for the setting
+            release.set()
+            setter[0].join(5)
+            changer.join(5)
+        self.assertEqual(config.cadence()["runEveryHours"], 12)
+        self.assertTrue(config.settings("me/app")["tags"])
+
     def test_a_malformed_config_gets_the_commands_own_answer_not_a_traceback(self):
         self.main("enable", "me/app")
         self.config_file().write_text("{ not json")

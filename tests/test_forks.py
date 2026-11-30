@@ -143,7 +143,8 @@ class Forks(unittest.TestCase):
         self.assertEqual(json.loads(self.config_file().read_text()), {"version": 1, "forks": {"me/app": {"enabled": True}}})
         answer = json.loads(self.out.getvalue())
         self.assertEqual({f["slug"]: f["enabled"] for f in answer["forks"]}, {"me/app": True, "me/old": False, "me/zeta": False})
-        self.assertEqual(os.listdir(self.config_file().parent), ["config.json"])  # no temp file left behind
+        names = os.listdir(self.config_file().parent)  # the lock files beside it are all that is not the config
+        self.assertEqual(sorted(n for n in names if not n.endswith(".lock")), ["config.json"])  # no temp file left
 
     def test_a_disabled_fork_keeps_its_entry_and_its_settings_return_when_switched_on_again(self):
         self.config_file().parent.mkdir(parents=True)

@@ -13,7 +13,6 @@ import fcntl
 import os
 import shutil
 import tempfile
-import threading
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from engine import config, github
@@ -143,34 +142,20 @@ def installed() -> bool:
     return all(os.path.exists(os.path.join(unit_dir(), name)) for name in (SERVICE, TIMER))
 
 
-_held = threading.local()  # how deep this thread is in timer_lock, which may be asked for again inside itself
-
-
 @contextlib.contextmanager
 def timer_lock() -> Iterator[None]:
     """Held across everything that reads the cadence and applies it to the timer, in every process: a refresh that
     read the old hours can't write them over a change made meanwhile. Waits for its turn; asking again inside it
-    is free."""
-    depth = getattr(_held, "depth", 0)
-    if depth:
-        _held.depth = depth + 1
-        try:
-            yield
-        finally:
-            _held.depth -= 1
-        return
+    is free. The config's own lock is taken inside it, never the other way round."""
     try:
-        os.makedirs(config.state_dir(), exist_ok=True)
-        lock = open(os.path.join(config.state_dir(), "timer.lock"), "a")
-    except OSError as error:
-        raise Error(f"can't open the timer lock in {config.state_dir()}: {error}") from None
-    with lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        _held.depth = 1
-        try:
-            yield
-        finally:
-            _held.depth = 0
+        lock = config.locked("timer.lock")
+        lock.__enter__()
+    except config.LockError as error:
+        raise Error(str(error)) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def keep(slugs: List[str]) -> None:
