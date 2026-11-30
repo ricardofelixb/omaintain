@@ -13,6 +13,7 @@ table is updated."""
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -39,6 +40,7 @@ PRESETS = (  # the order they are tried in: the first installed one is the agent
     Preset("agy", "Antigravity", "agy", 'agy -p --dangerously-skip-permissions "$(cat {prompt})"'),
     Preset("gemini", "Gemini", "gemini", 'gemini --yolo -p "$(cat {prompt})"'),
 )
+SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 
 
@@ -51,6 +53,7 @@ class Facts(NamedTuple):
     branch: str
     pr: Optional[int]
     checkout: str
+    lacks_base: bool = False  # the branch lacks the fork's default branch's newest commits
 
 
 def login_shell() -> str:
@@ -99,6 +102,8 @@ def prompt(facts: Facts, text: str) -> str:
         f"- Branch: `{facts.branch}`, at a claim commit with the fork's own files; {pr}.",
         f"- Checkout: {facts.checkout} (remotes `origin`, the fork, and `upstream`).",
     ]
+    if facts.lacks_base:
+        lines.append(f"- The branch lacks the newest commits of the fork's `{facts.base}`: also merge `origin/{facts.base}` into it, before upstream.")
     return "\n".join(lines) + "\n\n" + text
 
 
@@ -157,10 +162,12 @@ def start(
     try:
         private(log)
         if os.environ.get("INVOCATION_ID") and shutil.which("systemd-run"):
-            extra = [f"--setenv={k}={v}" for k, v in env.items() if os.environ.get(k) != v]
+            # a bare --setenv=NAME takes its value from the environment of systemd-run, which is `env`: no secret is
+            # on a command line; the user manager's own CI, which `env -u` removes, never reaches the agent
+            sets = [f"--setenv={k}" for k in env if SETENV.match(k) and k != "CI"]
             argv = [
                 "systemd-run", "--user", "--collect", "--quiet", f"--working-directory={where}",
-                f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *extra, *argv,
+                f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets, "env", "-u", "CI", *argv,
             ]  # fmt: skip
         with open(log, "a") as out:
             spawn(argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)

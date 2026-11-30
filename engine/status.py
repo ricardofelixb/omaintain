@@ -40,10 +40,10 @@ def observe(slug: str, sha: str) -> datetime.datetime:
         return sync.now()
 
 
-def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
+def pull_request(job: sync.Job, agent_pr: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """The open sync PR with the state of its checks (passed, or ready when passed with the fork's merge setting off,
     failed, pending, none without any that count, or unknown when GitHub can't say); None when there is none or the
-    list can't be read."""
+    list can't be read. The agent's PR (agent_pr, the number the last run recorded) is judged by the agent's rules."""
     try:
         prs = job.prs()
     except sync.Failed:
@@ -53,8 +53,9 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     pr = prs[0]
     observe(job.fork.slug, pr.head)  # first seen when read, not when judge happens to ask: it may not
     try:
-        runs = job.relevant(pr.head)
-        state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give
+        agent = pr.number == agent_pr
+        runs = job.relevant(pr.head, agent)
+        state, failed = job.judge(pr.head, runs, agent)  # empty runs too: the grace period of a new push is judge's to give
     except sync.Failed:
         return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": "unknown", "failed": []}
     checks = "none" if state == "missing" or (state == "passed" and not runs) else state
@@ -91,6 +92,14 @@ def agent_of(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
     return {"since": seen_agent["since"], "log": log if isinstance(log, str) else "", "working": working}
 
 
+def agent_pr_of(report: Dict[str, Any], slug: str) -> Optional[int]:
+    """The number of the PR the last run saw as an agent's, merged or still claimed; None when it saw none."""
+    entry = report.get("forks", {}).get(slug)
+    recorded = entry.get("agent") if isinstance(entry, dict) else None
+    number = recorded.get("pr") if isinstance(recorded, dict) else None
+    return number if isinstance(number, int) else None
+
+
 def needs_you(pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
     """What the user must look at: the PR's failed checks as they are now, and the last run's other warnings. The
     run's own words about failed checks are dropped while the PR is known: its live state says if they still hold."""
@@ -113,7 +122,7 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
         job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None, settings=chosen)
         job.base = branch
         job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
-        pr = pull_request(job)
+        pr = pull_request(job, agent_pr_of(report, slug))
     last = last_run(report, slug)
     return {"behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "needsYou": needs_you(pr, last), "settings": chosen}
 

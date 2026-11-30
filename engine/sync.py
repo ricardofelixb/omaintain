@@ -200,6 +200,8 @@ class Job:
             return self.log("nothing to sync")
         held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
         claim = live and bool(self.claimed(tip))  # an agent is to merge on this branch
+        if open_pr and not claim and self.claimed_since(tip) is not None and self.young(tip):
+            return  # its agent may still push: the branch isn't moved under it, and merge says it waits
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if off and other == theirs:
@@ -308,7 +310,7 @@ class Job:
         self.note(claim, now())
         self.log(f"claimed {BRANCH} for an agent: conflicts in {shown}")
         self.open_pr(news, draft=True)
-        self.start_agent(preset, claim, theirs, files)
+        self.start_agent(preset, claim, theirs, files, not self.is_ancestor(f"origin/{self.base}", parent))
 
     def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
         """(upstream commit, time) of the claim commit sha is, None when it is none."""
@@ -338,14 +340,15 @@ class Job:
         when = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).isoformat() if since else None
         self.agent = {"pr": number, "head": head, "since": when, "log": log if os.path.exists(log) else "", "claim": claim}
 
-    def start_agent(self, preset: agents.Preset, claim: str, theirs: str, files: List[str]) -> None:
-        """The agent, in a checkout of its own, with the facts and the shipped instructions as its prompt."""
+    def start_agent(self, preset: agents.Preset, claim: str, theirs: str, files: List[str], lacks_base: bool) -> None:
+        """The agent, in a checkout of its own, with the facts and the shipped instructions as its prompt. lacks_base:
+        the claim is on top of an older sync PR that lacks the fork's newest commits, which the agent merges too."""
         slug = self.fork.slug
         listed = self.prs()
         prompt_path, log = agents.named(slug, ".prompt.md"), agents.named(slug, ".log")
         try:
             where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
-            facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, listed[0].number if listed else None, where)
+            facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, listed[0].number if listed else None, where, lacks_base)
             agents.private(prompt_path)
             with open(prompt_path, "w") as f:
                 f.write(agents.prompt(facts, agents.instructions()))
