@@ -6,7 +6,10 @@ what needs the user."""
 import datetime
 import io
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -14,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import config, status
-from support import load_entry
+from support import ROOT, load_entry
 from support import listed as repo_entry
 from test_sync import SyncCase
 
@@ -39,6 +42,20 @@ class StatusCase(SyncCase):
         entry = {"at": "2026-01-05T09:00:00+00:00", "lines": [], "warnings": [], **fork}
         self.report_path().parent.mkdir(parents=True, exist_ok=True)
         self.report_path().write_text(json.dumps({"version": 1, "forks": {"me/app": entry}}))
+
+
+class Notes(unittest.TestCase):
+    def test_processes_noting_at_once_lose_none_of_each_others_notes(self):
+        with tempfile.TemporaryDirectory() as state:
+            code = (
+                "import sys, datetime; sys.path.insert(0, sys.argv[1]); from engine import seen\n"
+                "for i in range(40): seen.note(f'me/{sys.argv[2]}-{i}', 'abc', datetime.datetime.now(datetime.timezone.utc))"
+            )
+            env = {**os.environ, "XDG_STATE_HOME": state}
+            procs = [subprocess.Popen([sys.executable, "-I", "-c", code, str(ROOT), str(n)], env=env) for n in range(6)]
+            self.assertEqual([p.wait() for p in procs], [0] * 6)
+            notes = json.loads((Path(state) / "omarchy-fork-maintenance/sync-branches.json").read_text())
+            self.assertEqual(len(notes), 6 * 40)
 
 
 class Behind(StatusCase):

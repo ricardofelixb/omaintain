@@ -9,16 +9,13 @@ branch counts as pushed at the first sighting, which makes upstream's news wait,
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import os
 import tempfile
-import threading
 from typing import Dict, Optional
 
 from engine import config
-
-
-LOCK = threading.Lock()  # forks are tended in parallel, and a note is read, changed and written back
 
 
 def path() -> str:
@@ -44,11 +41,14 @@ def since(slug: str, sha: str) -> Optional[datetime.datetime]:
 
 
 def note(slug: str, sha: str, when: datetime.datetime) -> None:
-    """Remember that the fork's branch is at sha as of `when`. Raises OSError when it can't be written."""
-    with LOCK:
+    """Remember that the fork's branch is at sha as of `when`. Raises OSError when it can't be written. The file is
+    read, changed and written back under a lock on a file of its own, as forks are tended in parallel and a run and a
+    status read may write it at the same time, in this process or another."""
+    os.makedirs(config.state_dir(), exist_ok=True)
+    with open(path() + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         notes = load()
         notes[slug] = {"sha": sha, "at": when.isoformat()}
-        os.makedirs(config.state_dir(), exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".seen-", dir=config.state_dir())
         with os.fdopen(fd, "w") as f:
             json.dump(notes, f)
