@@ -202,6 +202,26 @@ class Use(RunnerCase):
             "this machine runs the maintenance; vps is unreachable and still has its timer (harmless, GitHub is the lock)",
         )
 
+    def test_moving_from_an_unreachable_runner_to_another_says_the_old_one_keeps_its_timer(self):
+        self.use("vps")
+        self.machine("box")
+        self.down.add("vps")
+        self.out = io.StringIO()
+        self.assertEqual(self.use("box"), 0, self.err.getvalue())
+        self.assertEqual(self.panel(), {"runner": "box"})
+        self.assertEqual(
+            self.out.getvalue().splitlines()[-1],
+            "box runs the maintenance; vps is unreachable and still has its timer (harmless, GitHub is the lock)",
+        )
+
+    def test_moving_from_one_runner_to_another_stops_the_old_ones_timer(self):
+        self.use("vps")
+        self.machine("box")
+        self.out = io.StringIO()
+        self.assertEqual(self.use("box"), 0, self.err.getvalue())
+        self.assertEqual(self.log(self.vps, "systemctl")[-1], f"--user disable --now {TIMER}")
+        self.assertIn("stopped vps's timer", self.out.getvalue().splitlines())
+
 
 class Forwarding(RunnerCase):
     def setUp(self):

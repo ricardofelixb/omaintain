@@ -201,6 +201,10 @@ def stop_there(target: str) -> bool:
     return True
 
 
+def still_running(old: str) -> str:
+    return f"{old} is unreachable and still has its timer (harmless, GitHub is the lock)"
+
+
 def use(target: str, say: Callable[[str], None]) -> int:
     """`runner use`: make the target the machine that runs the maintenance, saying each step it did."""
     old = current()
@@ -216,8 +220,7 @@ def use(target: str, say: Callable[[str], None]) -> int:
         elif stop_there(old):
             say(f"this machine runs the maintenance; {old}'s timer is stopped")
         else:
-            say(f"this machine runs the maintenance; {old} is unreachable and still has its timer "
-                "(harmless, GitHub is the lock)")
+            say(f"this machine runs the maintenance; {still_running(old)}")
         return 0
     if not valid(target):
         print(f"{target!r} is not an ssh host", file=sys.stderr)
@@ -236,8 +239,11 @@ def use(target: str, say: Callable[[str], None]) -> int:
             raise Unreachable(f"{target} is unreachable over ssh")
         stop_here()
         say("stopped this machine's timer")
-        if old not in (tailnet.LOCAL, target) and stop_there(old):
-            say(f"stopped {old}'s timer")
+        left = ""
+        if old not in (tailnet.LOCAL, target):
+            left = "" if stop_there(old) else still_running(old)
+            if not left:
+                say(f"stopped {old}'s timer")
     except (Error, schedule.Error, config.ConfigError) as error:
         print(github.redact(str(error)), file=sys.stderr)
         return 1
@@ -245,7 +251,7 @@ def use(target: str, say: Callable[[str], None]) -> int:
     named = github.last(user.strip())
     user = named if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", named) else "<user>"
     refused = f"; run sudo loginctl enable-linger {user} there so its timer runs while you are logged out"
-    say(f"{target} runs the maintenance{refused if code and user else ''}")
+    say(f"{target} runs the maintenance{refused if code and user else ''}{f'; {left}' if left else ''}")
     return 0
 
 
