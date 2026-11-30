@@ -17,7 +17,7 @@ commits as a merge commit. You never clone or list anything yourself.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
   branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
-  A new PR is opened only when the last merged sync is at least 7 days old (UTC dates).
+  A new PR is opened only when the last merged sync is at least 7 days old (the cadence setting) (UTC dates).
 - A push restarts a PR's checks, so upstream's news go onto an open PR only once it has gone 7 days without a push;
   the fork's own new commits go on at once.
 - A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.
@@ -54,6 +54,35 @@ A fork that is not one of your account's forks, or is archived, is refused with 
 `$XDG_CONFIG_HOME/omarchy-fork-maintenance/config.json` (`~/.config/omarchy-fork-maintenance/config.json`); a switched-off
 fork keeps its entry.
 
+## Settings
+
+Each switched-on fork's row has a "Settings" card with three switches, and the same from a terminal:
+
+```sh
+omarchy-fork-maintenance set owner/fork <sync|merge|tags> <on|off>
+```
+
+- `sync` (on when a fork is first switched on): open the weekly upstream sync PR. Off, no new upstream merge is
+  pushed; an open PR is still tended.
+- `merge` (on): merge the sync PR once its checks pass. Off, the PR is left for you, and status shows its checks as
+  `ready` once they pass.
+- `tags` (off): push calendar release tags. When the default branch is ahead of its latest tag and the checks on its
+  head passed, the engine pushes `v<year>.<month*100+day>.<n>` (UTC date, no leading zeros, n counting up per day, so
+  `v2026.105.1` is the first on 5 January 2026) as you, so that tag-triggered workflows run. Only tags of that form
+  count, upstream's included; a tag is never moved or deleted. A fork with its own release scheme gets these as well
+  if you turn this on.
+
+A switched-off fork keeps its choices. `run --verbose` says which steps a setting skipped.
+
+The cadence is one setting for all forks, in the panel's cadence section or:
+
+```sh
+omarchy-fork-maintenance set-cadence --sync-days 7 --run-hours 6
+```
+
+`--sync-days` is 1 to 30 (default 7), `--run-hours` one of 1, 2, 3, 4, 6, 8, 12, 24 (default 6; 24 is `daily`). A new
+`--run-hours` rewrites the timer's `OnCalendar` and restarts it.
+
 ## Running
 
 Press "Run now" in the panel, or:
@@ -80,8 +109,10 @@ omarchy-fork-maintenance status --json
 
 prints what `forks --json` does and, for each switched-on fork, `behind` (commits upstream has that the fork lacks;
 `null` when GitHub can't say, as when the compare of a large gap times out), `pr` (`null` or `number`, `url`, `draft`,
-`checks` as `passed`, `failed`, `pending`, `none`, or `unknown` when the PR is known but its checks can't be read, and
-the `failed` names), `lastRun` and `needsYou` (a list of `{kind, text}`, kind being `checks-failed`, `conflict` or `warning`), and `needsYouTotal` over all forks.
+`checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
+its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`), `lastRun` and `needsYou` (a list
+of `{kind, text}`, kind being `checks-failed`, `conflict` or `warning`), and `needsYouTotal` over all forks, and the
+`cadence`.
 
 Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run
 per fork (a dry run writes none):
@@ -93,7 +124,7 @@ jq '.forks | map_values(.warnings)' ~/.local/state/omarchy-fork-maintenance/stat
 ## Schedule
 
 Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`, that runs the engine every
-6 hours (with `Persistent=true`, so a run missed while the machine slept happens at wake-up); switching the last one
+6 hours (the setting) (with `Persistent=true`, so a run missed while the machine slept happens at wake-up); switching the last one
 off removes it. The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
 `VERSION` differs. `journalctl --user -u omarchy-fork-maintenance` holds each run's lines.
 

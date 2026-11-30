@@ -18,6 +18,11 @@ Item {
     property string error: ""
     property string busySlug: ""
     property string syncingSlug: ""
+    // The settings card that is open (a fork's slug), the cadence, and the engine's last word on a change.
+    property string settingsSlug: ""
+    property var cadence: Model.cadenceOf(null)
+    property string settingNote: ""
+    property bool settingFailed: false
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -55,7 +60,7 @@ Item {
     function refresh(detailed) {
         if (!ready)
             return ;
-        if (listProcess.running || switchProcess.running) {
+        if (listProcess.running || switchProcess.running || settingProcess.running) {
             if (detailed)
                 detailedQueued = true;
             return ;
@@ -75,6 +80,8 @@ Item {
             message = String(data.message || "");
             login = String(data.login || "");
             forks = Model.keepState(forks, data.forks);
+            if (data.cadence !== undefined)
+                cadence = Model.cadenceOf(data.cadence);
             error = "";
         } catch (failure) {
             error = String(listErrors.text || "").trim() || "Could not read the list of forks.";
@@ -89,6 +96,24 @@ Item {
         error = "";
         switchProcess.command = [helperPath(), on ? "enable" : "disable", slug];
         switchProcess.running = true;
+    }
+
+    // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
+    function change(command) {
+        if (!ready || settingProcess.running || switchProcess.running || listProcess.running)
+            return ;
+        settingNote = "";
+        settingFailed = false;
+        settingProcess.command = [helperPath()].concat(command);
+        settingProcess.running = true;
+    }
+
+    function setSetting(slug, name, on) {
+        change(["set", slug, name, on ? "on" : "off"]);
+    }
+
+    function setCadence(days, hours) {
+        change(["set-cadence", "--sync-days", String(days), "--run-hours", String(hours)]);
     }
 
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
@@ -197,6 +222,39 @@ Item {
 
         stderr: StdioCollector {
             id: switchErrors
+
+            waitForEnd: true
+        }
+    }
+
+    Process {
+        id: settingProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            root.settingFailed = exitCode !== 0 && String(settingErrors.text || "").trim() !== "";
+            if (root.settingFailed)
+                root.settingNote = String(settingErrors.text).trim();
+            Qt.callLater(function() { root.refresh(true) });
+        }
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                try {
+                    const answer = JSON.parse(String(text));
+                    if (answer.settings)
+                        root.settingNote = Model.savedText(answer);
+                    else if (answer.syncEveryDays !== undefined)
+                        root.settingNote = "Saved: sync every " + Model.plural(answer.syncEveryDays, "day") + ", run every " + Model.plural(answer.runEveryHours, "hour");
+                } catch (failure) {
+                }
+            }
+        }
+
+        stderr: StdioCollector {
+            id: settingErrors
 
             waitForEnd: true
         }

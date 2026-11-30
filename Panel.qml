@@ -263,6 +263,80 @@ Panel {
                   tooltipText: "Opens the sync PR on GitHub"
                   onClicked: root.browse(forkRow.modelData.pr.url)
                 }
+
+                Button {
+                  visible: forkRow.modelData.enabled
+                  text: forks.settingsSlug === forkRow.modelData.slug ? "Hide settings" : "Settings"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  tooltipText: "What the maintenance does with this fork"
+                  onClicked: {
+                    forks.settingsSlug = forks.settingsSlug === forkRow.modelData.slug ? "" : forkRow.modelData.slug
+                    forks.settingNote = ""
+                  }
+                }
+
+                Column {
+                  id: settingsCard
+                  visible: forkRow.modelData.enabled && forks.settingsSlug === forkRow.modelData.slug
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Repeater {
+                    model: settingsCard.visible ? Model.settingRows(forkRow.modelData) : []
+
+                    RowLayout {
+                      id: settingRow
+                      required property var modelData
+                      width: settingsCard.width
+                      spacing: Style.space(8)
+
+                      ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.space(1)
+
+                        Text {
+                          textFormat: Text.PlainText
+                          Layout.fillWidth: true
+                          text: settingRow.modelData.title
+                          color: root.foreground
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          elide: Text.ElideRight
+                        }
+
+                        Text {
+                          textFormat: Text.PlainText
+                          Layout.fillWidth: true
+                          text: settingRow.modelData.hint
+                          color: root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          wrapMode: Text.WordWrap
+                        }
+                      }
+
+                      ToggleSwitch {
+                        checked: settingRow.modelData.on
+                        foreground: root.foreground
+                        Layout.alignment: Qt.AlignVCenter
+                        onToggled: forks.setSetting(forkRow.modelData.slug, settingRow.modelData.name, !settingRow.modelData.on)
+                      }
+                    }
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    visible: forks.settingNote !== ""
+                    width: settingsCard.width
+                    text: forks.settingNote
+                    color: forks.settingFailed ? root.urgent : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+                }
               }
 
               Button {
@@ -298,6 +372,87 @@ Panel {
             font.pixelSize: Style.font.body
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
+          }
+
+          Column {
+            id: cadenceSection
+            visible: forks.status === "ok" && forks.enabledCount > 0
+            width: parent.width
+            spacing: Style.space(4)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Cadence, for all forks"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            RowLayout {
+              width: cadenceSection.width
+              spacing: Style.space(8)
+
+              Text {
+                textFormat: Text.PlainText
+                text: "Sync every"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              TextField {
+                id: daysField
+                Layout.preferredWidth: Style.space(48)
+                text: String(forks.cadence.syncEveryDays)
+                inputMethodHints: Qt.ImhDigitsOnly
+                validator: IntValidator { bottom: 0; top: 99 }
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                onEditingFinished: forks.setCadence(text, hoursField.text)
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: "days · run every"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              TextField {
+                id: hoursField
+                Layout.preferredWidth: Style.space(48)
+                text: String(forks.cadence.runEveryHours)
+                inputMethodHints: Qt.ImhDigitsOnly
+                validator: IntValidator { bottom: 0; top: 99 }
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                onEditingFinished: forks.setCadence(daysField.text, text)
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: "hours (1, 2, 3, 4, 6, 8, 12, 24)"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.settingsSlug === "" && forks.settingNote !== ""
+              width: cadenceSection.width
+              text: forks.settingNote
+              color: forks.settingFailed ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
           }
 
           Button {
