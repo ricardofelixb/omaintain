@@ -41,9 +41,8 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     if not prs:
         return None
     pr = prs[0]
-    if seen.since(job.fork.slug, pr.head) is None:  # as a run does at its first sight: the grace period runs from here
-        with contextlib.suppress(OSError):
-            seen.note(job.fork.slug, pr.head, sync.now())
+    with contextlib.suppress(OSError):  # a fork first seen here, as a run notes it: the grace period runs from now
+        seen.note_if_unseen(job.fork.slug, pr.head, sync.now())
     try:
         runs = job.relevant(pr.head)
         state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give
