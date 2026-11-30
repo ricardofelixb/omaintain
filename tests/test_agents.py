@@ -102,7 +102,8 @@ class Agents(SyncCase):
         self.assertEqual(self.git("branch", "--show-current", cwd=made), "main")
         self.assertEqual(self.git("remote", "get-url", "upstream", cwd=made), str(self.upstream))
         self.assertEqual(self.git("remote", "get-url", "origin", cwd=made), str(self.origin))
-        helpers = self.git("config", "--local", "--get-all", "credential.helper", cwd=made).splitlines()
+        got = subprocess.run(["git", "config", "--local", "--get-all", "credential.helper"], cwd=made, capture_output=True, text=True)
+        helpers = got.stdout.splitlines()  # unstripped: the empty one is a line of its own
         self.assertEqual(helpers, ["", "!gh auth git-credential"])  # the empty one resets the user's own helpers
         self.assertTrue((Path(made) / "claim.txt").exists())
 
