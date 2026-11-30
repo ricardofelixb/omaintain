@@ -101,11 +101,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def forks_answer() -> Dict[str, Any]:
-    """The account's forks and their switches and, once they can be listed, the switch all forks share: the panel
-    learns it from its first listing, the light one too."""
+    """The account's forks and their switches, and the switch all forks share: the panel learns it from its first
+    listing, the light one too, and also when GitHub can't be read, as the config that holds it is here."""
     try:
-        answer = github.fork_list(config.enabled_slugs())
-        return {**answer, "conventions": config.conventions()} if answer["state"] == "ok" else answer
+        return {**github.fork_list(config.enabled_slugs()), "conventions": config.conventions()}
     except config.ConfigError as error:
         return {"state": "error", "login": "", "message": github.redact(str(error)), "forks": []}
 
