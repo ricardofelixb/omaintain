@@ -2,11 +2,40 @@
 
 # pyright: basic
 
+import atexit
 import importlib.machinery
 import importlib.util
+import os
+import shutil
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# No test starts a unit on the machine it runs on: `systemd-run` on the PATH is this stand-in, which runs the command
+# here the way the engine's options say, and nothing tells the engine that a unit runs the tests.
+SYSTEMD_RUN = r"""#!/bin/sh
+expand=yes out=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --expand-environment=no) expand=no ;;
+    --working-directory=*) cd "${1#*=}" || exit 1 ;;
+    --property=StandardOutput=truncate:*) out=${1#*truncate:} ;;
+    -*) ;;
+    *) break ;;
+  esac
+  shift
+done
+[ "$expand" = no ] || { echo 'systemd-run expands the ${...} of the command itself' >&2; exit 64; }
+[ -z "$out" ] || exec >"$out" 2>&1
+exec "$@"
+"""
+STAND_INS = Path(tempfile.mkdtemp(prefix="fork-maintenance-tests-"))
+atexit.register(shutil.rmtree, STAND_INS, ignore_errors=True)
+(STAND_INS / "systemd-run").write_text(SYSTEMD_RUN)
+(STAND_INS / "systemd-run").chmod(0o755)
+os.environ["PATH"] = f"{STAND_INS}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+os.environ.pop("INVOCATION_ID", None)
 
 
 def load_entry():
