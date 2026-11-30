@@ -181,7 +181,7 @@ class Job:
         return first
 
     def pushed_at(self, sha: str) -> Optional[datetime.datetime]:
-        """When GitHub's events say the branch was pushed at sha: the earliest such push they still list. None when
+        """When GitHub's events say the branch was pushed at sha: the latest such push they still list. None when
         they list none (older than they go, or unreadable), which leaves the first sighting to count."""
         slug = self.fork.slug
         jq = f'.[] | select(.type == "PushEvent" and .payload.ref == "refs/heads/{BRANCH}" and .payload.head == "{sha}") | .created_at'
@@ -190,7 +190,7 @@ class Job:
             times = [datetime.datetime.fromisoformat(line.replace("Z", "+00:00")) for line in out.splitlines() if line] if code == 0 else []
         except ValueError:
             return None
-        return min(times) if times else None
+        return max(times) if times else None
 
     def note(self, sha: str, when: datetime.datetime) -> None:
         if self.dry:
