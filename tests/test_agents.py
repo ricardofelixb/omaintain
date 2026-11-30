@@ -159,8 +159,25 @@ class Agents(SyncCase):
         self.assertEqual(argv[:3], ["systemd-run", "--user", "--collect"])
         self.assertIn(f"--working-directory={self.base}", argv)
         self.assertIn(f"--property=StandardOutput=truncate:{log}", argv)
-        self.assertIn("--setenv=GIT_AUTHOR_NAME=x", argv)
+        self.assertIn("--setenv=GIT_AUTHOR_NAME", argv)
         self.assertEqual(argv[-3:], [os.environ["SHELL"], "-lc", "echo hi"])
+
+    def test_the_unit_gets_the_services_environment_without_its_secrets_on_the_command_line(self):
+        self.login_shell()
+        env = {"GH_TOKEN": "s3cret", "GIT_AUTHOR_NAME": "x", "CI": "true", "bad name": "1"}
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": "abc", "GH_TOKEN": "s3cret", "CI": "true"}), mock.patch.object(
+            agents.shutil, "which", lambda name: "/usr/bin/systemd-run"
+        ):
+            calls, _ = self.started(env=env)
+        ((args, kwargs),) = calls
+        argv = args[0]
+        self.assertIn("--setenv=GH_TOKEN", argv)  # its value comes from the environment of systemd-run, the spawn's
+        self.assertEqual(kwargs["env"], env)
+        self.assertNotIn("s3cret", " ".join(argv))
+        self.assertIn("--setenv=GIT_AUTHOR_NAME", argv)
+        self.assertNotIn("--setenv=CI", argv)
+        self.assertFalse([a for a in argv if "bad name" in a])
+        self.assertEqual(argv[-6:], ["env", "-u", "CI", os.environ["SHELL"], "-lc", "echo hi"])  # the manager's CI goes too
 
     def test_a_start_that_fails_is_an_error(self):
         def boom(*a, **k):

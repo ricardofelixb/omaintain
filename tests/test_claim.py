@@ -4,17 +4,21 @@ merges under the agent's check rules."""
 # pyright: basic
 
 import datetime
+import io
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import agents, seen, sync
+from support import load_entry
 from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
@@ -225,6 +229,20 @@ class Claim(SyncCase):
         self.assertEqual(self.git("log", "-1", "--format=%s", self.tip("sync/upstream"), cwd=self.origin)[: len(CLAIM)], CLAIM)
         self.assertEqual(len(self.spawned), 1)
 
+    def test_a_claim_on_top_of_an_open_pr_tells_the_agent_to_merge_the_forks_default_branch_too(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "upstream\n")
+        self.assertEqual(self.run_forks(), [])
+        self.commit_to(self.origin, "a.txt", "the fork's line\n")
+        self.advance(24 * 8)
+        self.assertEqual(self.run_forks(), [])
+        ((_, kwargs),) = self.spawned
+        checkout = Path(kwargs["cwd"])
+        main = self.tip("main")
+        text = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn("also merge `origin/main`", text)
+        self.assertEqual(self.git("rev-parse", "origin/main", cwd=checkout), main)
+
     def test_a_claim_of_the_old_maintenance_is_honored(self):
         self.advance(0)
         theirs = self.conflict()
@@ -252,6 +270,17 @@ class Claim(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.readies(), self.merges()), ([], []))
         self.assertEqual(self.said, ["me/app: sync PR #1 waits for its agent"])
+
+    def test_the_fork_commit_waits_for_a_young_agent_pr_instead_of_moving_its_branch(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.commit_to(self.origin, "other.txt", "the fork's newer work\n")
+        self.advance(2)
+        self.said.clear()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tip("sync/upstream"), head)
+        self.assertIn("me/app: sync PR #1 waits for its agent", self.said)
+        self.assertNotIn("me/app: pushed sync/upstream", self.said)
 
     def test_the_agents_draft_is_readied_when_old_and_merged_on_a_later_run(self):
         self.claimed_run()
@@ -289,6 +318,16 @@ class Claim(SyncCase):
         self.checked(["completed success CI", "completed failure e2e"], required=["CI"])
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: e2e"])
         self.assertEqual(self.merges(), [])
+
+    def test_status_judges_an_agents_pr_by_the_agent_rules_too(self):
+        self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: lint"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        fork = next(f for f in json.loads(out.getvalue())["forks"] if f["slug"] == "me/app")
+        self.assertEqual((fork["pr"]["checks"], fork["pr"]["failed"]), ("failed", ["lint"]))
+        self.assertEqual(fork["needsYou"], [{"kind": "checks-failed", "text": "sync PR #1 checks failed: lint"}])
 
     def test_an_agents_pr_still_answers_to_the_required_statuses(self):
         head = self.checked(["completed success CI"], required=["CI", "ci/status"])
