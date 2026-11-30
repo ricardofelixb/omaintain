@@ -260,9 +260,6 @@ class Job:
                 self.retitle(pr.number)
             if not self.rev(pr.head):  # pushed after this run fetched
                 self.must("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
-            if not self.is_ancestor(f"origin/{self.base}", pr.head):  # sync couldn't bring the fork's commits onto it
-                self.log(f"sync PR #{pr.number} waits: it lacks the newest commits of {self.base}")
-                continue
             self.settle(pr, *self.checks(pr.head))
 
     def settle(self, pr: PR, state: str, failed: List[str]) -> None:
@@ -275,6 +272,8 @@ class Job:
             self.warn(f"sync PR #{number}: {ran}")
         elif state == "pending":
             self.log(f"sync PR #{number} waits for its checks")
+        elif not self.current(pr):
+            self.log(f"sync PR #{number} waits: it lacks the newest commits of {self.base}")
         elif self.dry:
             self.log(f"would merge PR #{number}")
         else:
@@ -287,6 +286,13 @@ class Job:
                 self.log(f"sync PR #{number} moved on while its checks were read; the next run reads the new ones")
             elif still:
                 raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
+
+    def current(self, pr: PR) -> bool:
+        """Whether the PR's head has the default branch's newest commits, as GitHub has them now: the fork's own
+        come onto the branch first, so that its checks cover them. A last look just before the merge; GitHub offers
+        no way to make it atomic short of branch protection that requires an up-to-date branch."""
+        self.must("fetch", "-q", "origin", f"+refs/heads/{self.base}:refs/remotes/origin/{self.base}")
+        return self.is_ancestor(f"origin/{self.base}", pr.head)
 
     def retitle(self, number: int) -> None:
         """The sync PR's title is what the repo's title check accepts, whatever an older copy set."""

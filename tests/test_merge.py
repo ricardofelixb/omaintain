@@ -356,6 +356,24 @@ class Merge(SyncCase):
         self.assertEqual((self.merges(), self.tip("sync/upstream")), ([], head))
         self.assertFalse(self.has_commit(self.tip("sync/upstream"), mine))
 
+    def test_a_fork_commit_that_lands_while_the_checks_are_read_holds_the_merge_to_the_next_run(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI"]
+        real = self.gh.__call__
+        landed = []
+
+        def racing(slug, *args):
+            if any("/check-runs" in a for a in args) and not landed:
+                landed.append(self.commit_to(self.origin, "c.txt", "3"))
+            return real(slug, *args)
+
+        with mock.patch.object(github, "gh", racing):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.merges(), len(self.gh.prs)), ([], 1))
+        self.assertIn("me/app: sync PR #1 waits: it lacks the newest commits of main", self.said)
+        self.assertEqual(self.run_forks(), [])  # the next run puts it on the PR, and its checks restart
+        self.assertTrue(self.has_commit(self.tip("sync/upstream"), landed[0]))
+
     def test_the_forks_commit_reaches_the_open_pr_when_upstream_has_no_news_for_it(self):
         head = self.open_sync_pr()
         self.merge_upstream_into_main()  # the user did it by hand: no news left
