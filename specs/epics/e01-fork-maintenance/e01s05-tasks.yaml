@@ -2,7 +2,7 @@ story_id: e01s05
 title: Conflicts claimed and handed to an agent
 spec: e01s05-conflicts-claimed-for-an-agent.md
 repo: omarchy-fork-maintenance
-status: failing
+status: passing
 bcps: 8
 tasks:
   - id: 1
@@ -10,40 +10,40 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_claim.py' -v
     risk: P0
     security: high
-    status: failing
+    status: passing
     allure: { severity: critical, categories: [engine, claim] }
   - id: 2
     description: Claim, wait, re-claim and agent PR merge rules in engine/sync.py
     verify: python3 -I -m unittest discover -s tests -p 'test_claim.py' -v
     risk: P0
     security: high
-    status: failing
+    status: passing
     allure: { severity: critical, categories: [engine, claim] }
   - id: 3
     description: engine/agents.py presets, detection, agent checkout, prompt and detached start
     verify: python3 -I -m unittest discover -s tests -p 'test_agents.py' -v
     risk: P0
     security: high
-    status: failing
+    status: passing
     allure: { severity: critical, categories: [engine, agents] }
   - id: 4
     description: Shipped prompts/fork-conflicts.md, status agent fields and kinds, panel agent line
     verify: tests/run.sh
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [prompt, status, panel] }
   - id: 5
     description: The shipped instructions stay neutral (no fork conventions, docs/fork.md only as read-if-present)
     verify: test "$(grep -c 'docs/fork.md' prompts/fork-conflicts.md)" -le 1 && ! grep -niE 'fork-owned|hook|fork-[a-z*]+[.-](test|regression)|fork module|inventory|propose|contribut' prompts/fork-conflicts.md
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [prompt] }
   - id: 6
     description: Preset flags still match the installed harnesses' help
     verify: 'for c in "claude --help:dangerously-skip-permissions" "codex exec --help:dangerously-bypass-approvals-and-sandbox" "agy --help:dangerously-skip-permissions"; do set -- ${c%%:*}; command -v "$1" >/dev/null || continue; "$@" 2>&1 | grep -q -- "${c##*:}" || { echo "stale preset: $1"; exit 1; }; done'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }

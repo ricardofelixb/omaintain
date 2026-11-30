@@ -8,7 +8,7 @@ press "Run now". For each fork switched on whose upstream has news, the plugin o
 commits as a merge commit. You never clone or list anything yourself.
 
 - The widget shows a fork icon and how many forks are switched on. When the last run left something that needs you
-  (failed checks, a conflict, any other warning) it lights up with that number instead; it follows the last run's
+  (failed checks, an agent that got stuck, any other warning) it lights up with that number instead; it follows the last run's
   report, so it changes when a run ends, not when GitHub does.
 - The panel lists what needs you first, each with a button that opens the PR or the fork on GitHub. Each switched-on
   fork shows "up to date" or "N behind upstream", its open sync PR with the state of its checks (it opens in the
@@ -29,8 +29,23 @@ commits as a merge commit. You never clone or list anything yourself.
 - A commit pushed to your default branch in the instant just before the merge is merged without its checks having run
   on it, as on GitHub for any repo that doesn't require branches to be up to date; your CI runs on the default branch
   afterwards.
-- A merge that conflicts is reported as a `WARN` line naming the files, and nothing is pushed.
+- A merge that conflicts is handed to an agent (see Conflicts). With no agent installed it is a `WARN` line naming the
+  files, and nothing is pushed.
 - The engine never force-pushes, never touches a branch other than `sync/upstream`, and never stores a token.
+
+## Conflicts
+
+When upstream and the fork changed the same lines, the first machine to push a claim commit to `sync/upstream` opens
+the sync PR as a draft and starts an agent: the first of Claude Code, Codex, pi, Antigravity and Gemini that your login
+shell finds (`omarchy-fork-maintenance agents --json` lists them). It runs unattended with its permissions bypassed, in
+a clone the engine makes under `$XDG_STATE_HOME/omarchy-fork-maintenance/agents/`, with the instructions in
+`prompts/fork-conflicts.md`; its output is the `.log` beside the clone, which the panel opens. The agent merges upstream
+into `sync/upstream` and pushes. The engine leaves that PR alone until its head is 6 hours old, marks it ready, and
+merges it once every check but the CLA's passed. An agent that pushes nothing within 6 hours is a "stuck" warning on the
+panel; with no agent installed the conflict is a plain warning.
+
+The agent can push to your fork. It is told to push only `sync/upstream`, but nothing stops it; the flags that
+bypass its permissions are the harnesses' own and may change with their versions (`engine/agents.py`).
 
 ## Needs
 
@@ -111,7 +126,8 @@ prints what `forks --json` does and, for each switched-on fork, `behind` (commit
 `null` when GitHub can't say, as when the compare of a large gap times out), `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
 its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`), `lastRun` and `needsYou` (a list
-of `{kind, text}`, kind being `checks-failed`, `conflict` or `warning`), and `needsYouTotal` over all forks, and the
+of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
+6 hours), and `needsYouTotal` over all forks, and the
 `cadence`.
 
 Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run

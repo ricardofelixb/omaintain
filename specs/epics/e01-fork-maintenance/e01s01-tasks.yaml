@@ -2,7 +2,7 @@ story_id: e01s01
 title: Switch on forks and get the weekly upstream sync PR
 spec: e01s01-switch-on-forks-and-sync-pr.md
 repo: omarchy-fork-maintenance
-status: failing
+status: passing
 bcps: 5
 tasks:
   - id: 1

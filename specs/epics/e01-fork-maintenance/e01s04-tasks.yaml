@@ -2,7 +2,7 @@ story_id: e01s04
 title: Per fork settings, cadence and calendar release tags
 spec: e01s04-settings-cadence-and-tags.md
 repo: omarchy-fork-maintenance
-status: failing
+status: passing
 bcps: 5
 tasks:
   - id: 1
