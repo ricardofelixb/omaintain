@@ -191,6 +191,26 @@ class Clones(CopiesCase):
         self.assertEqual((self.head(clone), self.record(clone)["state"]), (before, "left-alone"))
         self.assertIn("untracked", self.record(clone)["reason"])
 
+    def test_a_clone_goes_to_the_head_read_even_when_the_branch_moved_on_since(self):
+        clone, gone = self.clone("Work/app"), self.clone("Work/gone")
+        read = self.moved()
+        self.moved()  # pushed after the head was read, before the fetch
+        self.git("branch", "elsewhere", "main", cwd=self.origin)
+        elsewhere = self.commit_to(self.origin, "x.txt", "x\n", branch="elsewhere")
+        before = self.head(gone)
+
+        def task(head):
+            return {"kind": "fork", "slug": "me/app", "branch": "main", "head": head, "command": ""}
+
+        found = copies.find([str(self.home / "Work")], ["me/app"])
+        done = copies.run({"version": 1, "folders": [], "tasks": [task(read)]}, found=[c for c in found if c["path"] == str(clone)])
+        self.assertEqual((self.head(clone), done["forks"]["me/app"]["copies"][0]["state"]), (read, "updated"))
+        # a head the branch no longer leads to (a force push since): nothing to fast-forward to
+        done = copies.run({"version": 1, "folders": [], "tasks": [task(elsewhere)]}, found=[c for c in found if c["path"] == str(gone)])
+        self.assertEqual(self.head(gone), before)
+        self.assertEqual(done["forks"]["me/app"]["copies"][0]["state"], "left-alone")
+        self.assertEqual(done["forks"]["me/app"]["copies"][0]["reason"], "main moved since its head was read")
+
     def test_a_copy_at_the_head_fetches_nothing(self):
         clone = self.clone("Work/app")
         self.break_fetch(clone)
