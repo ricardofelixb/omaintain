@@ -8,6 +8,7 @@ Every remote command goes through `run`, so that tests check the commands and th
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -309,8 +310,9 @@ def pull_instructions(target: str) -> str:
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
     if not os.path.exists(kept_instructions()):
-        keep_instructions(agents.own_instructions())
+        agents.write_private(kept_instructions(), agents.own_instructions())
     agents.put_instructions(out.split("\n\n", 1)[1] if "\n\n" in out else "")
+    agents.write_private(edited_marker(), target)
     return agents.user_instructions()
 
 
@@ -319,10 +321,28 @@ def kept_instructions() -> str:
     return os.path.join(config.config_dir(), "fork-conflicts.here.md")
 
 
-def keep_instructions(text: str) -> None:
-    os.makedirs(config.config_dir(), exist_ok=True)
-    with open(kept_instructions(), "w", encoding="utf-8") as f:
-        f.write(text)
+def edited_marker() -> str:
+    """Which runner's instructions the override holds, for editing."""
+    return os.path.join(config.config_dir(), "fork-conflicts.from")
+
+
+def edited_on() -> str:
+    """The runner whose instructions the override holds; '' when it holds this machine's own."""
+    try:
+        with open(edited_marker(), encoding="utf-8") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def send_edited(target: str) -> Optional[str]:
+    """Why a save of the override, opened by `instructions edit`, must not go to this runner; None when it may."""
+    source = edited_on()
+    if source == target:
+        return None
+    if not source:
+        return f"the instructions open in your editor are this machine's, so they were not sent to {target}"
+    return f"the instructions open in your editor are {source}'s; {target} runs the maintenance now, so they were not sent"
 
 
 def own_instructions() -> str:
@@ -339,3 +359,5 @@ def restore_instructions() -> None:
     if os.path.exists(kept_instructions()):
         agents.put_instructions(own_instructions())  # nothing in them is a reset
         os.remove(kept_instructions())
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(edited_marker())

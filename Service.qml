@@ -313,7 +313,7 @@ Item {
         }
     }
 
-    // An editor saves in a burst of writes: the last one is sent.
+    // An editor saves in a burst of writes: the last one is sent, and only to the runner the file was opened from.
     Timer {
         id: putTimer
 
@@ -323,7 +323,7 @@ Item {
                 restart();
                 return ;
             }
-            putProcess.command = ["sh", "-c", "exec \"$1\" instructions put < \"$2\"", "sh", root.helperPath(), root.instructionsPath()];
+            putProcess.command = ["sh", "-c", "exec \"$1\" instructions put --edited < \"$2\"", "sh", root.helperPath(), root.instructionsPath()];
             putProcess.running = true;
         }
     }

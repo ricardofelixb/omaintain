@@ -70,6 +70,8 @@ def parser() -> argparse.ArgumentParser:
     choice.add_argument("--custom", metavar="COMMAND")
     instructions = commands.add_parser("instructions", allow_abbrev=False, help="manage the agent's instructions")
     instructions.add_argument("action", choices=("show", "edit", "reset", "put"))
+    instructions.add_argument("--edited", action="store_true",
+                              help="with put: an editor's save of what edit opened, sent only to the runner it came from")
     state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
     state.add_argument("--json", action="store_true", help="print the answer the panel reads")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
@@ -364,7 +366,15 @@ def on_runner(target: str, args: argparse.Namespace, argv: List[str]) -> int:
         except OSError as error:
             return refuse(str(error))
         return 0
-    data = sys.stdin.buffer.read() if args.command == "instructions" and args.action == "put" else None
+    data = None
+    if args.command == "instructions" and args.action == "put":
+        if args.edited:
+            stale = runner.send_edited(target)
+            if stale:
+                refuse(stale)
+                return 1  # not 2, which says the runner is unreachable
+            argv = [arg for arg in argv if arg != "--edited"]
+        data = sys.stdin.buffer.read()
     return runner.forward(target, argv, data, detach=args.command == "run" and args.now)
 
 

@@ -351,6 +351,40 @@ class Instructions(RunnerCase):
         self.assertEqual(sorted(p.name for p in Path(agents.user_instructions()).parent.glob("fork-conflicts*")),
                          ["fork-conflicts.md"])
 
+    def test_this_machines_instructions_wait_where_only_its_user_can_read_them(self):
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        self.assertEqual(self.main("instructions", "put", stdin=b"mine\n"), 0, self.err.getvalue())
+        self.edit_on_the_vps("theirs\n")
+        self.assertEqual(os.stat(runner.kept_instructions()).st_mode & 0o777, 0o600)
+
+    def test_a_save_from_the_editor_reaches_the_runner_it_was_opened_from(self):
+        self.edit_on_the_vps("theirs\n")
+        Path(agents.user_instructions()).write_text("edited\n")
+        self.assertEqual(self.main("instructions", "put", "--edited", stdin=b"edited\n"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "edited\n")
+
+    def test_a_save_from_an_editor_opened_on_the_old_runner_does_not_reach_the_new_one(self):
+        self.edit_on_the_vps("theirs\n")
+        box = self.machine("box")
+        self.assertEqual(self.use("box"), 0, self.err.getvalue())
+        (box / ".config/omarchy-fork-maintenance/fork-conflicts.md").write_text("box's\n")
+        self.err = io.StringIO()
+        self.assertEqual(self.main("instructions", "put", "--edited", stdin=b"theirs, edited\n"), 1)
+        self.assertEqual((box / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "box's\n")
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "theirs\n")
+        self.assertIn("vps", self.err.getvalue())
+        self.assertIn("box", self.err.getvalue())
+
+    def test_a_save_from_the_editor_after_coming_back_here_reaches_no_runner(self):
+        self.edit_on_the_vps("theirs\n")
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.use("vps")
+        calls = len(self.ssh_calls)
+        self.assertEqual(self.main("instructions", "put", "--edited", stdin=b"mine\n"), 1)
+        self.assertEqual(len(self.ssh_calls), calls)
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "theirs\n")
+
     def test_no_instructions_of_its_own_stays_none_when_it_comes_back(self):
         self.edit_on_the_vps("theirs\n")
         self.assertEqual(self.use("local"), 0, self.err.getvalue())

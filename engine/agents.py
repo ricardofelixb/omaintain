@@ -16,6 +16,7 @@ table is updated."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -368,12 +369,21 @@ def put_instructions(text: str) -> None:
     if not text.strip():
         reset_instructions()
         return
-    path = user_instructions()
+    write_private(user_instructions(), text)
+
+
+def write_private(path: str, text: str) -> None:
+    """The file becomes this text at once, readable by this user only."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix=".instructions-", dir=os.path.dirname(path))
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(temp, path)
+    fd, temp = tempfile.mkstemp(prefix=".instructions-", dir=os.path.dirname(path))  # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(temp)
+        raise
 
 
 def reset_instructions() -> None:
