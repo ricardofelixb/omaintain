@@ -25,7 +25,8 @@ checks pass.
   omarchy-fork-maintenance runner use <target>|local
                                                    the machine that runs the maintenance: set it up over ssh, and
                                                    from then on the commands above run there (machines, runner and
-                                                   schedule stay here)
+                                                   schedule stay here); --here before any command runs it on
+                                                   this machine, as the timer and the runner's own calls do
 """
 
 from __future__ import annotations
@@ -44,6 +45,8 @@ from engine import agents, config, github, runner, schedule, status, sync, tailn
 
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="omarchy-fork-maintenance", allow_abbrev=False)
+    # The timer and the commands a runner is sent run on the machine they are on, whatever runner it chose itself.
+    top.add_argument("--here", action="store_true", help="run on this machine, not on the runner the panel chose")
     commands = top.add_subparsers(dest="command", required=True)
     forks = commands.add_parser("forks", allow_abbrev=False, help="list your forks and their switches")
     forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -368,7 +371,7 @@ def main(argv: List[str]) -> int:
     args = top.parse_args(argv)  # an unknown argument is refused here, before anything runs
     if args.command == "run" and args.now and not args.fork:
         top.error("--now needs --fork")
-    target = runner.current()
+    target = tailnet.LOCAL if args.here else runner.current()
     if target != tailnet.LOCAL and args.command in FORWARDED:
         return on_runner(target, args, argv)
     if args.command in UPGRADES:

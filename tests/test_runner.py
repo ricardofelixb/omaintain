@@ -256,7 +256,7 @@ class Forwarding(RunnerCase):
         started = self.log(self.vps, "systemd-run")
         self.assertEqual(len(started), 1)
         self.assertTrue(started[0].startswith("--user --collect --quiet --wait -- "))
-        self.assertTrue(started[0].endswith("/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance run --fork me/app --now"))
+        self.assertTrue(started[0].endswith("/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance --here run --fork me/app --now"))
 
     def test_an_older_engine_there_is_replaced_before_the_command_runs(self):
         engine = self.vps / ".local/share/omarchy-fork-maintenance"
@@ -271,6 +271,19 @@ class Forwarding(RunnerCase):
         self.assertEqual(self.main("status", "--json"), 2)
         self.assertEqual(self.err.getvalue().strip(), "the runner vps is unreachable")
         self.assertEqual(self.out.getvalue(), "")
+
+    def test_a_runner_that_chose_a_runner_of_its_own_still_runs_what_it_is_sent(self):
+        (self.vps / ".config/omarchy-fork-maintenance/panel.json").write_text('{"runner": "box"}\n')
+        self.assertEqual(self.main("set", "me/app", "tags", "on"), 0, self.err.getvalue())
+        held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
+        self.assertTrue(held["forks"]["me/app"]["tags"])
+
+    def test_the_timer_runs_on_the_machine_it_is_on(self):
+        start = schedule.service_text().split("ExecStart=", 1)[1].splitlines()[0]
+        self.assertTrue(start.endswith(" --here run"), start)
+        self.assertEqual(self.main("--here", "set", "me/app", "tags", "on"), 0, self.err.getvalue())
+        self.assertTrue(config.load()["forks"]["me/app"]["tags"])  # this machine's, though vps is the runner
+        self.assertEqual(self.ssh_calls, [])
 
     def test_the_machines_and_the_runner_choice_stay_here(self):
         with mock.patch.object(tailnet, "tailscale_status", lambda: None):

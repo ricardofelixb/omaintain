@@ -265,7 +265,7 @@ def call(target: str, args: List[str], data: Optional[bytes] = None, stream: boo
     start = "systemd-run --user --collect --quiet --wait -- " if detach else ""
     script = (
         f'd={FOLDER}; [ "$(cat "$d/VERSION" 2>/dev/null)" = {shlex.quote(version())} ] || exit {STALE}; '
-        f'exec {start}"$d/{config.NAME}" {" ".join(shlex.quote(arg) for arg in args)}'
+        f'exec {start}"$d/{config.NAME}" --here {" ".join(shlex.quote(arg) for arg in args)}'
     )
     code, out = ssh(target, script, data, stream)
     if code == STALE:
