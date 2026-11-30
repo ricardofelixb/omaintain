@@ -1154,7 +1154,9 @@ def pull(target: str, say: Callable[[str], object]) -> None:
     code, out = runner.call(target, ["updates", "show", "--json"])
     try:
         work = json.loads(out) if not code else None
-        tasks = [task for task in work["tasks"] if isinstance(task, dict) and task.get("kind") == "fork"]
+        tasks = [task for task in work["tasks"] if isinstance(task, dict) and task.get("kind") == "fork"
+                 and isinstance(task.get("slug"), str) and isinstance(task.get("branch"), str)
+                 and isinstance(task.get("command", ""), str) and SHA.fullmatch(str(task.get("head")))]  # fmt: skip
         chosen = [folder for folder in work["folders"] if isinstance(folder, str) and not config.folder_problem(folder)]
         enabled = work["enabled"] is True
     except (ValueError, KeyError, TypeError):
