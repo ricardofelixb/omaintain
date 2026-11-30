@@ -535,6 +535,11 @@ class RealGh(unittest.TestCase):
     def test_no_merged_sync_pr_is_due_even_when_gh_notices_something_on_stderr(self):
         self.assertTrue(self.job.due())
 
+    def test_a_claim_is_found_even_when_gh_notices_something_on_stderr(self):
+        gh = Path(shutil.which("gh"))
+        gh.write_text("#!/bin/sh\necho 1\necho 'A new release of gh is available' >&2\n")
+        self.assertIs(self.job.carries_claim("abc"), True)
+
 
 class Report(SyncCase):
     """Each run leaves a report of what it did to each fork, for the panel and for `jq`."""
