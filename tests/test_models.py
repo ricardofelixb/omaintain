@@ -13,10 +13,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import ROOT
+
+sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
-from engine import agents, config
-import test_agents
+from engine import agents, config  # noqa: E402
+import test_agents  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "models"
 PROMPT = "/tmp/it's.prompt.md"
@@ -167,11 +169,12 @@ class Listing(unittest.TestCase):
 
     def test_a_failing_or_empty_listing_is_not_listed(self):
         self.tool("pi", "echo boom >&2; exit 3\n")
-        pi = {"preset": "pi", "listed": False, "models": [], "efforts": agents.efforts_for(agents.preset("pi"), ""), "suggestions": []}
+        pi = {"preset": "pi", "listed": False, "models": [], "efforts": agents.efforts_for(agents.preset("pi"), ""), "suggestions": [],
+              "level_suffix": ":"}
         self.assertEqual(agents.models("pi"), pi)
         self.tool("agy", "echo 'Fetching available models...'\n")
         self.assertEqual(agents.models("agy")["listed"], False)
-        gemini = {"preset": "gemini", "listed": False, "models": [], "efforts": [], "suggestions": []}
+        gemini = {"preset": "gemini", "listed": False, "models": [], "efforts": [], "suggestions": [], "level_suffix": ""}
         self.assertEqual(agents.models("gemini"), gemini)  # not installed
 
     def test_a_listing_that_times_out_is_not_listed(self):

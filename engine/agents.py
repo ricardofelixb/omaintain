@@ -202,7 +202,7 @@ def models(id_: str) -> Dict[str, Any]:
     found = listed_models(preset_)
     return {
         "preset": id_, "listed": bool(found), "models": found, "efforts": efforts_for(preset_, ""),
-        "suggestions": list(preset_.suggestions),
+        "suggestions": list(preset_.suggestions), "level_suffix": preset_.level_suffix,
     }  # fmt: skip
 
 
