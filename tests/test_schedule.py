@@ -83,6 +83,16 @@ class Slot(unittest.TestCase):
         self.assertEqual(SLOT(utc("2026-01-04 18:00"), WEEKLY), utc("2026-01-04 18:00"))
         self.assertEqual(SLOT(utc("2026-01-04 17:59"), WEEKLY), utc("2025-12-28 18:00"))
 
+    def test_a_skipped_hour_catches_up_and_a_repeated_hour_has_only_one_slot(self):
+        in_zone(self, "America/Los_Angeles")
+        daily = {**WEEKLY, "every": "day"}
+        spring = {**daily, "hour": 2}
+        self.assertEqual(SLOT(utc("2026-03-08 09:59"), spring), utc("2026-03-07 10:00"))
+        self.assertEqual(SLOT(utc("2026-03-08 10:00"), spring), utc("2026-03-08 10:00"))
+        autumn = {**daily, "hour": 1}
+        self.assertEqual(SLOT(utc("2026-11-01 08:30"), autumn), utc("2026-11-01 08:00"))
+        self.assertEqual(SLOT(utc("2026-11-01 09:30"), autumn), utc("2026-11-01 08:00"))
+
 
 class Due(SyncCase):
     """Runs against the real slots: JAN_5 is the weekly one, Monday 03:00 in Hermosillo."""

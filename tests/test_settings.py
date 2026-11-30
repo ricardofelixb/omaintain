@@ -200,7 +200,7 @@ class Migration(SettingsCase):
 
     def test_a_sync_every_day_becomes_the_daily_schedule_and_any_other_the_weekly_one(self):
         # before 0.11.0 each fork synced so many days after its own last sync, and the timer's hours were a setting
-        for days, every in ((1, "day"), (2, "week"), (7, "week"), (30, "week"), ("x", "week")):
+        for days, every in ((1, "day"), (2, "week"), (7, "week"), (30, "week"), ("x", "week"), (True, "week")):
             self.hold({"me/app": {"enabled": True}}, syncEveryDays=days, runEveryHours=12)
             self.assertEqual(config.schedule(), {**WEEKLY, "every": every}, days)
         self.hold({"me/app": {"enabled": True}}, runEveryHours=1)
