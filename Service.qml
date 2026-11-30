@@ -244,6 +244,8 @@ Item {
         note(changeTarget, answer);
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
+        if (answer.failed)
+            changeQueue = [];  // those picked after it were picked against it; its reason stays on show
         if (changeQueue.length > 0)
             Qt.callLater(function() { root.nextChange() });  // the last one's answer is listed
         else

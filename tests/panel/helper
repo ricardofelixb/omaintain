@@ -1,0 +1,9 @@
+#!/bin/bash
+# Stands in for the engine in tests/panel/shell.qml: notes each command and answers it, refusing a model named "too-long".
+echo "$*" >> "$PANEL_TEST_CALLS"
+case "$1 $2 $3" in
+  "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
+  set-agent*) sleep 0.5; echo '{"chosen": {"preset": "claude"}}' ;;
+  status*|forks*) echo '{"state": "ok", "forks": []}' ;;
+  *) echo '{}' ;;
+esac
