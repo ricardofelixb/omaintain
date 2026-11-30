@@ -2,7 +2,6 @@
 
 # pyright: basic
 
-import datetime
 import io
 import json
 import sys
@@ -16,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import config, schedule, sync
 from support import ROOT, load_entry
-from test_sync import JAN_5, SyncCase
+from test_sync import SyncCase
 
 TIMER = "omarchy-fork-maintenance.timer"
 DEFAULTS = {"sync": True, "merge": True, "tags": False, "agent": True}

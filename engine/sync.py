@@ -1,13 +1,14 @@
 """The upstream sync of each switched-on fork: upstream's news merged into one sync PR, merged once checks pass.
 
 A fork is tended in a throwaway clone with `origin` the fork and `upstream` its parent. When upstream's default
-branch has commits the fork's lacks and the last sync PR was merged SYNC_EVERY or more UTC dates ago (GitHub says
-when, so every machine agrees; a fork that never synced is due), upstream is merged onto `sync/upstream` with a merge
-commit, never a rebase or a force push, and one PR titled TITLE is opened.
+branch has commits the fork's lacks and the fork hasn't synced since the schedule's latest slot (`schedule.slot`: all
+forks sync at the same weekday and hour; GitHub says when the last sync PR merged, so every machine agrees; a fork
+that never synced is due), upstream is merged onto `sync/upstream` with a merge commit, never a rebase or a force
+push, and one PR titled TITLE is opened.
 
 An open sync PR is merged, with a merge commit, once its checks passed. A push restarts a PR's checks and upstream
-lands many commits a day, so the PR merges as pushed: upstream's news go onto an open branch only once it has gone
-SYNC_EVERY days without a push, while the fork's own new commits go on at once, since the PR can't merge as the fork
+lands many commits a day, so the PR merges as pushed: upstream's news go onto an open branch only at the next slot
+after its push, while the fork's own new commits go on at once, since the PR can't merge as the fork
 is without them. The checks that count are the ones the default branch's protection requires, when it requires any:
 a slow or flaky job that isn't required runs and shows, but holds nothing up. Without required checks every check run
 counts. A workflow GitHub turned off is a warning.
@@ -39,13 +40,11 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, config, copies, github, review, runner, seen, tags
+from engine import agents, config, copies, github, review, runner, schedule, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
-# UTC dates between upstream syncs unless the cadence says otherwise: a run earlier in the day than the last merge waits
-SYNC_EVERY = config.DEFAULT_SYNC_DAYS
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
@@ -97,11 +96,6 @@ def now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-def days_since(when: datetime.datetime) -> int:
-    """Whole UTC dates from when to today."""
-    return (now().date() - when.astimezone(datetime.timezone.utc).date()).days
-
-
 class Job:
     """One fork, tended in a throwaway repo."""
 
@@ -114,13 +108,13 @@ class Job:
         warn: Callable[[str], None],
         force: bool = False,
         settings: Optional[Dict[str, bool]] = None,
-        sync_every: int = SYNC_EVERY,
+        slot: Optional[datetime.datetime] = None,
         verbose: bool = False,
     ) -> None:
         self.fork, self.work, self.dry, self.say, self.warn_line = fork, work, dry, say, warn
         self.force = force  # sync now: the sync is due, and an open branch takes upstream's news at once
         self.settings = {**config.SETTINGS, **(settings or {})}  # which steps the forks get
-        self.sync_every = sync_every
+        self.slot = slot or schedule.slot(now())  # when all forks last were to sync
         self.verbose = verbose  # say which steps a setting skipped
         self.base = ""  # the fork's default branch
         self.theirs = ""  # upstream's
@@ -205,6 +199,8 @@ class Job:
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
         open_pr = live and bool(self.prs())
         if not open_pr and (off or not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
+            if not news:
+                self.nothing_new()
             return self.log("nothing to sync")
         held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
         if live and self.under_review(tip):
@@ -219,9 +215,9 @@ class Job:
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if off and other == theirs:
                 break
-            if held and other == theirs and not claim:  # a branch pushed within the week keeps its checks
+            if held and other == theirs and not claim:  # a branch pushed since the slot keeps its checks
                 if news and not self.is_ancestor(theirs, "HEAD"):
-                    self.log("new upstream commits wait for the weekly sync")
+                    self.log("new upstream commits wait for the next sync")
                 break  # a claim is still merged with upstream here, to see whether its conflicts hold
             if not self.is_ancestor(other, "HEAD"):
                 files = self.merge_in(other)
@@ -239,9 +235,9 @@ class Job:
             self.log("nothing to sync")
 
     def held(self, tip: str) -> bool:
-        """Whether the open sync branch, at tip, was pushed less than sync_every days ago, as far as this machine
-        saw: upstream's news wait for the weekly sync, so that its checks aren't restarted every run."""
-        return now() - self.first_seen(tip) < datetime.timedelta(days=self.sync_every)
+        """Whether the open sync branch, at tip, was pushed since the slot, as far as this machine saw: upstream's
+        news wait for the next one, so that its checks aren't restarted every run."""
+        return self.first_seen(tip) >= self.slot
 
     def first_seen(self, sha: str) -> datetime.datetime:
         """When the sync branch was last pushed at sha, by GitHub's events or this machine's notes: now, when
@@ -286,8 +282,8 @@ class Job:
     def resolve(self, parent: str, files: List[str], news: int, held: bool) -> None:
         """Upstream and the fork changed the same lines: an agent merges them. The machine whose claim commit, on top of
         parent, lands on sync/upstream first opens the PR as a draft and starts the agent; later runs wait for it.
-        Within the week since the branch was pushed nothing is claimed anew: a claim older than CLAIM_WAIT is a
-        warning, and stays one while upstream hasn't moved; after the week a new upstream commit claims again."""
+        On a branch pushed since the slot nothing is claimed anew: a claim older than CLAIM_WAIT is a warning, and
+        stays one while upstream hasn't moved; from the next slot on a new upstream commit claims again."""
         theirs = self.rev(f"upstream/{self.theirs}")
         shown = ", ".join(map(agents.printable, files[:5])) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
         tip = self.rev(f"origin/{BRANCH}")
@@ -308,7 +304,7 @@ class Job:
         if not self.settings["agent"]:
             return self.warn(f"upstream sync conflicts in {shown}: resolve them by hand (agent off)")
         if held:
-            return self.log(f"upstream sync conflicts in {shown} wait for the weekly sync")
+            return self.log(f"upstream sync conflicts in {shown} wait for the next sync")
         try:
             preset = agents.chosen()
         except agents.Error as error:
@@ -492,14 +488,26 @@ class Job:
             self.warn(f"can't save the review loop: {error}")
 
     def due(self) -> bool:
-        """Whether a sync is due: the fork's last one, the merge of its latest sync PR as GitHub has it, is
-        SYNC_EVERY days old, or there was none."""
+        """Whether a sync is due: the fork's last one, the merge of its latest sync PR as GitHub has it or a run
+        that found nothing to sync, is older than the slot, or there was none."""
         code, out = github.gh(self.fork.slug, "pr", "list", "--state", "merged", "--head", BRANCH, "--json", "mergedAt", json_out=True)
         try:
             merged = [datetime.datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")) for pr in json.loads(out)]
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
-        return not merged or days_since(max(merged)) >= self.sync_every
+        synced = merged + [noted for noted in (seen.current(self.fork.slug),) if noted]
+        return not synced or max(synced) < self.slot
+
+    def nothing_new(self) -> None:
+        """Upstream had nothing for the fork at this slot: noted, so that what it brings later waits for the next
+        slot with every other fork's, instead of syncing at whichever run sees it first."""
+        noted = seen.current(self.fork.slug)
+        if self.dry or (noted and noted >= self.slot):
+            return
+        try:
+            seen.note_current(self.fork.slug, now())
+        except OSError as error:
+            self.warn(f"can't note that there was nothing to sync: {error}")
 
     def push_branch(self, needs: str = "") -> None:
         """Push the branch, never forced. When another machine pushed its own first, its branch is as good as long
@@ -903,9 +911,9 @@ def run_forks(
             try:
                 if not dry and review.load(slug):  # a reboot or a lost wrapper left the loop where it was
                     review.advance(slug, tell, spawn, lambda: now().timestamp())
-                chosen, days = config.settings(), config.cadence()["syncEveryDays"]
+                chosen, slot = config.settings(), schedule.slot(now())
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
-                    job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, days, verbose)
+                    job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, slot, verbose)
                     try:
                         job.tend()
                     finally:

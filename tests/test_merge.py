@@ -352,19 +352,6 @@ class Merge(SyncCase):
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
         self.assertEqual(len(self.creates()), 2)
 
-    def test_the_week_is_a_week_of_elapsed_time_not_of_utc_dates(self):
-        self.clock = datetime.datetime(2031, 1, 1, 23, 59, tzinfo=UTC)
-        self.commit_to(self.upstream, "a.txt", "1")
-        self.assertEqual(self.run_forks(), [])
-        head = self.tip("sync/upstream")
-        news = self.commit_to(self.upstream, "b.txt", "2")
-        self.clock = datetime.datetime(2031, 1, 8, 0, 0, tzinfo=UTC)  # six days and a minute later
-        self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.tip("sync/upstream"), head)
-        self.clock = datetime.datetime(2031, 1, 8, 23, 59, tzinfo=UTC)
-        self.assertEqual(self.run_forks(), [])
-        self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
-
     def test_the_grace_for_checks_to_start_counts_from_when_the_head_was_pushed_not_made(self):
         self.open_sync_pr()
         long_ago = {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2020-01-01T00:00:00Z"}

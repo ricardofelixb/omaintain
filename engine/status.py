@@ -168,12 +168,12 @@ def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
         states = dict(zip((str(fork["slug"]) for fork in answer["forks"]), pool.map(state, answer["forks"])))
     forks = [{"review": None, **fork, **states[str(fork["slug"])]} for fork in answer["forks"]]
     total = sum(len(state.get("needsYou", [])) for state in states.values())
-    cadence = {"cadence": config.cadence(), "settings": config.settings()} if answer["state"] == "ok" else {}
+    chosen = {"schedule": config.schedule(), "settings": config.settings()} if answer["state"] == "ok" else {}
     updates = {**config.updates(), "searched": sync.searched()} if answer["state"] == "ok" else {}
     if updates:  # each machine kept updated over ssh with what its last push did, null before the first
         records = sync.load_copies()["machines"]
         updates["machines"] = [{**machine, "record": records.get(machine["target"])} for machine in updates["machines"]]
-    return {**answer, "forks": forks, "needsYouTotal": total, **cadence, **({"updates": updates} if updates else {})}
+    return {**answer, "forks": forks, "needsYouTotal": total, **chosen, **({"updates": updates} if updates else {})}
 
 
 def line(fork: Dict[str, Any]) -> str:

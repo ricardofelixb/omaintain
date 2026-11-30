@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keeps the GitHub forks you switch on current with their upstream: a weekly sync PR per fork, merged once its
+"""Keeps the GitHub forks you switch on current with their upstream: a sync PR per fork, daily or weekly, merged once its
 checks pass.
 
   omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
@@ -8,9 +8,9 @@ checks pass.
                                                    choose what the maintenance does with the switched-on forks
   omarchy-fork-maintenance set <slug> update-command '<command>'|none
                                                    what runs in each copy of that fork after it updated
-  omarchy-fork-maintenance set-cadence [--sync-days N] [--run-hours H]
-                                                   days between upstream syncs (1-30), hours between runs
-                                                   (1, 2, 3, 4, 6, 8, 12, 24); moves the timer
+  omarchy-fork-maintenance set-schedule [--every day|week] [--weekday <monday..sunday>] [--hour <0-23>]
+                                                   when all forks sync, on the runner's own clock: every day or
+                                                   every week on that weekday, at that hour
   omarchy-fork-maintenance set-agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
   omarchy-fork-maintenance models --json <id>      the models and effort levels an installed harness offers
   omarchy-fork-maintenance instructions show|edit|reset|put
@@ -24,7 +24,7 @@ checks pass.
                                                    copies you didn't change, or say whose is where
   omarchy-fork-maintenance run [--dry-run] [--verbose] [--fork <slug> [--now]]
                                                    tend the switched-on forks (or the one named) now; --now
-                                                   syncs that fork at once, whatever the week says
+                                                   syncs that fork at once, whatever the schedule says
   omarchy-fork-maintenance status [--json]         per switched-on fork: behind upstream, sync PR, last run, what
                                                    needs you
   omarchy-fork-maintenance schedule show [--json]  whether the timer is installed and running, and its next run
@@ -76,14 +76,15 @@ def parser() -> argparse.ArgumentParser:
         commands.add_parser(name, allow_abbrev=False, help=f"{name} a fork").add_argument("slug")
     setting = commands.add_parser("set", allow_abbrev=False, help="choose what the forks get, or a fork's update command")
     setting.add_argument("words", nargs="+", metavar="WORD", help="<setting> <on|off>, or <slug> update-command <command>")
-    cadence = commands.add_parser("set-cadence", allow_abbrev=False, help="how often syncs and runs happen")
-    cadence.add_argument("--sync-days", metavar="N", help="days between upstream syncs, 1 to 30")
-    cadence.add_argument("--run-hours", metavar="H", help="hours between runs: 1, 2, 3, 4, 6, 8, 12 or 24")
+    slot = commands.add_parser("set-schedule", allow_abbrev=False, help="when all forks sync")
+    slot.add_argument("--every", metavar="day|week", help="sync every day, or every week on the weekday")
+    slot.add_argument("--weekday", metavar="DAY", help="the weekday of a weekly sync, monday to sunday")
+    slot.add_argument("--hour", metavar="H", help="the hour the sync starts at, 0 to 23, on the runner's clock")
     run = commands.add_parser("run", allow_abbrev=False, help="tend the switched-on forks now")
     run.add_argument("--verbose", action="store_true", help="say which steps a setting skipped")
     run.add_argument("--dry-run", action="store_true", help="clone and merge, but only say what would be pushed")
     run.add_argument("--fork", metavar="SLUG", help="tend only this fork")
-    run.add_argument("--now", action="store_true", help="with --fork: sync it now, without waiting for the week")
+    run.add_argument("--now", action="store_true", help="with --fork: sync it now, without waiting for the schedule")
     commands.add_parser("agents", allow_abbrev=False, help="the AI harnesses installed here").add_argument("--json", action="store_true")
     agent = commands.add_parser("set-agent", allow_abbrev=False, help="choose the agent for all forks")
     choice = agent.add_mutually_exclusive_group()
@@ -341,28 +342,23 @@ def instructions(action: str, review_: bool = False) -> int:
 
 
 def whole(text: Optional[str]) -> Optional[int]:
-    """A cadence value from the command line: None when absent."""
+    """A number from the command line: None when absent."""
     if text is not None and not (text.isascii() and text.isdigit()):
         raise config.ConfigError(f"{text} is not a whole number")
     return None if text is None else int(text)
 
 
-def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
-    """`set-cadence`: validated and saved, then the timer rewritten and restarted when its hours changed."""
+def reschedule(every: Optional[str], weekday: Optional[str], hour: Optional[str]) -> int:
+    """`set-schedule`: validated and saved; the next run reads it, and the timer stays hourly."""
     try:
-        with schedule.timer_lock():  # the save and the timer's rewrite are one step against a refresh
-            config.set_cadence(whole(sync_days), whole(run_hours))
-            print(json.dumps(config.cadence()))
-            schedule.retime()
+        config.set_schedule(every, weekday, whole(hour))
+        print(json.dumps(config.schedule()))
     except config.ConfigError as error:
         return refuse(str(error))
-    except schedule.Error as error:  # the values are saved; the timer is what to fix
-        print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
-        return 1
     return 0
 
 
-UPGRADES = ("forks", "status", "set", "set-cadence", "set-agent", "set-conventions", "set-review", "instructions", "updates")  # what the panel runs, from its own checkout
+UPGRADES = ("forks", "status", "set", "set-schedule", "set-agent", "set-conventions", "set-review", "instructions", "updates")  # what the panel runs, from its own checkout
 
 
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
@@ -610,7 +606,7 @@ def choose_runner(action: str, target: str) -> int:
     return 0
 
 
-FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "set-conventions", "set-review", "agents", "status", "run",
+FORWARDED = ("forks", "enable", "disable", "set", "set-schedule", "set-agent", "set-conventions", "set-review", "agents", "status", "run",
              "instructions", "models", "updates")
 
 
@@ -664,8 +660,8 @@ def main(argv: List[str]) -> int:
         return run(args.dry_run, args.fork, args.now, args.verbose)
     if args.command == "set":
         return choose(args.words)
-    if args.command == "set-cadence":
-        return cadence(args.sync_days, args.run_hours)
+    if args.command == "set-schedule":
+        return reschedule(args.every, args.weekday, args.hour)
     if args.command == "set-agent":
         return choose_agent(args.preset, args.custom, args.model, args.effort)
     if args.command == "set-conventions":

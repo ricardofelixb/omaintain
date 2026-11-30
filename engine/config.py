@@ -13,10 +13,8 @@ from typing import Any, Dict, Iterator, List, Optional
 NAME = "omarchy-fork-maintenance"
 VERSION = 1
 SETTINGS = {"sync": True, "merge": True, "tags": False, "agent": True}  # what the forks get, until the user says otherwise
-SYNC_DAYS = (1, 30)  # the days between upstream syncs the user may choose
-RUN_HOURS = (1, 2, 3, 4, 6, 8, 12, 24)  # the hours between runs: each maps onto one OnCalendar expression
-DEFAULT_SYNC_DAYS = 7
-DEFAULT_RUN_HOURS = 6
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+SCHEDULE = {"every": "week", "weekday": "monday", "hour": 3}  # when all forks sync, on the runner's own clock
 REVIEW_ROUNDS = (1, 5)  # the review rounds the user may choose
 DEFAULT_REVIEW_ROUNDS = 3
 
@@ -78,7 +76,7 @@ def locked(name: str) -> Iterator[None]:
 
 @contextlib.contextmanager
 def transaction() -> Iterator[None]:
-    """Every read-modify-write of the config happens in one, so that two writers (the panel's settings and cadence,
+    """Every read-modify-write of the config happens in one, so that two writers (the panel's settings and schedule,
     a switch) can't each save what they read before the other's change."""
     try:
         lock = locked("config.lock")
@@ -102,7 +100,18 @@ def load() -> Dict[str, Any]:
         raise ConfigError(f"{path()} can't be read ({error}); fix or remove it") from None
     if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("forks"), dict):
         raise ConfigError(f"{path()} is not a version {VERSION} config; this engine leaves it as it is")
-    return migrated(data)
+    return migrated(rescheduled(data))
+
+
+def rescheduled(data: Dict[str, Any]) -> Dict[str, Any]:
+    """A config from before 0.11.0, when each fork synced `syncEveryDays` after its own last sync and the timer's
+    hours were a setting, with the one schedule: daily for a sync every day, weekly for any other. The next save
+    writes it so. A schedule the config already holds stays."""
+    days = data.pop("syncEveryDays", None)
+    data.pop("runEveryHours", None)
+    if days == 1 and not isinstance(data.get("schedule"), dict):
+        data["schedule"] = {**SCHEDULE, "every": "day"}
+    return data
 
 
 def migrated(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -134,15 +143,17 @@ def settings() -> Dict[str, bool]:
     return {name: held[name] if isinstance(held.get(name), bool) else default for name, default in SETTINGS.items()}
 
 
-def cadence() -> Dict[str, int]:
-    """`syncEveryDays` and `runEveryHours`, for all forks; the default for one the config lacks or holds wrong."""
-    data = load()
-    days, hours = data.get("syncEveryDays"), data.get("runEveryHours")
-    days_ok = type(days) is int and SYNC_DAYS[0] <= days <= SYNC_DAYS[1]
-    return {
-        "syncEveryDays": days if days_ok else DEFAULT_SYNC_DAYS,
-        "runEveryHours": hours if type(hours) is int and hours in RUN_HOURS else DEFAULT_RUN_HOURS,
+def schedule() -> Dict[str, Any]:
+    """When all forks sync: every `day` or `week`, on which `weekday` of a week, at which `hour`; the default for
+    one the config lacks or holds wrong."""
+    held = load().get("schedule")
+    held = held if isinstance(held, dict) else {}
+    ok = {
+        "every": held.get("every") in ("day", "week"),
+        "weekday": held.get("weekday") in WEEKDAYS,
+        "hour": type(held.get("hour")) is int and 0 <= held["hour"] <= 23,
     }
+    return {name: held[name] if ok[name] else default for name, default in SCHEDULE.items()}
 
 
 def choice_of(held: Any) -> Dict[str, str]:
@@ -343,16 +354,16 @@ def set_setting(name: str, on: bool) -> None:
         save(data)
 
 
-def set_cadence(sync_days: Optional[int], run_hours: Optional[int]) -> None:
-    """Save the days between syncs and the hours between runs; the message says what a refused value may be."""
-    if sync_days is not None and not SYNC_DAYS[0] <= sync_days <= SYNC_DAYS[1]:
-        raise ConfigError(f"syncs every {sync_days} days is not possible; choose {SYNC_DAYS[0]} to {SYNC_DAYS[1]}")
-    if run_hours is not None and run_hours not in RUN_HOURS:
-        choices = ", ".join(map(str, RUN_HOURS))
-        raise ConfigError(f"runs every {run_hours} hours is not possible; choose one of {choices}")
+def set_schedule(every: Optional[str] = None, weekday: Optional[str] = None, hour: Optional[int] = None) -> None:
+    """Save the parts of the schedule that are given; the message says what a refused one may be."""
+    if every is not None and every not in ("day", "week"):
+        raise ConfigError(f"a sync every {every} is not possible; choose day or week")
+    if weekday is not None and weekday not in WEEKDAYS:
+        raise ConfigError(f"{weekday} is not a weekday; choose one of {', '.join(WEEKDAYS)}")
+    if hour is not None and not 0 <= hour <= 23:
+        raise ConfigError(f"a sync at hour {hour} is not possible; choose 0 to 23")
+    given = {name: value for name, value in (("every", every), ("weekday", weekday), ("hour", hour)) if value is not None}
     with transaction():
         data = load()
-        for key, value in (("syncEveryDays", sync_days), ("runEveryHours", run_hours)):
-            if value is not None:
-                data[key] = value
+        data["schedule"] = {**schedule(), **given}
         save(data)
