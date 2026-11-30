@@ -1,2 +1,60 @@
 # omarchy-fork-maintenance
-Omarchy plugin that keeps your GitHub forks current with their upstream
+
+Omarchy plugin that keeps your GitHub forks current with their upstream.
+
+Open the bar widget, see every fork on your GitHub account with a switch, turn on the ones you want kept up to date and
+press "Run now". For each fork switched on whose upstream has news, the plugin opens one pull request titled
+`chore(sync): merge upstream`, from the branch `sync/upstream` into the fork's default branch, carrying upstream's
+commits as a merge commit. You never clone or list anything yourself.
+
+- The widget shows a fork icon and how many forks are switched on.
+- Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
+- The PR is left open for you to merge. An open sync PR is never touched again, and a new one is opened only when
+  the last merged sync is at least 7 days old (UTC dates).
+- If another machine opens the sync PR in the instant between the engine's last check and its push, that PR can receive
+  the newer upstream commits; it is the same sync content and nothing is lost or overwritten.
+- A merge that conflicts is reported as a `WARN` line naming the files, and nothing is pushed.
+- The engine never force-pushes, never touches a branch other than `sync/upstream`, and never stores a token.
+
+## Needs
+
+- [`gh`](https://cli.github.com/) 2.81 or newer (older ones can't print `gh auth status --json`; the engine pushes through `gh auth git-credential`), signed in to
+  github.com. If it isn't, the panel says so and its "Sign in to GitHub" button opens `gh auth login` in a terminal.
+- `git`
+- `python3` 3.9 or newer (standard library only)
+
+## Switching forks on
+
+In the panel, flip the switch of a fork. From a terminal the same thing is:
+
+```sh
+omarchy-fork-maintenance forks --json   # the account's forks and which are switched on
+omarchy-fork-maintenance enable owner/fork
+omarchy-fork-maintenance disable owner/fork
+```
+
+A fork that is not one of your account's forks, or is archived, is refused with exit code 2. The choice is kept in
+`$XDG_CONFIG_HOME/omarchy-fork-maintenance/config.json` (`~/.config/omarchy-fork-maintenance/config.json`); a switched-off
+fork keeps its entry.
+
+## Running
+
+Press "Run now" in the panel, or:
+
+```sh
+omarchy-fork-maintenance run                      # every fork switched on
+omarchy-fork-maintenance run --fork owner/fork    # just this one
+omarchy-fork-maintenance run --dry-run            # clone and merge, say what would be pushed or opened
+```
+
+Each fork is cloned into a throwaway directory under `$XDG_STATE_HOME/omarchy-fork-maintenance/work/`, removed
+afterwards. Every output line starts with the fork's name; failures start with `WARN`, and the exit code is 1 when
+anything warned. There is no schedule yet: the engine runs only when you ask.
+
+## Development
+
+```sh
+tests/run.sh
+```
+
+runs the unit tests, validates `manifest.json`, and, when Omarchy is installed, `omarchy plugin validate` and `qmllint`.

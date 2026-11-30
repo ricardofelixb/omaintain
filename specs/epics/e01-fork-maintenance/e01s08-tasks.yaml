@@ -1,0 +1,42 @@
+story_id: e01s08
+title: Recommended fork conventions
+spec: e01s08-recommended-fork-conventions.md
+repo: omarchy-fork-maintenance
+status: failing
+bcps: 3
+tasks:
+  - id: 1
+    description: Failing tests for the conventions prompt section and the skill install, remove and update rules
+    verify: python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: high, categories: [engine, skills] }
+  - id: 2
+    description: engine/skills.py, skills install/remove/status, prompt section, set-conventions and its forwarding
+    verify: python3 -I -m unittest discover -s tests -p 'test_conventions.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: high, categories: [engine, skills] }
+  - id: 3
+    description: Shipped skill is the owner's fork-maintenance skill unchanged
+    verify: cmp skills/fork-maintenance/SKILL.md /home/ricardo/Projects/orchestrator/skills/fork-maintenance/SKILL.md
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [skill] }
+  - id: 4
+    description: Panel conventions switch, its description and per harness states
+    verify: tests/run.sh
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [panel] }
+  - id: 5
+    description: Live skills status reports a known state per harness
+    verify: ./omarchy-fork-maintenance skills status --json | jq -e 'all(.state == "installed" or .state == "yours" or .state == "edited" or .state == "absent")'
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [live] }

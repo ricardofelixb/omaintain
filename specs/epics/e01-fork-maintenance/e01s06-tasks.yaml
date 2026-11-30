@@ -1,0 +1,42 @@
+story_id: e01s06
+title: Choose the conflict agent and edit its instructions
+spec: e01s06-choose-agent-and-instructions.md
+repo: omarchy-fork-maintenance
+status: failing
+bcps: 5
+tasks:
+  - id: 1
+    description: Failing tests for agent choice, custom command quoting, agent switch and instructions override
+    verify: python3 -I -m unittest discover -s tests -p 'test_agents.py' -v
+    risk: P1
+    security: high
+    status: failing
+    allure: { severity: critical, categories: [engine, agents] }
+  - id: 2
+    description: Chosen preset, custom command with quoted placeholders, instructions override, set-agent and instructions commands
+    verify: python3 -I -m unittest discover -s tests -p 'test_agents.py' -v
+    risk: P1
+    security: high
+    status: failing
+    allure: { severity: critical, categories: [engine, agents] }
+  - id: 3
+    description: Per fork agent setting in config and the claim path
+    verify: python3 -I -m unittest discover -s tests -p 'test_settings.py' -v
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: high, categories: [engine, config] }
+  - id: 4
+    description: Panel agent switch, Agent section with presets and custom command, edit and reset instructions
+    verify: tests/run.sh
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [panel] }
+  - id: 5
+    description: Live status reports the chosen agent, installed presets and instructions in use
+    verify: ./omarchy-fork-maintenance status --json | jq -e '.agent | has("chosen") and has("installed") and (.instructions == "shipped" or .instructions == "user")'
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [live] }

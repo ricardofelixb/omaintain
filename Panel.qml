@@ -1,0 +1,257 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Quickshell
+import qs.Commons
+import qs.Ui
+import "Model.js" as Model
+
+Panel {
+  id: root
+  moduleName: "ricardofelixb.fork-maintenance"
+  ipcTarget: "ricardofelixb.fork-maintenance"
+  manageIpc: false
+
+  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color dim: Qt.darker(foreground, 1.55)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string forkGlyph: "󰘬"
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  // The plugin loader assigns bar before it shows the widget; the first listing waits for it.
+  onBarChanged: if (bar) Qt.callLater(function() { forks.initialize() })
+  onOpenedChanged: {
+    forks.runStarted = false
+    if (!opened) return
+    forks.refresh()
+    if (panelFlick) panelFlick.contentY = 0
+    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  Service { id: forks }
+
+  IpcHandler {
+    target: root.ipcTarget
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
+    function refresh(): string { forks.refresh(); return "ok" }
+    function status(): string { return Model.summary(forks.status, forks.forks) }
+  }
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    labelVisible: false
+    hasVisualContent: true
+    active: forks.enabledCount > 0
+    dimmed: forks.enabledCount === 0
+    fixedWidth: vertical ? -1 : Math.ceil(buttonContent.implicitWidth + scaledHorizontalMargin * 2)
+    tooltipText: "Fork maintenance: " + Model.summary(forks.status, forks.forks)
+    onPressed: function(buttonCode) {
+      if (buttonCode === Qt.RightButton || buttonCode === Qt.MiddleButton) forks.refresh()
+      else root.toggle()
+    }
+
+    Row {
+      id: buttonContent
+      anchors.centerIn: parent
+      spacing: Style.space(4)
+
+      Text {
+        textFormat: Text.PlainText
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.forkGlyph
+        color: button.active ? button.activeColor : button.foreground
+        font.family: button.fontFamily
+        font.pixelSize: Style.bar.iconFont
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        visible: forks.enabledCount > 0
+        anchors.verticalCenter: parent.verticalCenter
+        text: String(forks.enabledCount)
+        color: button.active ? button.activeColor : button.foreground
+        font.family: button.fontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(440))
+    contentHeight: panel.fittedContentHeight(content.implicitHeight, Style.space(560))
+
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(text) { if (text === "r" || text === "R") forks.refresh() }
+
+      Flickable {
+        id: panelFlick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: content.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: contentHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+        Column {
+          id: content
+          width: panelFlick.width
+          spacing: Style.space(10)
+
+          PanelHero {
+            width: parent.width
+            title: "Fork maintenance"
+            meta: Model.summary(forks.status, forks.forks)
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            iconComponent: Component {
+              Text {
+                textFormat: Text.PlainText
+                text: root.forkGlyph
+                color: forks.enabledCount > 0 ? root.urgent : root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.display
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+              }
+            }
+          }
+
+          // The engine's words are shown as they come, never as rich text.
+          Text {
+            textFormat: Text.PlainText
+            visible: forks.error !== ""
+            width: parent.width
+            text: forks.error
+            color: root.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: forks.status !== "ok" && forks.message !== ""
+            width: parent.width
+            text: forks.message
+            color: forks.status === "error" ? root.urgent : root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            wrapMode: Text.WordWrap
+          }
+
+          Button {
+            visible: forks.status === "logged-out"
+            text: "Sign in to GitHub"
+            bordered: true
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            tooltipText: "Opens gh auth login in a terminal"
+            onClicked: forks.signIn()
+          }
+
+          Repeater {
+            model: forks.status === "ok" ? forks.forks : []
+
+            RowLayout {
+              id: forkRow
+              required property var modelData
+              width: content.width
+              spacing: Style.space(8)
+              opacity: Model.switchable(modelData) ? 1 : 0.5
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(1)
+
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: forkRow.modelData.slug
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  elide: Text.ElideRight
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: Model.detail(forkRow.modelData)
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+              }
+
+              ToggleSwitch {
+                checked: forkRow.modelData.enabled
+                busy: forks.busySlug !== ""
+                enabled: Model.switchable(forkRow.modelData)
+                foreground: root.foreground
+                Layout.alignment: Qt.AlignVCenter
+                onToggled: forks.setEnabled(forkRow.modelData.slug, !forkRow.modelData.enabled)
+              }
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: forks.forks.length === 0 || forks.status !== "ok"
+            width: parent.width
+            text: Model.emptyText(forks.status, forks.loading)
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+          }
+
+          Button {
+            visible: forks.status === "ok"
+            text: "Run now"
+            bordered: true
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            enabled: forks.enabledCount > 0 && !forks.runStarted
+            tooltipText: forks.enabledCount > 0 ? "Open the sync PRs of the forks that are switched on" : "Switch a fork on first"
+            onClicked: forks.runNow()
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: forks.runStarted
+            width: parent.width
+            text: "Started. The sync PRs show up on GitHub."
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+        }
+      }
+    }
+  }
+}
