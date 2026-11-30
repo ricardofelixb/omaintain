@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, github, sync
+from engine import agents, config, github, schedule, sync
 from support import load_entry
 from support import listed as repo_entry
 
@@ -184,11 +184,17 @@ class SyncCase(unittest.TestCase):
             mock.patch.object(github, "account", self.account),
             mock.patch.object(github, "remote_url", self.remote_url),
             mock.patch.object(sync, "now", lambda: self.clock),
+            mock.patch.object(schedule, "slot", lambda at, chosen=None: self.slot(at, chosen)),
         ):
             patch.start()
             self.addCleanup(patch.stop)
         self.build("main", "main")
         config.set_enabled("me/app", True)
+
+    def slot(self, at, chosen=None):
+        """The slot the forks last synced at: here a week before any clock, so that a test's days say what is due
+        whatever weekday it runs on. The schedule's own tests put the real slots back."""
+        return at - datetime.timedelta(days=7)
 
     def git(self, *args, cwd):
         done = subprocess.run(["git", *args], cwd=cwd, env={**os.environ}, check=True, capture_output=True, text=True)
@@ -299,20 +305,20 @@ class Sync(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.has_branch("sync/upstream"), self.creates()), (False, []))
 
-    def test_the_next_sync_is_a_week_after_the_last_one_merged(self):
+    def test_the_next_sync_waits_for_the_next_slot_after_the_last_push(self):
         self.commit_to(self.upstream, "a.txt", "1")
         self.assertEqual(self.run_forks(), [])
         # GitHub merges the PR and deletes its branch
         self.git("update-ref", "refs/heads/main", self.tip("sync/upstream"), cwd=self.origin)
         self.git("update-ref", "-d", "refs/heads/sync/upstream", cwd=self.origin)
         self.gh.prs.clear()
-        self.gh.merged.append("2026-01-05T09:00:00Z")
         news = self.commit_to(self.upstream, "b.txt", "2")
-        for days in (0, 3, 6):  # a run earlier in the week, even on the merge's own date, does nothing
+        for days in (0, 3, 6):  # the slot is already serviced
+
             self.clock = JAN_5 + datetime.timedelta(days=days)
             self.assertEqual(self.run_forks(), [])
             self.assertEqual((self.has_branch("sync/upstream"), len(self.creates())), (False, 1))
-        self.clock = JAN_5 + datetime.timedelta(days=7)
+        self.clock = JAN_5 + datetime.timedelta(days=7, seconds=1)
         self.assertEqual(self.run_forks(), [])
         self.assertIn(news, self.merge_parents("sync/upstream"))
         self.assertEqual(len(self.gh.prs), 1)
@@ -375,11 +381,11 @@ class Sync(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertIn("me/app: opened PR https://github.com/me/app/pull/1", self.said)
 
-    def test_a_pr_that_appears_before_the_push_keeps_its_branch_as_it_is(self):
+    def test_a_pr_that_appears_before_the_push_receives_the_due_sync(self):
         self.commit_to(self.upstream, "a.txt", "1")
         self.other_machine_pushes(self.upstream_tip())  # a sync branch, behind upstream by what comes next
         before = self.tip("sync/upstream")
-        self.commit_to(self.upstream, "b.txt", "2")
+        news = self.commit_to(self.upstream, "b.txt", "2")
         prepare = sync.Job.prepare
 
         def prepare_then_a_pr_appears(job):
@@ -388,8 +394,8 @@ class Sync(SyncCase):
 
         with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears):
             self.assertEqual(self.run_forks(), [])
-        self.assertEqual((self.tip("sync/upstream"), self.creates()), (before, []))
-        self.assertIn("me/app: new upstream commits wait for the weekly sync", self.said)  # a PR now open holds its branch
+        self.assertEqual(self.merge_parents("sync/upstream")[1:], [before, news])
+        self.assertEqual(self.creates(), [])  # the existing PR gets the update
 
     def test_a_pr_that_appears_before_the_first_push_leaves_the_branch_to_it(self):
         self.commit_to(self.upstream, "a.txt", "1")
@@ -409,13 +415,13 @@ class Sync(SyncCase):
 
     def test_a_branch_left_by_a_closed_pr_waits_for_the_week_like_any_sync(self):
         self.commit_to(self.upstream, "a.txt", "1")
-        self.other_machine_pushes(self.upstream_tip())  # the branch a closed PR left behind
+        self.assertEqual(self.run_forks(), [])
+        self.gh.prs.clear()  # close the PR without deleting the branch
         self.commit_to(self.upstream, "b.txt", "2")
-        self.gh.merged.append("2026-01-04T09:00:00Z")  # a sync merged a UTC date ago
         before = self.refs()
         self.assertEqual(self.run_forks(), [])
-        self.assertEqual((self.refs(), self.creates()), (before, []))
-        self.assertEqual(self.said, ["me/app: nothing to sync"])
+        self.assertEqual((self.refs(), len(self.creates())), (before, 1))
+        self.assertEqual(self.said[-1], "me/app: nothing to sync")
 
     def test_a_state_folder_that_cannot_be_made_is_a_warning_for_each_fork(self):
         (self.base / "blocked").write_text("a file where the folder should go")
@@ -534,9 +540,6 @@ class RealGh(unittest.TestCase):
     def test_no_open_sync_pr_is_none_even_when_gh_notices_something_on_stderr(self):
         self.assertEqual(self.job.prs(), [])
 
-    def test_no_merged_sync_pr_is_due_even_when_gh_notices_something_on_stderr(self):
-        self.assertTrue(self.job.due())
-
     def test_a_claim_is_found_even_when_gh_notices_something_on_stderr(self):
         gh = Path(shutil.which("gh"))
         gh.write_text("#!/bin/sh\necho 1\necho 'A new release of gh is available' >&2\n")
@@ -614,8 +617,8 @@ class SyncNow(SyncCase):
         self.assertEqual(self.merge_parents("sync/upstream")[1:], [first, news])  # a merge, the old tip kept
         self.assertEqual((len(self.creates()), len(self.gh.prs)), (1, 1))  # onto the open PR
 
-    def test_a_new_pr_opens_though_the_last_sync_merged_two_days_ago(self):
-        self.gh.merged.append("2026-01-03T09:00:00Z")
+    def test_a_new_pr_opens_though_this_slot_was_already_serviced(self):
+        self.assertEqual(self.run_forks(), [])  # nothing to sync yet
         self.commit_to(self.upstream, "a.txt", "1")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.has_branch("sync/upstream"), self.creates()), (False, []))
@@ -692,9 +695,9 @@ class Entry(SyncCase):
         self.assertTrue(self.out.getvalue().startswith("WARN can't open "), self.out.getvalue())  # the run lock can't be taken
 
     def test_run_now_needs_a_fork_and_then_syncs_that_fork_now(self):
-        self.commit_to(self.upstream, "a.txt", "1")
         self.refused("run", "--now")
-        self.gh.merged.append("2026-01-03T09:00:00Z")
+        self.assertEqual(self.run_forks(), [])  # nothing to sync yet
+        self.commit_to(self.upstream, "a.txt", "1")
         self.assertEqual(self.main("run", "--fork", "me/app", "--now"), 0)
         self.assertEqual(len(self.gh.prs), 1)
 

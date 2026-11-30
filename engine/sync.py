@@ -1,22 +1,20 @@
 """The upstream sync of each switched-on fork: upstream's news merged into one sync PR, merged once checks pass.
 
 A fork is tended in a throwaway clone with `origin` the fork and `upstream` its parent. When upstream's default
-branch has commits the fork's lacks and the last sync PR was merged SYNC_EVERY or more UTC dates ago (GitHub says
-when, so every machine agrees; a fork that never synced is due), upstream is merged onto `sync/upstream` with a merge
-commit, never a rebase or a force push, and one PR titled TITLE is opened.
+branch has commits the fork's lacks and the runner hasn't serviced the schedule's latest slot for this fork,
+upstream is merged onto `sync/upstream` with a merge commit, never a rebase or a force push, and one PR titled TITLE
+is opened. The runner records when it synced upstream or found nothing to sync, not when the PR merged.
 
 An open sync PR is merged, with a merge commit, once its checks passed. A push restarts a PR's checks and upstream
-lands many commits a day, so the PR merges as pushed: upstream's news go onto an open branch only once it has gone
-SYNC_EVERY days without a push, while the fork's own new commits go on at once, since the PR can't merge as the fork
-is without them. The checks that count are the ones the default branch's protection requires, when it requires any:
-a slow or flaky job that isn't required runs and shows, but holds nothing up. Without required checks every check run
-counts. A workflow GitHub turned off is a warning.
+lands many commits a day, so once a slot is serviced, new upstream commits wait for the next slot. The fork's own
+new commits go on at once, since the PR can't merge as the fork is without them. Only the checks required by the
+branch protection count, or all checks if none are required. A workflow GitHub turned off is a warning.
 
 The settings choose each fork's steps: `sync` (open the sync PR), `merge` (merge it once its checks pass), `tags`
 (push the next calendar tag once the default branch's checks pass) and `agent` (claim upstream conflicts). With
 `sync` off an open PR is still tended; with `merge` off it is left for the user.
 
-`force` (sync now) treats the sync as due: upstream's news go onto the branch whatever the last merge or push says.
+`force` (sync now) treats the sync as due, even if the slot was already serviced.
 
 Each run leaves a report, status.json, of what it said of each fork, saved after each one. Then, with "Update my
 machines after a merge" on, this machine's copies of the forks are brought to their heads (engine/copies.py), and
@@ -39,13 +37,11 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, config, copies, github, review, runner, seen, tags
+from engine import agents, config, copies, github, review, runner, schedule, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
-# UTC dates between upstream syncs unless the cadence says otherwise: a run earlier in the day than the last merge waits
-SYNC_EVERY = config.DEFAULT_SYNC_DAYS
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
@@ -97,11 +93,6 @@ def now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-def days_since(when: datetime.datetime) -> int:
-    """Whole UTC dates from when to today."""
-    return (now().date() - when.astimezone(datetime.timezone.utc).date()).days
-
-
 class Job:
     """One fork, tended in a throwaway repo."""
 
@@ -114,19 +105,20 @@ class Job:
         warn: Callable[[str], None],
         force: bool = False,
         settings: Optional[Dict[str, bool]] = None,
-        sync_every: int = SYNC_EVERY,
+        slot: Optional[datetime.datetime] = None,
         verbose: bool = False,
     ) -> None:
         self.fork, self.work, self.dry, self.say, self.warn_line = fork, work, dry, say, warn
         self.force = force  # sync now: the sync is due, and an open branch takes upstream's news at once
         self.settings = {**config.SETTINGS, **(settings or {})}  # which steps the forks get
-        self.sync_every = sync_every
+        self.slot = slot or schedule.slot(now())  # when all forks last were to sync
         self.verbose = verbose  # say which steps a setting skipped
         self.base = ""  # the fork's default branch
         self.theirs = ""  # upstream's
         self.identity: Dict[str, str] = {}
         self.required_checks: Optional[Set[str]] = None  # read once, when first needed
         self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
+        self.request_serviced = False  # the sync finished or a resolver took the request
         self.loop_said = False  # this run said the review loop needs the user
 
     def log(self, line: str) -> None:
@@ -204,9 +196,11 @@ class Job:
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
         open_pr = live and bool(self.prs())
-        if not open_pr and (off or not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
+        due = self.force or self.due()
+        if not open_pr and (off or not news or not due):  # a branch left by a closed PR waits too
+            if not news:
+                self.note_serviced()
             return self.log("nothing to sync")
-        held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
         if live and self.under_review(tip):
             return  # the claimer's review loop, or another machine's, has the branch
         claimed = self.claimed(tip) if live else None
@@ -215,13 +209,16 @@ class Job:
             return self.agent_works(tip, claimed[1])  # even forced, with its PR closed, and when upstream merges clean
         if open_pr and not claim and self.claimed_since(tip) is not None and self.young(tip):
             return  # its agent may still push: the branch isn't moved under it, and merge says it waits
+        # Don't retry a failed claim in the same slot. Ordinary pushes don't count as sync attempts.
+        claimed_this_slot = claimed is not None and claimed[1] >= self.slot.timestamp()
+        held = open_pr and not self.force and (not due or claimed_this_slot)
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if off and other == theirs:
                 break
-            if held and other == theirs and not claim:  # a branch pushed within the week keeps its checks
+            if other == theirs and not claim and not due:
                 if news and not self.is_ancestor(theirs, "HEAD"):
-                    self.log("new upstream commits wait for the weekly sync")
+                    self.log("new upstream commits wait for the next sync")
                 break  # a claim is still merged with upstream here, to see whether its conflicts hold
             if not self.is_ancestor(other, "HEAD"):
                 files = self.merge_in(other)
@@ -237,11 +234,8 @@ class Job:
             self.open_pr(news)
         elif self.rev("HEAD") == tip:
             self.log("nothing to sync")
-
-    def held(self, tip: str) -> bool:
-        """Whether the open sync branch, at tip, was pushed less than sync_every days ago, as far as this machine
-        saw: upstream's news wait for the weekly sync, so that its checks aren't restarted every run."""
-        return now() - self.first_seen(tip) < datetime.timedelta(days=self.sync_every)
+        if not news or (not off and self.is_ancestor(theirs, "HEAD")):
+            self.note_serviced()
 
     def first_seen(self, sha: str) -> datetime.datetime:
         """When the sync branch was last pushed at sha, by GitHub's events or this machine's notes: now, when
@@ -286,8 +280,7 @@ class Job:
     def resolve(self, parent: str, files: List[str], news: int, held: bool) -> None:
         """Upstream and the fork changed the same lines: an agent merges them. The machine whose claim commit, on top of
         parent, lands on sync/upstream first opens the PR as a draft and starts the agent; later runs wait for it.
-        Within the week since the branch was pushed nothing is claimed anew: a claim older than CLAIM_WAIT is a
-        warning, and stays one while upstream hasn't moved; after the week a new upstream commit claims again."""
+        An older claim is a warning until upstream moves and the slot allows another attempt."""
         theirs = self.rev(f"upstream/{self.theirs}")
         shown = ", ".join(map(agents.printable, files[:5])) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
         tip = self.rev(f"origin/{BRANCH}")
@@ -308,7 +301,7 @@ class Job:
         if not self.settings["agent"]:
             return self.warn(f"upstream sync conflicts in {shown}: resolve them by hand (agent off)")
         if held:
-            return self.log(f"upstream sync conflicts in {shown} wait for the weekly sync")
+            return self.log(f"upstream sync conflicts in {shown} wait for the next sync")
         try:
             preset = agents.chosen()
         except agents.Error as error:
@@ -317,6 +310,13 @@ class Job:
             return self.warn(f"upstream sync conflicts in {shown}: no agent is installed to resolve them")
         if self.dry:
             return self.log(f"conflicts in {shown}: would claim {BRANCH} and start an agent")
+        with review.agent_slot() as free:
+            if not free:
+                self.agent = {"waiting": True, "force": self.force}
+                return self.log("waiting for the agent")
+            self.claim_for_agent(preset, parent, theirs, files, news, shown)
+
+    def claim_for_agent(self, preset: agents.Preset, parent: str, theirs: str, files: List[str], news: int, shown: str) -> None:
         reviewed = config.review()["enabled"]
         if reviewed:  # an open PR the user may have readied goes back to draft: only the review readies it now
             for pr in self.prs():
@@ -342,6 +342,7 @@ class Job:
         self.log(f"claimed {BRANCH} for an agent: conflicts in {shown}")
         self.open_pr(news, draft=True)
         self.start_agent(preset, claim, theirs, files, not self.is_ancestor(f"origin/{self.base}", parent), reviewed)
+        self.request_serviced = True  # the agent took the request; upstream is not synced yet
 
     def agent_works(self, tip: str, since: int) -> None:
         """The claim at tip is younger than CLAIM_WAIT: its agent has its time, and the branch stays as it is."""
@@ -472,7 +473,8 @@ class Job:
                     f.write(agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed))
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
-                    agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn)
+                    unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
+                    review.remember_agent(agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn, unit=unit))
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
             except (agents.Error, OSError, ValueError) as error:
@@ -492,14 +494,18 @@ class Job:
             self.warn(f"can't save the review loop: {error}")
 
     def due(self) -> bool:
-        """Whether a sync is due: the fork's last one, the merge of its latest sync PR as GitHub has it, is
-        SYNC_EVERY days old, or there was none."""
-        code, out = github.gh(self.fork.slug, "pr", "list", "--state", "merged", "--head", BRANCH, "--json", "mergedAt", json_out=True)
+        """A slot is due until this runner has synced upstream or found the fork current."""
+        noted = seen.serviced(self.fork.slug)
+        return noted is None or noted < self.slot
+
+    def note_serviced(self) -> None:
+        self.request_serviced = True
+        if self.dry or not self.due():
+            return
         try:
-            merged = [datetime.datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")) for pr in json.loads(out)]
-        except (ValueError, KeyError, TypeError, AttributeError):
-            raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
-        return not merged or days_since(max(merged)) >= self.sync_every
+            seen.note_serviced(self.fork.slug, now())
+        except OSError as error:
+            self.warn(f"can't note that the sync slot was serviced: {error}")
 
     def push_branch(self, needs: str = "") -> None:
         """Push the branch, never forced. When another machine pushed its own first, its branch is as good as long
@@ -828,7 +834,17 @@ class Report:
         self.agent: Optional[Dict[str, Any]] = None
 
     def begin(self, slug: str) -> None:
-        self.slug, self.lines, self.warnings, self.agent = slug, [], [], None
+        last = self.data["forks"].get(slug)
+        agent = last.get("agent") if isinstance(last, dict) else None
+        pending = isinstance(agent, dict) and agent.get("force") is True
+        self.slug, self.lines, self.warnings = slug, [], []
+        self.agent = {"waiting": True, "force": True} if pending else None
+
+    def sync_result(self, job: Job) -> None:
+        if job.request_serviced or self.agent is None:
+            self.agent = job.agent
+        elif job.agent is not None:
+            self.agent = {**job.agent, "force": True}
 
     def add(self, line: str, warning: bool) -> None:
         """A line of the fork being tended, without its name: the report's key says whose it is."""
@@ -888,8 +904,10 @@ def run_forks(
         report.save(done=True)
         return warnings
     unsaved = ""
-    for slug in slugs:
+    run_at, slot = now(), None
+    for slug in sorted(slugs):
         report.begin(slug)
+        sync_now = force or report.agent is not None
         entry = listed.get(slug)
         if answer["state"] != "ok":
             warn(f"{slug}: {answer['message']}")
@@ -903,13 +921,13 @@ def run_forks(
             try:
                 if not dry and review.load(slug):  # a reboot or a lost wrapper left the loop where it was
                     review.advance(slug, tell, spawn, lambda: now().timestamp())
-                chosen, days = config.settings(), config.cadence()["syncEveryDays"]
+                slot = slot or schedule.slot(run_at)
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
-                    job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, days, verbose)
+                    job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, sync_now, config.settings(), slot, verbose)
                     try:
                         job.tend()
                     finally:
-                        report.agent = job.agent
+                        report.sync_result(job)
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run
                 warn(f"{slug}: {type(error).__name__}: {error}")
         unsaved = unsaved or report.save()

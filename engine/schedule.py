@@ -1,4 +1,5 @@
-"""The schedule: a systemd user timer that starts `run` every few hours while any fork is switched on.
+"""The schedule: a systemd user timer that starts `run` every hour while any fork is switched on, and the slot, a
+weekday and an hour the user chose, at which all forks sync.
 
 The units run a copy of the engine under ~/.local/share, not the plugin's own folder, so that a plugin update or a
 moved checkout never leaves the timer pointing at nothing. The unit texts are pure functions and systemctl goes
@@ -38,21 +39,34 @@ def service_text() -> str:
     )
 
 
-def timer_text(hours: Optional[int] = None) -> str:
-    """The timer: a run every `hours` hours of the UTC day's clock (the setting's, unless given); 24 is `daily`."""
-    hours = hours or config.cadence()["runEveryHours"]
+def timer_text() -> str:
+    """The timer: a run every hour, which advances merges, checks and agents, and syncs once the slot has passed."""
     return (
         "[Unit]\n"
-        f"Description=Run omarchy-fork-maintenance every {hours} hours\n"
+        "Description=Run omarchy-fork-maintenance every hour\n"
         "\n"
         "[Timer]\n"
-        f"OnCalendar={'daily' if hours == 24 else f'*-*-* 00/{hours}:00:00'}\n"
+        "OnCalendar=hourly\n"
         "Persistent=true\n"
         "RandomizedDelaySec=900\n"
         "\n"
         "[Install]\n"
         "WantedBy=timers.target\n"
     )
+
+
+def slot(at: datetime.datetime, chosen: Optional[Dict[str, Any]] = None) -> datetime.datetime:
+    """The latest time at or before `at` that the schedule (the config's, unless given) names, by this machine's
+    local clock: a fork that hasn't synced since is due, so a slot missed while the machine was off is caught up
+    by its next run."""
+    chosen = chosen or config.schedule()
+    local = at.astimezone().replace(tzinfo=None)  # the wall clock, which the hour and the weekday are read on
+    wall = local.replace(hour=chosen["hour"], minute=0, second=0, microsecond=0)
+    if chosen["every"] == "week":
+        wall -= datetime.timedelta(days=(wall.weekday() - config.WEEKDAYS.index(chosen["weekday"])) % 7)
+    if wall > local:
+        wall -= datetime.timedelta(days=7 if chosen["every"] == "week" else 1)
+    return wall.astimezone()
 
 
 def systemctl(*args: str) -> Tuple[int, str]:
@@ -144,9 +158,8 @@ def installed() -> bool:
 
 @contextlib.contextmanager
 def timer_lock() -> Iterator[None]:
-    """Held across everything that reads the cadence and applies it to the timer, in every process: a refresh that
-    read the old hours can't write them over a change made meanwhile. Waits for its turn; asking again inside it
-    is free. The config's own lock is taken inside it, never the other way round."""
+    """Held across everything that writes the units and tells systemd, in every process: two of them can't leave
+    the timer half applied. Waits for its turn; asking again inside it is free."""
     try:
         lock = config.locked("timer.lock")
         lock.__enter__()
@@ -194,22 +207,11 @@ def mark_unapplied() -> None:
 
 
 def apply_units() -> None:
-    """Load the written units and restart the timer, which then runs at the written hours."""
+    """Load the written units and restart the timer, which then runs as written."""
     call("daemon-reload")
     call("restart", TIMER)
     with contextlib.suppress(FileNotFoundError):
         os.remove(unapplied_path())
-
-
-def retime() -> None:
-    """The installed timer runs at the hours the config says now: rewritten, and restarted when it changed or an
-    earlier change didn't take."""
-    with timer_lock():
-        if installed():
-            if write_units():
-                mark_unapplied()
-            if unapplied():
-                apply_units()
 
 
 def refresh() -> None:

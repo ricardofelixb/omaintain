@@ -1,4 +1,5 @@
-"""Switching the first fork on schedules the runs, switching the last off unschedules them, and runs never overlap."""
+"""Switching the first fork on schedules the runs, switching the last off unschedules them, and runs never overlap.
+All forks sync at one slot, the latest weekday and hour of the schedule on this machine's clock."""
 
 # pyright: basic
 
@@ -9,6 +10,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -18,9 +20,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import config, schedule
 from support import ROOT, load_entry
-from test_sync import SyncCase
+from test_sync import JAN_5, SyncCase
 
 TIMER = "omarchy-fork-maintenance.timer"
+SLOT = schedule.slot  # the real one: SyncCase puts a stand-in in its place
+WEEKLY = {"every": "week", "weekday": "monday", "hour": 3}
+
+
+def utc(text):
+    return datetime.datetime.fromisoformat(text).replace(tzinfo=datetime.timezone.utc)
+
+
+def in_zone(case, name):
+    """This machine's clock is the zone's until the test ends."""
+    was = os.environ.get("TZ")
+    case.addCleanup(time.tzset)
+    case.addCleanup(lambda: os.environ.pop("TZ", None) if was is None else os.environ.update(TZ=was))
+    os.environ["TZ"] = name
+    time.tzset()
 
 
 class Texts(unittest.TestCase):
@@ -30,14 +47,145 @@ class Texts(unittest.TestCase):
         self.assertIn("ExecStart=%h/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance --here run\n", text)
         self.assertNotIn("[Install]", text)
 
-    def test_the_timer_fires_every_six_hours_and_catches_up(self):
+    def test_the_timer_fires_every_hour_and_catches_up(self):
         text = schedule.timer_text()
-        for line in ("OnCalendar=*-*-* 00/6:00:00", "Persistent=true", "RandomizedDelaySec=900", "WantedBy=timers.target"):
+        for line in ("OnCalendar=hourly", "Persistent=true", "RandomizedDelaySec=900", "WantedBy=timers.target"):
             self.assertIn(line + "\n", text)
 
     def test_the_manifest_and_the_engine_agree_on_the_version(self):
         manifest = json.loads((ROOT / "manifest.json").read_text())
         self.assertEqual((ROOT / "VERSION").read_text().strip(), manifest["version"])
+
+
+class Slot(unittest.TestCase):
+    def setUp(self):
+        in_zone(self, "America/Hermosillo")  # seven hours behind UTC the whole year: 03:00 there is 10:00 UTC
+
+    def test_the_weekly_slot_is_the_latest_chosen_weekday_and_hour(self):
+        for at, slot in (
+            ("2026-01-05 10:00", "2026-01-05 10:00"),  # a Monday, at the hour itself
+            ("2026-01-05 09:59", "2025-12-29 10:00"),
+            ("2026-01-08 20:00", "2026-01-05 10:00"),
+            ("2026-01-12 09:59", "2026-01-05 10:00"),
+        ):
+            self.assertEqual(SLOT(utc(at), WEEKLY), utc(slot), at)
+        self.assertEqual(SLOT(utc("2026-01-05 10:00"), {**WEEKLY, "weekday": "sunday", "hour": 22}), utc("2026-01-05 05:00"))
+
+    def test_the_daily_slot_is_the_latest_chosen_hour_whatever_the_weekday(self):
+        daily = {**WEEKLY, "every": "day"}
+        self.assertEqual(SLOT(utc("2026-01-07 09:59"), daily), utc("2026-01-06 10:00"))
+        self.assertEqual(SLOT(utc("2026-01-07 10:00"), daily), utc("2026-01-07 10:00"))
+
+    def test_the_hour_is_this_machines_local_one(self):
+        in_zone(self, "UTC")
+        self.assertEqual(SLOT(utc("2026-01-05 10:00"), WEEKLY), utc("2026-01-05 03:00"))
+        in_zone(self, "Asia/Tokyo")  # nine hours ahead: its Monday starts on UTC's Sunday
+        self.assertEqual(SLOT(utc("2026-01-04 18:00"), WEEKLY), utc("2026-01-04 18:00"))
+        self.assertEqual(SLOT(utc("2026-01-04 17:59"), WEEKLY), utc("2025-12-28 18:00"))
+
+    def test_a_skipped_hour_catches_up_and_a_repeated_hour_has_only_one_slot(self):
+        in_zone(self, "America/Los_Angeles")
+        daily = {**WEEKLY, "every": "day"}
+        spring = {**daily, "hour": 2}
+        self.assertEqual(SLOT(utc("2026-03-08 09:59"), spring), utc("2026-03-07 10:00"))
+        self.assertEqual(SLOT(utc("2026-03-08 10:00"), spring), utc("2026-03-08 10:00"))
+        autumn = {**daily, "hour": 1}
+        self.assertEqual(SLOT(utc("2026-11-01 08:30"), autumn), utc("2026-11-01 08:00"))
+        self.assertEqual(SLOT(utc("2026-11-01 09:30"), autumn), utc("2026-11-01 08:00"))
+
+
+class Due(SyncCase):
+    """Runs against the real slots: JAN_5 is the weekly one, Monday 03:00 in Hermosillo."""
+
+    def setUp(self):
+        super().setUp()
+        in_zone(self, "America/Hermosillo")
+        self.commit_to(self.upstream, "a.txt", "1")
+
+    def slot(self, at, chosen=None):
+        return SLOT(at, chosen)
+
+    def synced_at(self, text):
+        self.clock = utc(text)
+        self.assertEqual(self.run_forks(), [])
+        return self.has_branch("sync/upstream")
+
+    def service_slot(self, at):
+        self.assertTrue(self.synced_at(at))
+        self.assertEqual(self.gh("me/app", "pr", "merge", "1", "--delete-branch")[0], 0)
+        self.commit_to(self.upstream, "b.txt", "2")
+
+    def test_a_fork_syncs_at_the_slot_however_lately_it_last_synced(self):
+        self.service_slot("2026-01-02 12:00")
+        self.assertFalse(self.synced_at("2026-01-05 09:59"))
+        self.assertTrue(self.synced_at("2026-01-05 10:00"))
+
+    def test_a_slot_missed_while_the_machine_was_off_is_caught_up_at_the_next_run(self):
+        self.service_slot("2025-12-30 12:00")
+        self.assertTrue(self.synced_at("2026-01-07 22:10"))
+
+    def test_an_older_pr_merging_after_a_missed_slot_does_not_service_it(self):
+        self.assertTrue(self.synced_at("2026-01-04 12:00"))
+        before_slot = utc("2026-01-05 09:50").isoformat()
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": before_slot, "GIT_COMMITTER_DATE": before_slot}):
+            news = self.commit_to(self.upstream, "b.txt", "2")
+        self.clock = utc("2026-01-05 10:10")
+        self.assertEqual(self.gh("me/app", "pr", "merge", "1", "--delete-branch")[0], 0)
+        self.assertTrue(self.synced_at("2026-01-05 11:00"))
+        self.assertIn(news, self.merge_parents("sync/upstream"))
+
+    def test_a_push_to_an_open_pr_after_a_missed_slot_does_not_service_it(self):
+        self.assertTrue(self.synced_at("2026-01-04 12:00"))
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.clock = utc("2026-01-05 10:03")
+        pushed = self.commit_to(self.origin, "c.txt", "3", branch="sync/upstream")
+        self.gh.pushes = [self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")]
+
+        self.assertTrue(self.synced_at("2026-01-05 11:00"))
+        self.assertEqual(self.merge_parents("sync/upstream")[1:], [pushed, news])
+
+    def test_a_fork_synced_since_the_slot_waits_for_the_next_one(self):
+        self.service_slot("2026-01-05 10:20")
+        self.assertFalse(self.synced_at("2026-01-08 10:00"))
+        self.assertFalse(self.synced_at("2026-01-12 09:59"))
+        self.assertTrue(self.synced_at("2026-01-12 10:00"))
+
+    def test_a_fork_with_nothing_new_at_the_slot_waits_for_the_next_one_too(self):
+        self.build("main", "main")  # upstream has nothing the fork lacks
+        self.assertFalse(self.synced_at("2026-01-05 10:05"))
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertFalse(self.synced_at("2026-01-05 11:05"))
+        self.assertFalse(self.synced_at("2026-01-11 11:05"))
+        self.assertTrue(self.synced_at("2026-01-12 10:05"))
+
+    def test_a_dry_run_that_found_nothing_new_leaves_the_sync_due(self):
+        self.build("main", "main")
+        self.clock = JAN_5
+        self.assertEqual(self.run_forks(dry=True), [])
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertTrue(self.synced_at("2026-01-05 11:05"))
+
+    def test_a_daily_schedule_syncs_at_its_hour_every_day(self):
+        config.set_schedule(every="day")
+        self.service_slot("2026-01-05 10:20")
+        self.assertFalse(self.synced_at("2026-01-06 09:59"))
+        self.assertTrue(self.synced_at("2026-01-06 10:00"))
+
+    def test_sync_now_does_not_wait_for_the_slot(self):
+        self.service_slot("2026-01-05 10:20")
+        self.clock = utc("2026-01-06 12:00")
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertTrue(self.has_branch("sync/upstream"))
+
+    def test_upstreams_news_since_the_slot_wait_on_an_open_branch_for_the_next_one(self):
+        self.assertTrue(self.synced_at("2026-01-05 10:05"))
+        head = self.tip("sync/upstream")
+        self.commit_to(self.upstream, "b.txt", "2")
+        self.assertTrue(self.synced_at("2026-01-11 10:05"))
+        self.assertEqual(self.tip("sync/upstream"), head)
+        self.assertIn("me/app: new upstream commits wait for the next sync", self.said)
+        self.assertTrue(self.synced_at("2026-01-12 10:05"))
+        self.assertNotEqual(self.tip("sync/upstream"), head)
 
 
 class Schedule(SyncCase):

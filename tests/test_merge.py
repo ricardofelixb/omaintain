@@ -288,7 +288,7 @@ class Merge(SyncCase):
             self.advance(days)
             self.assertEqual(self.run_forks(), [])
             self.assertEqual(self.tip("sync/upstream"), head)
-        self.assertIn("me/app: new upstream commits wait for the weekly sync", self.said)
+        self.assertIn("me/app: new upstream commits wait for the next sync", self.said)
 
     def test_the_forks_own_commit_reaches_the_open_pr_but_upstreams_news_wait(self):
         head = self.open_sync_pr()
@@ -315,55 +315,37 @@ class Merge(SyncCase):
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), head))
 
-    def test_a_pr_pushed_before_this_machine_saw_it_is_as_old_as_github_says(self):
-        head = self.open_sync_pr()
-        self.gh.pushes = [(self.clock - datetime.timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")]
-        os.remove(seen.path())  # a machine that never saw this branch
-        news = self.commit_to(self.upstream, "b.txt", "2")
-        self.assertEqual(self.run_forks(), [])
-        self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
-        self.assertTrue(self.has_commit(self.tip("sync/upstream"), head))
-
-    def test_a_head_pushed_again_after_eight_days_counts_from_its_latest_push(self):
+    def test_check_grace_uses_the_latest_push_from_github_even_without_a_local_note(self):
         head = self.open_sync_pr()
         stamp = "%Y-%m-%dT%H:%M:%SZ"
         self.gh.pushes = [(self.clock - datetime.timedelta(days=8)).strftime(stamp), self.clock.strftime(stamp)]
         os.remove(seen.path())  # a machine that never saw this branch
-        self.advance(0)
-        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.gh.runs[head] = []
         self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.tip("sync/upstream"), head)
-        self.assertFalse(self.has_commit(self.tip("sync/upstream"), news))
+        self.assertEqual(self.merges(), [])
+        self.clock += datetime.timedelta(seconds=sync.GRACE)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges(), [self.merge_call(head)])
 
-    def test_a_branch_put_back_at_an_old_commit_by_a_later_push_counts_from_that_push(self):
+    def test_a_later_push_restarts_check_grace_even_when_the_head_is_already_noted(self):
         head = self.open_sync_pr()  # noted as pushed now
         self.advance(8)
         self.gh.pushes = [self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")]  # moved away and back to head today
-        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.gh.runs[head] = []
         self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.tip("sync/upstream"), head)
-        self.assertFalse(self.has_commit(self.tip("sync/upstream"), news))
+        self.assertEqual(self.merges(), [])
+        self.clock += datetime.timedelta(seconds=sync.GRACE)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges(), [self.merge_call(head)])
 
-    def test_a_branch_a_closed_pr_left_gets_upstreams_news_before_its_new_pr(self):
+    def test_a_branch_a_closed_pr_left_gets_upstreams_news_at_the_next_slot(self):
         self.open_sync_pr()
+        self.advance(8)
         self.gh.prs.clear()  # the user closed the PR and left its branch
         news = self.commit_to(self.upstream, "b.txt", "2")
         self.assertEqual(self.run_forks(), [])
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
         self.assertEqual(len(self.creates()), 2)
-
-    def test_the_week_is_a_week_of_elapsed_time_not_of_utc_dates(self):
-        self.clock = datetime.datetime(2031, 1, 1, 23, 59, tzinfo=UTC)
-        self.commit_to(self.upstream, "a.txt", "1")
-        self.assertEqual(self.run_forks(), [])
-        head = self.tip("sync/upstream")
-        news = self.commit_to(self.upstream, "b.txt", "2")
-        self.clock = datetime.datetime(2031, 1, 8, 0, 0, tzinfo=UTC)  # six days and a minute later
-        self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.tip("sync/upstream"), head)
-        self.clock = datetime.datetime(2031, 1, 8, 23, 59, tzinfo=UTC)
-        self.assertEqual(self.run_forks(), [])
-        self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
 
     def test_the_grace_for_checks_to_start_counts_from_when_the_head_was_pushed_not_made(self):
         self.open_sync_pr()

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "ricardofelixb.fork-maintenance",
   "name": "Fork maintenance",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "author": "Ricardo Felix",
   "license": "MIT",
-  "description": "Keeps the GitHub forks you switch on current with their upstream: one weekly sync PR per fork, opened with your own gh login.",
+  "description": "Keeps the GitHub forks you switch on current with their upstream: one scheduled sync PR per fork, opened with your own gh login.",
   "kinds": ["bar-widget"],
   "activation": "on-demand",
   "entryPoints": {
