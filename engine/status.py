@@ -1,5 +1,5 @@
-"""`status --json`: for each switched-on fork how far behind upstream it is, its open sync PR and the state of its
-checks, what its last run said, and what needs the user.
+"""`status --json`: for each fork how far behind upstream it is; for each switched-on fork also its open sync PR and
+the state of its checks, what its last run said, and what needs the user.
 
 GitHub is read when asked, one compare, one PR list and one checks read per fork, up to PARALLEL forks at a time. A
 read that fails leaves its field null: the panel says it is unknown. The checks that count are the ones a sync run
@@ -150,14 +150,24 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Di
     }  # fmt: skip
 
 
+def off_state(fork: Dict[str, Any]) -> Dict[str, Any]:
+    """A switched-off fork: only how far behind upstream it is, so the list shows which ones are worth switching on."""
+    parent, branch = str(fork["parent"]), str(fork["defaultBranch"])
+    return {"behind": behind(str(fork["slug"]), branch, parent) if parent and branch and not fork["archived"] else None}
+
+
 def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
-    """`forks --json` with the state of each switched-on fork added, and how many things need the user."""
-    on = [fork for fork in answer["forks"] if fork["enabled"]]
+    """`forks --json` with the state of each switched-on fork and how far behind each other fork is, and how many things
+    need the user."""
     held = sync.load_copies()["forks"]
+
+    def state(fork: Dict[str, Any]) -> Dict[str, Any]:
+        return fork_state(fork, report, held) if fork["enabled"] else off_state(fork)
+
     with ThreadPoolExecutor(PARALLEL) as pool:
-        states = dict(zip((str(fork["slug"]) for fork in on), pool.map(lambda fork: fork_state(fork, report, held), on)))
-    forks = [{"review": None, **fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
-    total = sum(len(state["needsYou"]) for state in states.values())
+        states = dict(zip((str(fork["slug"]) for fork in answer["forks"]), pool.map(state, answer["forks"])))
+    forks = [{"review": None, **fork, **states[str(fork["slug"])]} for fork in answer["forks"]]
+    total = sum(len(state.get("needsYou", [])) for state in states.values())
     cadence = {"cadence": config.cadence()} if answer["state"] == "ok" else {}
     updates = {**config.updates(), "searched": sync.searched()} if answer["state"] == "ok" else {}
     if updates:  # each machine kept updated over ssh with what its last push did, null before the first

@@ -26,6 +26,22 @@ function detail(fork) {
   return parts.join(" · ")
 }
 
+// A fork's name without its owner, who is always you.
+function shortName(slug) {
+  var text = String(slug || "")
+  return text.slice(text.indexOf("/") + 1)
+}
+
+// The one line under a fork's name: a switched-on fork's state once a run reported it, else how far behind upstream
+// it is when the status said; an archived fork says so.
+function statusText(fork, nowMs) {
+  if (!fork) return ""
+  if (fork.enabled && fork.needsYou !== undefined)
+    return [behindText(fork), fork.pr ? prText(fork.pr) : "", lastRunText(fork.lastRun, nowMs)].filter(Boolean).join(" · ")
+  if (fork.archived) return "archived"
+  return typeof fork.behind === "number" ? behindText(fork) : ""
+}
+
 // An archived fork can't be synced, so it can be switched off but not on.
 function switchable(fork) {
   return !fork.archived || fork.enabled
@@ -168,10 +184,19 @@ function keepState(old, forks) {
   })
 }
 
+// The forks with the switches still on their way to the engine as they were flipped, so that a listing that
+// left before them doesn't flip them back.
+function withSwitches(forks, switches) {
+  return forks.map(function(fork) {
+    return fork.slug in switches && fork.enabled !== switches[fork.slug]
+      ? Object.assign({}, fork, { enabled: switches[fork.slug] }) : fork
+  })
+}
+
 // The choices of a switched-on fork, in the order of its settings card. The tags text says what the tags look
 // like, since a fork with its own release scheme would get these as well.
 var SETTINGS = [
-  { name: "sync", title: "Weekly upstream sync PR", hint: "Open a PR with upstream's news" },
+  { name: "sync", title: "Sync PR", hint: "Open a PR with upstream's news" },
   { name: "merge", title: "Merge when checks pass", hint: "Merge the sync PR once its checks pass" },
   { name: "tags", title: "Release tags", hint: "Push calendar tags like v2026.105.1 when checks pass on the default branch" },
   { name: "agent", title: "Agent resolves conflicts", hint: "Hand upstream conflicts to the chosen agent; off leaves them for you" }
@@ -275,10 +300,6 @@ function effortOptions(listing, model) {
   return [{ value: DEFAULT, label: "Harness default" }].concat(effortLevels(listing, model))
 }
 
-function instructionsText(agent) {
-  return agent && agent.instructions === "user" ? "Your own instructions are in use" : "The shipped instructions are in use"
-}
-
 // "Recommended fork conventions": this machine's harnesses and whose fork-maintenance skill each holds, as `skills
 // --json` answered. The answer is untrusted, so only its strings and the four states are kept.
 var SKILL_STATES = { installed: "installed", yours: "yours, left as is", edited: "edited by you, left as is", absent: "not installed" }
@@ -373,8 +394,7 @@ function copyRows(fork, home, local) {
 function foldersText(updates) {
   var searched = updates && Array.isArray(updates.searched) ? updates.searched : []
   var names = searched.map(function(folder) { return folder === "~" ? "~ (one level)" : String(folder) })
-  return "Looks for your clones in " + (names.length > 0 ? names.join(", ") : "no folder")
-    + (updates && updates.folders ? "" : " (the usual places)")
+  return "Clones in " + (names.length > 0 ? names.join(", ") : "no folder")
 }
 
 // The folders as the text field holds them, comma separated; empty for the default list.

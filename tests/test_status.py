@@ -70,13 +70,15 @@ class Behind(StatusCase):
         self.gh.behind = None
         self.assertIsNone(self.fork()["behind"])
 
-    def test_a_switched_off_fork_is_listed_as_it_is_without_asking_github_about_it(self):
+    def test_a_switched_off_fork_says_only_how_far_behind_it_is(self):
         config.set_enabled("me/off", True)
         config.set_enabled("me/off", False)
         self.listing.append(repo_entry("me/off", "up/off"))
+        self.gh.behind = 3
         off = self.fork("me/off")
-        self.assertEqual((off["enabled"], "behind" in off, "pr" in off), (False, False, False))
-        self.assertFalse([c for c in self.gh.calls if "me/off" in " ".join(c)])
+        self.assertEqual((off["enabled"], off["behind"], "pr" in off), (False, 3, False))
+        asked = [c[1] for c in self.gh.calls if "me/off" in " ".join(c)]
+        self.assertEqual(asked, ["repos/me/off/compare/main...up:main"])
 
 
 class PullRequest(StatusCase):

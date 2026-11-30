@@ -12,7 +12,8 @@ commits as a merge commit. You never clone or list anything yourself.
   report, so it changes when a run ends, not when GitHub does.
 - The panel lists what needs you first, each with a button that opens the PR or the fork on GitHub. Each switched-on
   fork shows "up to date" or "N behind upstream", its open sync PR with the state of its checks (it opens in the
-  browser), the time of the last run and a "Sync now" button. Switched-off forks are listed below with their switch.
+  browser), the time of the last run and a "Sync now" button. Switched-off forks are listed below with their switch and
+  how far behind upstream each is.
   GitHub is read when the panel opens or after an action, not on a timer.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
@@ -362,8 +363,9 @@ anything warned. Only one run goes at a time on a machine; a second prints `anot
 omarchy-fork-maintenance status --json
 ```
 
-prints what `forks --json` does and, for each switched-on fork, `behind` (commits upstream has that the fork lacks;
-`null` when GitHub can't say, as when the compare of a large gap times out), `pr` (`null` or `number`, `url`, `draft`,
+prints what `forks --json` does and, for every fork, `behind` (commits upstream has that the fork lacks;
+`null` when GitHub can't say, as when the compare of a large gap times out, or the fork is archived). For each
+switched-on fork it also adds `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
 its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`, `agent`), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than

@@ -16,10 +16,8 @@ Item {
     property string login: ""
     property var forks: []
     property string error: ""
-    property string busySlug: ""
     property string syncingSlug: ""
     // The settings card that is open (a fork's slug), the cadence, and the engine's last word on a change.
-    property string settingsSlug: ""
     property var cadence: Model.cadenceOf(null)
     property string settingNote: ""
     property bool settingFailed: false
@@ -72,6 +70,11 @@ Item {
     // chosen is not that machine's, and is dropped.
     property string listedRunner: ""
     property string switchedRunner: ""
+    // A switch flips at once and is saved behind it: the ones still to save, in order, the one being saved, and the
+    // value each flipped fork shows until its last switch is saved.
+    property var switchQueue: []
+    property var switching: null
+    property var switches: ({})
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -138,6 +141,8 @@ Item {
         error = "";
         forgetListings();
         changeQueue = [];  // asked of the machine before
+        switchQueue = [];
+        switches = ({});
         refresh(true);
     }
 
@@ -186,7 +191,7 @@ Item {
             status = data.state;
             message = String(data.message || "");
             login = String(data.login || "");
-            forks = Model.keepState(forks, data.forks);
+            forks = Model.withSwitches(Model.keepState(forks, data.forks), switches);
             if (data.cadence !== undefined)
                 cadence = Model.cadenceOf(data.cadence);
             if (data.agent !== undefined)
@@ -219,15 +224,53 @@ Item {
         }
     }
 
-    // The switch shows what the engine saved: its answer is the new list.
+    // The switch flips at once; the engine saves the switches one after another, and a refused one flips back.
     function setEnabled(slug, on) {
-        if (!ready || switchProcess.running || listProcess.running)
+        if (!ready)
             return ;
-        busySlug = slug;
         error = "";
+        const flipped = Object.assign({}, switches);
+        flipped[slug] = on;
+        switches = flipped;
+        forks = Model.withSwitches(forks, switches);
+        switchQueue = switchQueue.concat([{ slug: slug, on: on }]);
+        nextSwitch();
+    }
+
+    function nextSwitch() {
+        if (switching !== null || switchQueue.length === 0)
+            return ;
+        switching = switchQueue[0];
+        switchQueue = switchQueue.slice(1);
         switchedRunner = runner;
-        switchProcess.command = [helperPath(), on ? "enable" : "disable", slug];
+        switchProcess.command = [helperPath(), switching.on ? "enable" : "disable", switching.slug];
         switchProcess.running = true;
+    }
+
+    function switched(exitCode, words) {
+        const done = switching;
+        switching = null;
+        const later = switchQueue.some(function(next) { return next.slug === done.slug; });
+        if (!later) {
+            const left = Object.assign({}, switches);
+            delete left[done.slug];
+            switches = left;
+        }
+        if (exitCode !== 0) {
+            error = words || "Could not change the switch.";
+            if (!later) {
+                const back = {};
+                back[done.slug] = !done.on;
+                forks = Model.withSwitches(forks, back);
+            }
+        }
+        if (switchQueue.length > 0) {
+            nextSwitch();
+            return ;
+        }
+        // The state of a fork just switched on comes with the detailed listing, once the last switch is saved.
+        Qt.callLater(function() { root.refresh(true) });
+        Qt.callLater(function() { root.nextChange() });
     }
 
     // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
@@ -771,12 +814,7 @@ Item {
         running: false
         command: []
         onExited: function(exitCode) {
-            root.busySlug = "";
-            if (exitCode !== 0)
-                root.error = String(switchErrors.text || "").trim() || "Could not change the switch.";
-            if (exitCode === 0 || root.detailedQueued)
-                Qt.callLater(function() { root.refresh(true) });
-            Qt.callLater(function() { root.nextChange() });
+            root.switched(exitCode, String(switchErrors.text || "").trim());
         }
 
         stdout: StdioCollector {

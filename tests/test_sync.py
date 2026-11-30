@@ -132,7 +132,7 @@ class FakeGh:
             return 0, "\n".join(str(len([s for s in page if s.startswith("Claim: ")])) for page in (pages if "--paginate" in args else pages[:1]))
         if "/compare/" in endpoint:
             return (1, "gh: Server Error (HTTP 500)") if self.behind is None else (0, str(self.behind))
-        if endpoint == "repos/up/app":
+        if endpoint.startswith("repos/up/") and endpoint.count("/") == 2:  # an upstream's default branch
             return 0, "main"
         if "/branches/" in endpoint and "/protection/" not in endpoint:  # a fork's head, read by the update step
             return 0, self.case.git("rev-parse", "HEAD", cwd=self.case.origin)  # the default branch, whatever its name
