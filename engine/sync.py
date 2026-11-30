@@ -201,8 +201,8 @@ class Job:
         held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
         claimed = self.claimed(tip) if live else None
         claim = bool(claimed)  # an agent is to merge on this branch
-        if open_pr and claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
-            return self.agent_works(tip, claimed[1])  # even forced, and even when upstream now merges clean
+        if claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
+            return self.agent_works(tip, claimed[1])  # even forced, with its PR closed, and when upstream merges clean
         if open_pr and not claim and self.claimed_since(tip) is not None and self.young(tip):
             return  # its agent may still push: the branch isn't moved under it, and merge says it waits
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
@@ -336,13 +336,16 @@ class Job:
         times = [int(when) for when, _, subject in (line.partition(" ") for line in out.splitlines()) if subject.startswith(CLAIM) and when.isdigit()]
         return max(times) if times else None
 
-    def carries_claim(self, sha: str) -> bool:
-        """Whether the PR at sha has a claim among its commits, as GitHub has them: an agent's PR. For a read that has
-        no clone; false when GitHub can't say."""
+    def carries_claim(self, sha: str) -> Optional[bool]:
+        """Whether the PR at sha has a claim among its commits, as GitHub has them (every page of the comparison): an
+        agent's PR. For a read that has no clone. None when GitHub can't say."""
         slug = self.fork.slug
-        jq = f'[.commits[].commit.message | select(startswith("{CLAIM}"))] | length'
-        code, out = github.gh(slug, "api", f"repos/{slug}/compare/{self.base}...{sha}", "--jq", jq)
-        return code == 0 and out.strip().isdigit() and int(out) > 0
+        jq = f'[.commits[].commit.message | select(startswith("{CLAIM}"))] | length'  # a count per page
+        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/compare/{self.base}...{sha}", "--jq", jq)
+        counts = out.split()
+        if code or not counts or not all(count.isdigit() for count in counts):
+            return None
+        return sum(int(count) for count in counts) > 0
 
     def made(self, sha: str) -> Optional[int]:
         """When a commit was made, in epoch seconds; None when git doesn't know it."""

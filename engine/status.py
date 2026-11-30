@@ -54,6 +54,8 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     observe(job.fork.slug, pr.head)  # first seen when read, not when judge happens to ask: it may not
     try:
         agent = job.carries_claim(pr.head)
+        if agent is None:  # which rules apply is unknown
+            raise sync.Failed("can't tell if the PR is an agent's")
         runs = job.relevant(pr.head, agent)
         state, failed = job.judge(pr.head, runs, agent)  # empty runs too: the grace period of a new push is judge's to give
     except sync.Failed:
