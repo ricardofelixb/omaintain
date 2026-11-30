@@ -339,6 +339,48 @@ class Claim(SyncCase):
         fork = next(f for f in json.loads(out.getvalue())["forks"] if f["slug"] == "me/app")
         self.assertEqual((fork["pr"]["checks"], fork["pr"]["failed"]), ("failed", ["lint"]))
 
+    def status_of_the_fork(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        return next(f for f in json.loads(out.getvalue())["forks"] if f["slug"] == "me/app")
+
+    def test_status_does_not_judge_a_pr_by_the_ordinary_rules_when_the_claim_lookup_fails(self):
+        self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        self.gh.claims_down = True
+        self.assertEqual(self.status_of_the_fork()["pr"]["checks"], "unknown")
+
+    def test_status_finds_a_claim_far_back_in_a_long_history(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "upstream\n")
+        with tempfile.TemporaryDirectory() as tmp:  # many upstream commits, in one clone
+            work = Path(tmp) / "w"
+            self.git("clone", "-q", self.upstream, str(work), cwd=Path(tmp))
+            for n in range(255):
+                (work / f"f{n}").write_text("x")
+                self.git("add", f"f{n}", cwd=work)
+                self.git("commit", "-q", "-m", f"change f{n}", cwd=work)
+            self.git("push", "-q", "origin", "HEAD", cwd=work)
+        self.assertEqual(self.run_forks(), [])  # an ordinary sync PR with all of them
+        self.commit_to(self.origin, "a.txt", "the fork's line\n")
+        self.advance(24 * 8)
+        self.assertEqual(self.run_forks(), [])  # the claim, on top of the PR's 256 commits
+        head = self.agent_pushes()
+        self.pushed_a_while_ago(head)
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["completed success CI", "completed failure lint"]
+        self.gh.required = ["CI"]
+        self.clock = FAR
+        self.assertEqual(self.status_of_the_fork()["pr"]["checks"], "failed")
+
+    def test_a_young_claim_whose_pr_was_closed_is_left_untouched_even_when_forced(self):
+        _, claim = self.claimed_run()
+        self.gh.prs.clear()
+        self.commit_to(self.upstream, "README", "the fork's line\n")
+        self.advance(1)
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual((self.tip("sync/upstream"), len(self.creates()), len(self.gh.prs)), (claim, 1, 0))
+
     def test_a_young_claim_is_left_untouched_even_when_forced_and_upstream_now_merges_clean(self):
         _, claim = self.claimed_run()
         self.commit_to(self.upstream, "README", "the fork's line\n")  # upstream now agrees with the fork

@@ -42,6 +42,7 @@ class FakeGh:
         self.pushes = []  # when GitHub's events say the sync branch was pushed, as it prints them
         self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
         self.checks_down = False  # reading the checks of a commit fails
+        self.claims_down = False  # looking for a claim among a branch's commits fails
         self.behind = 0  # how many commits upstream has that the fork lacks; None when the compare fails
         self.races = False  # another machine opens the PR first
         self.down = False
@@ -122,9 +123,13 @@ class FakeGh:
     def api(self, args):
         endpoint = next(a for a in args if a.startswith("repos/"))
         if "/compare/" in endpoint and ".commits" in args[args.index("--jq") + 1]:  # the claims among a branch's commits
+            if self.claims_down:
+                return 1, "gh: Server Error (HTTP 502)"
             base, head = endpoint.split("/compare/")[1].split("...")
-            subjects = self.case.git("log", "--format=%s", f"{base}..{head}", cwd=self.case.origin).splitlines()
-            return 0, str(len([s for s in subjects if s.startswith("Claim: ")]))
+            log = self.case.git("log", "--reverse", "--format=%s", f"{base}..{head}", cwd=self.case.origin)
+            pages = [log.splitlines()[i : i + 250] for i in range(0, len(log.splitlines()), 250)] or [[]]
+            # a page holds 250 commits, oldest first, as GitHub's compare has them; --paginate reads every page
+            return 0, "\n".join(str(len([s for s in page if s.startswith("Claim: ")])) for page in (pages if "--paginate" in args else pages[:1]))
         if "/compare/" in endpoint:
             return (1, "gh: Server Error (HTTP 500)") if self.behind is None else (0, str(self.behind))
         if endpoint == "repos/up/app":
