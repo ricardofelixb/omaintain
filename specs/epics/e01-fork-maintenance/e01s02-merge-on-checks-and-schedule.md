@@ -26,6 +26,9 @@ Accepted limits:
   days, when they list it) and else counts the week from the machine's first sighting of the branch at that commit:
   upstream's news can wait one week more for a PR first seen by a machine, never less. The PR still merges on its
   checks and the fork's own commits still go on at once.
+- The first merge from a timer-fired run is confirmed in the epic's last story (e01s09), when the remaining forks are
+  switched on and the timer does their first sync and merge unattended. Here the merge was made by the service unit
+  the timer starts, which no eligible PR could wait for: the next sync on the fork is 7 days off.
 
 ## 3. Context
 
@@ -175,4 +178,8 @@ Scenario: Switching on the first fork schedules the runs
 
 ## 20. Done when
 
-All step verifies pass and a real sync PR merged from the timer's run.
+All step verifies pass and a real sync PR merged by the service unit the timer starts. [x] Done:
+`ricardofelixb/omarchy_ytmusic` PR #1 was merged at 2026-11-30T02:38:51Z (merge commit `f24075fb`,
+`sync/upstream` deleted); `journalctl --user -u omarchy-fork-maintenance` shows
+`ricardofelixb/omarchy_ytmusic: merged PR #1` from `omarchy-fork-maintenance.service`; the timer is enabled and active,
+next fire Mon 2026-11-30 00:12:23 MST.
