@@ -25,6 +25,7 @@ commits as a merge commit. You never clone or list anything yourself.
 - [`gh`](https://cli.github.com/) 2.81 or newer (older ones can't print `gh auth status --json`; the engine pushes through `gh auth git-credential`), signed in to
   github.com. If it isn't, the panel says so and its "Sign in to GitHub" button opens `gh auth login` in a terminal.
 - `git`
+- a systemd user session, for the schedule
 - `python3` 3.9 or newer (standard library only)
 
 ## Switching forks on

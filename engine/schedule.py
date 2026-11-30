@@ -58,11 +58,10 @@ def systemctl(*args: str) -> Tuple[int, str]:
     return github.run("systemctl", "--user", *args)
 
 
-def call(*args: str) -> str:
+def call(*args: str) -> None:
     code, out = systemctl(*args)
     if code:
         raise Error(f"systemctl {' '.join(args)} failed (exit {code}): {github.last(out)}")
-    return out
 
 
 def unit_dir() -> str:
@@ -103,9 +102,8 @@ def install_copy() -> bool:
                 shutil.copy2(os.path.join(source, name), staging)
         for name in COPIED_FOLDERS:
             if os.path.isdir(os.path.join(source, name)):
-                shutil.copytree(
-                    os.path.join(source, name), os.path.join(staging, name), ignore=shutil.ignore_patterns("__pycache__")
-                )
+                ignore = shutil.ignore_patterns("__pycache__")
+                shutil.copytree(os.path.join(source, name), os.path.join(staging, name), ignore=ignore)
         if os.path.exists(target):
             os.rename(target, old)
         os.rename(staging, target)
@@ -166,7 +164,12 @@ def refresh() -> None:
 
 def show() -> Dict[str, Any]:
     """What `schedule show --json` prints."""
-    answer: Dict[str, Any] = {"installed": installed(), "active": False, "next": None, "version": version_of(install_dir())}
+    answer: Dict[str, Any] = {
+        "installed": installed(),
+        "active": False,
+        "next": None,
+        "version": version_of(install_dir()),
+    }
     if answer["installed"]:
         answer["active"] = systemctl("is-active", TIMER)[0] == 0
         code, out = systemctl("show", "-p", "NextElapseUSecRealtime", "--value", "--timestamp=unix", TIMER)

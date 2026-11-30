@@ -172,7 +172,8 @@ class Job:
         """Whether the open sync branch, at tip, was pushed less than SYNC_EVERY days ago: upstream's news wait for
         the weekly sync, so that its checks aren't restarted every run."""
         made = self.made(tip)
-        return made is not None and days_since(datetime.datetime.fromtimestamp(made, datetime.timezone.utc)) < SYNC_EVERY
+        when = datetime.datetime.fromtimestamp(made or 0, datetime.timezone.utc)
+        return made is not None and days_since(when) < SYNC_EVERY
 
     def merge_in(self, other: str) -> bool:
         """Merge a ref in with a merge commit. False, after a warning naming the files and an abort, on a conflict."""
@@ -242,27 +243,29 @@ class Job:
 
     def merge(self) -> None:
         for pr in self.prs():
-            number = pr.number
             if pr.title != TITLE:
-                self.retitle(number)
+                self.retitle(pr.number)
             if not self.rev(pr.head):  # pushed after this run fetched
                 self.must("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
-            state, failed = self.checks(pr.head)
-            if state == "failed":
-                self.warn(f"sync PR #{number} checks failed: {', '.join(failed)}")
-            elif state == "missing":
-                ran = "its required checks didn't all run" if self.required() else "no checks ran, though it has workflows"
-                self.warn(f"sync PR #{number}: {ran}")
-            elif state == "pending":
-                self.log(f"sync PR #{number} waits for its checks")
-            elif self.dry:
-                self.log(f"would merge PR #{number}")
-            else:
-                code, out = github.gh(self.fork.slug, "pr", "merge", str(number), "--merge", "--delete-branch")
-                if code == 0:
-                    self.log(f"merged PR #{number}")
-                elif any(open_pr.number == number for open_pr in self.prs()):  # else another machine merged it first
-                    raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
+            self.settle(pr.number, *self.checks(pr.head))
+
+    def settle(self, number: int, state: str, failed: List[str]) -> None:
+        """Merge the PR whose checks passed; say why the others wait."""
+        if state == "failed":
+            self.warn(f"sync PR #{number} checks failed: {', '.join(failed)}")
+        elif state == "missing":
+            ran = "its required checks didn't all run" if self.required() else "no checks ran, though it has workflows"
+            self.warn(f"sync PR #{number}: {ran}")
+        elif state == "pending":
+            self.log(f"sync PR #{number} waits for its checks")
+        elif self.dry:
+            self.log(f"would merge PR #{number}")
+        else:
+            code, out = github.gh(self.fork.slug, "pr", "merge", str(number), "--merge", "--delete-branch")
+            if code == 0:
+                self.log(f"merged PR #{number}")
+            elif any(open_pr.number == number for open_pr in self.prs()):  # else another machine merged it first
+                raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
 
     def retitle(self, number: int) -> None:
         """The sync PR's title is what the repo's title check accepts, whatever an older copy set."""
@@ -283,43 +286,42 @@ class Job:
             self.required_checks = set() if code else {line.strip() for line in out.splitlines() if line.strip()}
         return self.required_checks
 
-    def checks(self, sha: str) -> Tuple[str, List[str]]:
-        """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit: the
-        required checks when the default branch requires some, else every check run, a check that ran again counting
-        by its newest run. A required check that never started, or no run at all in a repo with workflows, is
-        'missing' once the commit is old enough that it would have started: Actions is off, or no workflow checks it.
-        In a repo without workflows, no runs pass."""
+    def check_runs(self, sha: str) -> List[Run]:
+        """The check runs of a commit, a check that ran again counting by its newest run, as `gh pr checks` has it."""
         slug = self.fork.slug
-        code, out = github.gh(
-            slug,
-            "api",
-            "--paginate",
-            f"repos/{slug}/commits/{sha}/check-runs?per_page=100",
-            "--jq",
-            r'.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.name)"',
-        )
+        jq = r'.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.name)"'
+        endpoint = f"repos/{slug}/commits/{sha}/check-runs?per_page=100"
+        code, out = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq)
         if code:
             raise Failed(f"reading the check runs of {sha[:7]} failed (exit {code}): {github.last(out)}")
-        newest: Dict[str, Tuple[int, Run]] = {}  # as `gh pr checks` has it
+        newest: Dict[str, Tuple[int, Run]] = {}
         for number, line in enumerate(out.splitlines()):
             ident, status, conclusion, name = (line.strip().split(" ", 3) + ["", "", ""])[:4]
             key = name or f"\0{number}"  # a run without a name stands alone
             if ident.isdigit() and (key not in newest or int(ident) > newest[key][0]):
                 newest[key] = (int(ident), Run(status, conclusion, name))
-        runs = [run for _, run in newest.values()]
-        required = self.required()
+        return [run for _, run in newest.values()]
+
+    def statuses(self, sha: str, contexts: Set[str]) -> List[Run]:
+        """The latest commit status of each of the given contexts, as check runs: an integration may post a required
+        check that way."""
+        slug = self.fork.slug
+        jq = r'.statuses[] | "\(.state) \(.context)"'
+        code, posted = github.gh(slug, "api", f"repos/{slug}/commits/{sha}/status", "--jq", jq)
+        if code:
+            raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}")
+        as_run = {"success": ("completed", "success"), "pending": ("in_progress", "null")}
+        lines = (line.partition(" ") for line in posted.splitlines() if line.strip())
+        return [Run(*as_run.get(state, ("completed", "failure")), name) for state, _, name in lines if name in contexts]
+
+    def checks(self, sha: str) -> Tuple[str, List[str]]:
+        """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit: the
+        required checks when the default branch requires some, else every check run. A required check that never
+        started, or no run at all in a repo with workflows, is 'missing' once the commit is old enough that it would
+        have started: Actions is off, or no workflow checks it. In a repo without workflows, no runs pass."""
+        runs, required = self.check_runs(sha), self.required()
         if required:
-            # a required context may be a commit status, from an integration that posts those: the latest per context
-            code, posted = github.gh(
-                slug, "api", f"repos/{slug}/commits/{sha}/status", "--jq", r'.statuses[] | "\(.state) \(.context)"'
-            )
-            if code:
-                raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}")
-            status = {"success": ("completed", "success"), "pending": ("in_progress", "null")}
-            contexts = (line.partition(" ") for line in posted.splitlines() if line.strip())
-            runs = [run for run in runs if run.name in required] + [
-                Run(*status.get(state, ("completed", "failure")), context) for state, _, context in contexts if context in required
-            ]
+            runs = [run for run in runs if run.name in required] + self.statuses(sha, required)
         done = [run for run in runs if run.status == "completed"]
         failed = [run.name or "a check" for run in done if run.conclusion not in PASSED]
         if failed:
