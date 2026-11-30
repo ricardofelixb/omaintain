@@ -315,6 +315,47 @@ class Merge(SyncCase):
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), head))
 
+    def test_the_week_is_a_week_of_elapsed_time_not_of_utc_dates(self):
+        self.clock = datetime.datetime(2031, 1, 1, 23, 59, tzinfo=UTC)
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        head = self.tip("sync/upstream")
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.clock = datetime.datetime(2031, 1, 8, 0, 0, tzinfo=UTC)  # six days and a minute later
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tip("sync/upstream"), head)
+        self.clock = datetime.datetime(2031, 1, 8, 23, 59, tzinfo=UTC)
+        self.assertEqual(self.run_forks(), [])
+        self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
+
+    def test_the_grace_for_checks_to_start_counts_from_when_the_head_was_pushed_not_made(self):
+        self.open_sync_pr()
+        long_ago = {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2020-01-01T00:00:00Z"}
+        with mock.patch.dict(os.environ, long_ago):
+            old = self.commit_to(self.origin, "c.txt", "3", branch="sync/upstream")  # pushed now, made in 2020
+        self.gh.runs[old] = []
+        self.advance(1)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges(), [])  # its checks may still be starting
+        self.clock += datetime.timedelta(seconds=sync.GRACE)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_pr_that_could_not_take_the_forks_commits_is_not_merged(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI"]
+        mine = self.commit_to(self.origin, "c.txt", "3")
+        git = sync.Job.git
+
+        def push_refused(job, *args):
+            return (1, "remote: denied") if args[0] == "push" else git(job, *args)
+
+        with mock.patch.object(sync.Job, "git", push_refused):
+            warnings = self.run_forks()
+        self.assertEqual(warnings, ["me/app: push of sync/upstream failed (exit 1): remote: denied"])
+        self.assertEqual((self.merges(), self.tip("sync/upstream")), ([], head))
+        self.assertFalse(self.has_commit(self.tip("sync/upstream"), mine))
+
     def test_the_forks_commit_reaches_the_open_pr_when_upstream_has_no_news_for_it(self):
         head = self.open_sync_pr()
         self.merge_upstream_into_main()  # the user did it by hand: no news left

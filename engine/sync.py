@@ -108,11 +108,6 @@ class Job:
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return self.git("merge-base", "--is-ancestor", ancestor, descendant)[0] == 0
 
-    def made(self, sha: str) -> Optional[int]:
-        """When a commit was made, in epoch seconds; None when git doesn't know it."""
-        when = self.git("show", "-s", "--format=%ct", sha)[1]
-        return int(when) if when.isdigit() else None
-
     def tend(self) -> None:
         """Each step on its own, so that one going wrong holds up none of the others; a warning said once."""
         try:
@@ -174,11 +169,15 @@ class Job:
     def held(self, tip: str) -> bool:
         """Whether the open sync branch, at tip, was pushed less than SYNC_EVERY days ago, as far as this machine
         saw: upstream's news wait for the weekly sync, so that its checks aren't restarted every run."""
-        first = seen.since(self.fork.slug, tip)
+        return now() - self.first_seen(tip) < datetime.timedelta(days=SYNC_EVERY)
+
+    def first_seen(self, sha: str) -> datetime.datetime:
+        """When this machine first saw the sync branch at sha, or pushed it there: now, when it hasn't yet."""
+        first = seen.since(self.fork.slug, sha)
         if first is None:
             first = now()
-            self.note(tip, first)
-        return days_since(first) < SYNC_EVERY
+            self.note(sha, first)
+        return first
 
     def note(self, sha: str, when: datetime.datetime) -> None:
         if self.dry:
@@ -261,6 +260,9 @@ class Job:
                 self.retitle(pr.number)
             if not self.rev(pr.head):  # pushed after this run fetched
                 self.must("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
+            if not self.is_ancestor(f"origin/{self.base}", pr.head):  # sync couldn't bring the fork's commits onto it
+                self.log(f"sync PR #{pr.number} waits: it lacks the newest commits of {self.base}")
+                continue
             self.settle(pr, *self.checks(pr.head))
 
     def settle(self, pr: PR, state: str, failed: List[str]) -> None:
@@ -349,8 +351,7 @@ class Job:
         if len(done) < len(runs):
             return "pending", []
         if not runs or required - {run.name for run in runs}:
-            made = self.made(sha)  # a commit git doesn't know yet counts as new
-            if made is None or now().timestamp() - made < GRACE:
+            if (now() - self.first_seen(sha)).total_seconds() < GRACE:  # as pushed, not as made
                 return "pending", []
             if required or self.workflows():
                 return "missing", []
