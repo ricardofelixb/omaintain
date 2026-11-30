@@ -134,6 +134,16 @@ class PullRequest(StatusCase):
         self.assertEqual(self.fork()["pr"]["checks"], "none")
         self.assertEqual(notes.read_text(), before)  # the run's note is the run's alone
 
+    def test_a_check_running_on_the_first_read_does_not_hide_when_the_head_was_first_seen(self):
+        head = self.open_sync_pr()
+        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        self.gh.required = ["CI", "lint"]
+        self.gh.runs[head] = ["in_progress null CI"]
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+        self.clock += datetime.timedelta(hours=1)
+        self.gh.runs[head] = ["completed success CI"]  # lint never started
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+
     def test_a_head_a_run_noted_since_keeps_the_runs_time_over_the_reads(self):
         head = self.open_sync_pr()
         self.gh.required = ["CI"]

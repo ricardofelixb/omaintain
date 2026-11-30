@@ -49,6 +49,7 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     if not prs:
         return None
     pr = prs[0]
+    observe(job.fork.slug, pr.head)  # first seen when read, not when judge happens to ask: it may not
     try:
         runs = job.relevant(pr.head)
         state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give
