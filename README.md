@@ -65,7 +65,7 @@ are replaced by their values, each shell-quoted (write them bare, outside your o
 
 | placeholder  | value                                          |
 | ------------ | ---------------------------------------------- |
-| `{prompt}`   | the prompt file: the conflict's facts, then the instructions |
+| `{prompt}`   | the prompt file: the conflict's facts, then the instructions (and the fork conventions when on) |
 | `{checkout}` | the agent's clone                              |
 | `{fork}`     | the fork, `owner/repo`                         |
 | `{upstream}` | its parent, `owner/repo`                       |
@@ -100,6 +100,54 @@ prints its path (the panel's "Edit instructions" opens it in your editor); from 
 `instructions reset` removes it ("Reset to shipped"), and `instructions show` prints which file is in use, `shipped` or
 `user`, and what it says. An empty file counts as missing. A fork's own `AGENTS.md` is read by the agent if the
 instructions tell it to.
+
+## Recommended fork conventions
+
+An optional extra, off by default: the panel's "Recommended fork conventions" switch in the Agent section, or
+
+```sh
+omarchy-fork-maintenance set-conventions on      # or off
+```
+
+With it on, the conflict agent also follows the fork-maintenance skill shipped in `skills/fork-maintenance/SKILL.md`
+(MIT, from the fork script this plugin replaces): fork code lives in fork-owned folders behind one-line hooks, and a
+`docs/fork.md` inventory is walked after each merge. Its prompt is then the facts, the instructions, and a
+`# Fork conventions` section holding the skill, told to stop with `BLOCKED:` where the skill says to ask. With it off
+no word of the skill is in the prompt.
+
+The panel's switch also gives your everyday agents the same skill, on the machine showing the panel only:
+
+```sh
+omarchy-fork-maintenance skills install          # what the switch runs when turned on
+omarchy-fork-maintenance skills remove           # and when turned off
+omarchy-fork-maintenance skills status --json    # [{"harness", "path", "state"}]
+```
+
+`skills install` copies the skill into the user-level skill folder of each harness found here, once per folder:
+
+| harness               | folder                                     |
+| --------------------- | ------------------------------------------ |
+| Claude Code           | `~/.claude/skills/fork-maintenance/`        |
+| Codex, pi, Gemini CLI | `~/.agents/skills/fork-maintenance/`        |
+| Antigravity           | `~/.gemini/config/skills/fork-maintenance/` |
+
+Each copy is recorded with its SHA-256 in `$XDG_STATE_HOME/omarchy-fork-maintenance/skills.json`, and a copy is the
+plugin's only while it is recorded and unchanged. The states `skills status` and the panel list:
+
+| state       | meaning                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| `installed` | the plugin's copy                                                                        |
+| `yours`     | a `fork-maintenance` the plugin didn't install (a folder or a link): never written or removed |
+| `edited`    | the plugin's copy, changed by you since: left as is, and yours once the switch goes off  |
+| `absent`    | nothing there                                                                            |
+
+`skills remove` deletes the recorded copies that are unchanged and nothing else. While the switch is on, the panel
+runs `skills install` when it opens and when the widget loads (so after a plugin update): a harness installed since
+gets its copy, and unchanged copies are replaced by a newer shipped skill. A remote runner's conflict agent gets the
+conventions through its prompt; that machine's everyday agents don't get the skill.
+
+Omarchy plugins have no uninstall hook, so removing the plugin with the switch on leaves the copies: turn the switch
+off first (or run `skills remove`).
 
 ## Needs
 
@@ -184,7 +232,8 @@ its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, 
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
 6 hours), and `needsYouTotal` over all forks, the
 `cadence`, and the top-level `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
-installed), `installed` (the presets found, `id`, `name`, `path`) and `instructions` (`shipped` or `user`).
+installed), `installed` (the presets found, `id`, `name`, `path`) and `instructions` (`shipped` or `user`), and the
+top-level `conventions` (`true` while "Recommended fork conventions" is on).
 
 Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run
 per fork (a dry run writes none):
@@ -222,8 +271,8 @@ of its own, installs the timer there, turns on lingering so the timer runs while
 `sudo loginctl enable-linger <user>` line to run there), and stops this machine's timer, keeping its config. No
 credential is copied: the runner uses its own `gh` login, and its own agent's.
 
-From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`, `agents`,
-`status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
+From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`,
+`set-conventions`, `agents`, `status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
 there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
 `the runner <target> is unreachable`. "Edit instructions" copies the runner's to a file of its own under
 `$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by you only, and each saved change of that file is sent
