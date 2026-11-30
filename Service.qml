@@ -37,10 +37,24 @@ Item {
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
     property var configured: null
     readonly property var enabledSlugs: Model.enabledSlugs(configured)
-    readonly property int badgeCount: Model.badgeTotal(report, enabledSlugs)
+    // The machine that runs the maintenance (panel.json): every command below is answered by it, the engine forwarding
+    // them over ssh. Its status.json and config are not here, so the badge comes from its status, read when the panel
+    // opens and once per run interval.
+    property string runner: Model.LOCAL
+    readonly property bool remote: runner !== Model.LOCAL
+    property int remoteBadge: 0
+    property bool unreachable: false
+    property double unreachableSince: 0
+    // The machines that can run it, and the last word of choosing one.
+    property var machines: []
+    property string choosing: ""
+    property string machineNote: ""
+    property bool machineFailed: false
+    readonly property string runnerName: Model.runnerName(machines, runner)
+    readonly property int badgeCount: remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)
     property bool runStarted: false
     property bool detailedQueued: false
-    readonly property int enabledCount: enabledSlugs.length
+    readonly property int enabledCount: remote ? Model.enabledCount(forks) : enabledSlugs.length
 
     function reportPath() {
         var state = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state");
@@ -52,6 +66,18 @@ Item {
         return config + "/omarchy-fork-maintenance/config.json";
     }
 
+    function panelPath() {
+        var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
+        return config + "/omarchy-fork-maintenance/panel.json";
+    }
+
+    // The instructions override here: with a remote runner, `instructions edit` copies the runner's to it, and each
+    // change is sent back.
+    function instructionsPath() {
+        var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
+        return config + "/omarchy-fork-maintenance/fork-conflicts.md";
+    }
+
     function helperPath() {
         return decodeURIComponent(Qt.resolvedUrl("omarchy-fork-maintenance").toString().replace(/^file:\/\//, ""));
     }
@@ -60,7 +86,13 @@ Item {
         if (ready)
             return ;
         ready = true;
-        refresh();
+        refresh(remote);
+    }
+
+    onRunnerChanged: {
+        unreachable = false;
+        remoteBadge = 0;
+        refresh(true);
     }
 
     // The bar's first listing is light; the panel asks for the state of each fork, which reads GitHub. A detailed
@@ -93,9 +125,20 @@ Item {
                 cadence = Model.cadenceOf(data.cadence);
             if (data.agent !== undefined)
                 agent = data.agent;
+            if (remote && typeof data.needsYouTotal === "number")
+                remoteBadge = data.needsYouTotal;
+            unreachable = false;
             error = "";
         } catch (failure) {
-            error = String(listErrors.text || "").trim() || "Could not read the list of forks.";
+            let words = String(listErrors.text || "").trim();
+            // An unreachable runner keeps its last answer on show, grayed, with since when.
+            if (remote && Model.isUnreachable(words)) {
+                if (!unreachable)
+                    unreachableSince = Date.now();
+                unreachable = true;
+                return ;
+            }
+            error = words || "Could not read the list of forks.";
         }
     }
 
@@ -183,8 +226,31 @@ Item {
         runStarted = true;
     }
 
+    // The log is on the runner: a remote one's opens in a terminal over ssh. Model.agentLog let only plain path
+    // characters through, so ssh's joining of its words can't change it.
     function openLog(path) {
-        Quickshell.execDetached(["omarchy-launch-editor", path]);
+        if (remote && Model.validTarget(runner))
+            Quickshell.execDetached(["omarchy-launch-terminal", "ssh", "-t", "--", runner, "less", "+G", path]);
+        else if (!remote)
+            Quickshell.execDetached(["omarchy-launch-editor", path]);
+    }
+
+    function loadMachines() {
+        if (!ready || machinesProcess.running)
+            return ;
+        machinesProcess.command = [helperPath(), "machines", "--json"];
+        machinesProcess.running = true;
+    }
+
+    // `runner use` checks the machine, sets it up and moves the timer there; its last line is the answer.
+    function chooseRunner(target) {
+        if (!ready || runnerProcess.running || target === "")
+            return ;
+        choosing = target;
+        machineFailed = false;
+        machineNote = "Setting up " + target + "…";
+        runnerProcess.command = [helperPath(), "runner", "use", target];
+        runnerProcess.running = true;
     }
 
     function signIn() {
@@ -192,6 +258,121 @@ Item {
     }
 
     visible: false
+
+    FileView {
+        path: root.panelPath()
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                root.runner = Model.runnerOf(JSON.parse(text()));
+            } catch (failure) {
+                root.runner = Model.LOCAL;
+            }
+        }
+        onLoadFailed: root.runner = Model.LOCAL
+    }
+
+    // A remote runner's badge, read again once per run interval.
+    Timer {
+        interval: Math.max(1, root.cadence.runEveryHours) * 3600000
+        running: root.ready && root.remote
+        repeat: true
+        onTriggered: root.refresh(true)
+    }
+
+    FileView {
+        path: root.instructionsPath()
+        watchChanges: true
+        printErrors: false
+        onFileChanged: {
+            reload();
+            if (root.remote)
+                putTimer.restart();
+        }
+    }
+
+    // An editor saves in a burst of writes: the last one is sent.
+    Timer {
+        id: putTimer
+
+        interval: 500
+        onTriggered: {
+            if (putProcess.running) {
+                restart();
+                return ;
+            }
+            putProcess.command = ["sh", "-c", "exec \"$1\" instructions put < \"$2\"", "sh", root.helperPath(), root.instructionsPath()];
+            putProcess.running = true;
+        }
+    }
+
+    Process {
+        id: putProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            if (exitCode !== 0) {
+                root.agentNote = String(putErrors.text || "").trim() || "Could not send the instructions to " + root.runnerName + ".";
+                root.agentFailed = true;
+            } else {
+                Qt.callLater(function() { root.refresh(true) });
+            }
+        }
+
+        stderr: StdioCollector {
+            id: putErrors
+
+            waitForEnd: true
+        }
+    }
+
+    Process {
+        id: machinesProcess
+
+        running: false
+        command: []
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                try {
+                    let found = JSON.parse(text);
+                    if (Array.isArray(found))
+                        root.machines = found;
+                } catch (failure) {
+                }
+            }
+        }
+    }
+
+    Process {
+        id: runnerProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            root.machineFailed = exitCode !== 0;
+            root.machineNote = Model.lastLine(exitCode === 0 ? runnerOut.text : runnerErrors.text)
+                || (exitCode === 0 ? "" : "Could not set up " + root.choosing + ".");
+            root.choosing = "";
+            Qt.callLater(function() { root.refresh(true) });
+        }
+
+        stdout: StdioCollector {
+            id: runnerOut
+
+            waitForEnd: true
+        }
+
+        stderr: StdioCollector {
+            id: runnerErrors
+
+            waitForEnd: true
+        }
+    }
 
     FileView {
         path: root.configPath()

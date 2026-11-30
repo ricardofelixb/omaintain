@@ -226,3 +226,55 @@ function changeAnswer(exitCode, out, err) {
   }
   return { failed: false, note: "" }
 }
+
+// The machine that runs the maintenance, as panel.json names it: "local", or an ssh target the engine accepted.
+var LOCAL = "local"
+
+function validTarget(target) {
+  return /^[A-Za-z0-9_.@:\/\[\]%+][A-Za-z0-9_.@:\/\[\]%+-]*$/.test(String(target || ""))
+}
+
+function runnerOf(panel) {
+  var runner = panel && panel.runner
+  return typeof runner === "string" && runner !== LOCAL && validTarget(runner) ? runner : LOCAL
+}
+
+// The Machine section's rows: `machines --json` (this machine first), each marked when it runs the maintenance; a
+// typed ssh host that runs it is listed too. The engine's answer is untrusted, so only its strings are kept.
+function machineRows(machines, runner) {
+  var rows = (Array.isArray(machines) ? machines : []).filter(function(machine) {
+    return machine && typeof machine.name === "string" && (machine.target === LOCAL || validTarget(machine.target))
+  }).map(function(machine) {
+    return { name: machine.name, target: String(machine.target), online: machine.online === true,
+             self: machine.self === true, current: machine.target === runner }
+  })
+  if (runner !== LOCAL && !rows.some(function(row) { return row.current }))
+    rows.push({ name: runner, target: runner, online: true, self: false, current: true })
+  return rows
+}
+
+// What the runner is called: its tailnet name when listed, else what was typed; this machine by its name.
+function runnerName(machines, runner) {
+  var rows = machineRows(machines, runner)
+  for (var i = 0; i < rows.length; i++) if (rows[i].current) return rows[i].name
+  return runner === LOCAL ? "this machine" : runner
+}
+
+// The line that says which machine every view reads, or since when it can't be reached.
+function runnerText(name, unreachable, sinceMs) {
+  if (!unreachable) return "Running on " + name
+  var at = new Date(sinceMs)
+  var pad = function(n) { return (n < 10 ? "0" : "") + n }
+  return name + " unreachable since " + (isFinite(at.getTime()) ? pad(at.getHours()) + ":" + pad(at.getMinutes()) : "now")
+}
+
+// The engine's word that ssh could not reach the runner (it exits 2 with it).
+function isUnreachable(err) {
+  return /^the runner \S+ is unreachable$/m.test(String(err || ""))
+}
+
+// The last line a command said, for a one-line answer.
+function lastLine(text) {
+  var lines = String(text || "").trim().split("\n")
+  return lines[lines.length - 1].trim()
+}

@@ -32,6 +32,7 @@ Panel {
     forks.runStarted = false
     if (!opened) return
     forks.refresh(true)
+    forks.loadMachines()
     if (panelFlick) panelFlick.contentY = 0
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
@@ -146,6 +147,17 @@ Panel {
             }
           }
 
+          // Which machine every view below reads.
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            text: Model.runnerText(forks.runnerName, forks.unreachable, forks.unreachableSince)
+            color: forks.unreachable ? root.urgent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
           // The engine's words are shown as they come, never as rich text.
           Text {
             textFormat: Text.PlainText
@@ -218,7 +230,7 @@ Panel {
               required property var modelData
               width: content.width
               spacing: Style.space(8)
-              opacity: Model.switchable(modelData) ? 1 : 0.5
+              opacity: (Model.switchable(modelData) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
 
               ColumnLayout {
                 Layout.fillWidth: true
@@ -613,6 +625,90 @@ Panel {
               width: agentSection.width
               text: forks.agentNote
               color: forks.agentFailed ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
+          Column {
+            id: machineSection
+            width: parent.width
+            spacing: Style.space(4)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Machine that runs the maintenance"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Repeater {
+              model: Model.machineRows(forks.machines, forks.runner)
+
+              RowLayout {
+                id: machineRow
+                required property var modelData
+                width: machineSection.width
+                spacing: Style.space(8)
+                opacity: machineRow.modelData.online ? 1 : 0.5
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: machineRow.modelData.current ? "●" : "○"
+                  color: machineRow.modelData.current ? root.foreground : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                Button {
+                  text: machineRow.modelData.name + (machineRow.modelData.self ? " (this machine)" : "")
+                    + (machineRow.modelData.online ? "" : " · offline")
+                  bordered: machineRow.modelData.current
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: forks.choosing === ""
+                  tooltipText: machineRow.modelData.self ? "Run the maintenance here"
+                    : "Set it up on " + machineRow.modelData.target + " over ssh and run it there"
+                  onClicked: if (!machineRow.modelData.current) forks.chooseRunner(machineRow.modelData.target)
+                }
+
+                Item { Layout.fillWidth: true }
+              }
+            }
+
+            RowLayout {
+              width: machineSection.width
+              spacing: Style.space(8)
+
+              TextField {
+                id: hostField
+                Layout.fillWidth: true
+                placeholderText: "Other ssh host (user@host)"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                onAccepted: if (text.trim() !== "") forks.chooseRunner(text.trim())
+              }
+
+              Button {
+                text: "Use"
+                bordered: true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: forks.choosing === "" && hostField.text.trim() !== ""
+                tooltipText: "Set it up on this ssh host and run it there"
+                onClicked: forks.chooseRunner(hostField.text.trim())
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.machineNote !== ""
+              width: machineSection.width
+              text: forks.machineNote
+              color: forks.machineFailed ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap

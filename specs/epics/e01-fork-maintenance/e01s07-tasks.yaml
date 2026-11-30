@@ -31,12 +31,12 @@ tasks:
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: Live machine list starts with this machine
     verify: ./omarchy-fork-maintenance machines --json | jq -e '.[0].self == true and all(has("target") and has("online"))'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
