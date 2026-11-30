@@ -494,7 +494,8 @@ Item {
     }
 
     function canSync(slug) {
-        return ready && syncingSlug === "" && !syncProcess.running
+        // The run reads saved settings; it must not act on a setting the user tried to change.
+        return ready && syncingSlug === "" && !syncProcess.running && !settingPending && !settingFailed
             && !(slug in switches) && Model.forkOf(savedForks, slug).enabled;
     }
 
