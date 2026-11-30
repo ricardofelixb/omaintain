@@ -19,6 +19,9 @@ Accepted limits:
 - PRs whose head carries a claim commit (the agent's) are e01s05; until then every sync PR follows the rules below.
 - The once-a-day stamp of forks.py is dropped: every run tends every switched-on fork, since each step is safe to
   repeat and merges land sooner.
+- A push to the default branch in the instant between the engine's last look at it and `gh pr merge` merges without
+  its checks having run on that commit: the same as GitHub's own merge on any repo without "require branches to be
+  up to date". The merge commit still holds both sides, and the fork's own CI runs on the default branch afterwards.
 
 ## 3. Context
 
