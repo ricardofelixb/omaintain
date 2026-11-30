@@ -94,6 +94,8 @@ class FakeGh:
         pr = found[0]
         origin, git = self.case.origin, self.case.git
         base, head = self.case.tip(pr["base"]), self.case.tip(pr["head"])
+        if "--match-head-commit" in args and args[args.index("--match-head-commit") + 1] != head:
+            return 1, "Head branch was modified. Review and try the merge again."
         tree = git("rev-parse", f"{head}^{{tree}}", cwd=origin)
         merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", f"Merge pull request #{pr['number']}", cwd=origin)
         git("update-ref", f"refs/heads/{pr['base']}", merge, cwd=origin)
@@ -114,8 +116,9 @@ class FakeGh:
                 return 1, "gh: Branch not protected (HTTP 404)"
             return 0, "\n".join(self.required)
         sha = endpoint.split("/commits/")[1].split("/")[0]
-        if endpoint.endswith("/status"):
-            return 0, "\n".join(self.statuses.get(sha, []))
+        if endpoint.split("?")[0].endswith("/status"):
+            lines = self.statuses.get(sha, [])
+            return 0, "\n".join(lines if "--paginate" in args else lines[:30])  # a page holds 30
         runs = self.runs.get(sha, self.default_runs)
         return 0, "\n".join(f"{number} {run}" for number, run in enumerate(runs, 1))  # a later run has a higher id
 

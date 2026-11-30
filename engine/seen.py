@@ -1,0 +1,49 @@
+"""When this machine first saw each fork's sync branch at its present commit.
+
+GitHub doesn't say when a branch was pushed, and a commit's own date says when it was made, not when it was pushed.
+So the engine notes the commit it pushed, or the one it found there, and when: the branch has gone that long without
+a push for as long as it is still at that commit. Per machine and only a note: with none, the branch counts as pushed
+at the first sighting, which makes upstream's news wait, never hurries them."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import tempfile
+from typing import Dict, Optional
+
+from engine import config
+
+
+def path() -> str:
+    return os.path.join(config.state_dir(), "sync-branches.json")
+
+
+def load() -> Dict[str, Dict[str, str]]:
+    try:
+        with open(path()) as f:
+            notes = json.load(f)
+        return {k: v for k, v in notes.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def since(slug: str, sha: str) -> Optional[datetime.datetime]:
+    """When the branch was first seen at sha; None when it wasn't, or was seen at another commit since."""
+    note = load().get(slug, {})
+    try:
+        return datetime.datetime.fromisoformat(note["at"]) if note.get("sha") == sha else None
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def note(slug: str, sha: str, when: datetime.datetime) -> None:
+    """Remember that the fork's branch is at sha as of `when`. Raises OSError when it can't be written."""
+    notes = load()
+    notes[slug] = {"sha": sha, "at": when.isoformat()}
+    os.makedirs(config.state_dir(), exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".seen-", dir=config.state_dir())
+    with os.fdopen(fd, "w") as f:
+        json.dump(notes, f)
+    os.replace(temp, path())

@@ -25,7 +25,7 @@ import tempfile
 import time
 from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from engine import config, github
+from engine import config, github, seen
 
 BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
@@ -151,13 +151,13 @@ class Job:
         news = int(self.must("rev-list", "--count", f"{base}..{theirs}"))
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
-        if not news or not self.due():  # a branch left by a closed PR waits for the week too
+        if (not live or not self.prs()) and (not news or not self.due()):  # a branch left by a closed PR waits for the week too
             return self.log("nothing to sync")
         held = live and self.held(tip)
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if held and other == theirs:  # a branch pushed within the week keeps its checks
-                if not self.is_ancestor(theirs, "HEAD"):
+                if news and not self.is_ancestor(theirs, "HEAD"):
                     self.log("new upstream commits wait for the weekly sync")
                 break
             if not self.is_ancestor(other, "HEAD") and not self.merge_in(other):
@@ -166,14 +166,27 @@ class Job:
             if not live and self.prs():  # another machine opened its PR since the first look: its branch stays as it is
                 return self.log("nothing to sync")
             self.push_branch(base if held else "")
-        self.open_pr(news)
+        if news:
+            self.open_pr(news)
+        elif self.rev("HEAD") == tip:
+            self.log("nothing to sync")
 
     def held(self, tip: str) -> bool:
-        """Whether the open sync branch, at tip, was pushed less than SYNC_EVERY days ago: upstream's news wait for
-        the weekly sync, so that its checks aren't restarted every run."""
-        made = self.made(tip)
-        when = datetime.datetime.fromtimestamp(made or 0, datetime.timezone.utc)
-        return made is not None and days_since(when) < SYNC_EVERY
+        """Whether the open sync branch, at tip, was pushed less than SYNC_EVERY days ago, as far as this machine
+        saw: upstream's news wait for the weekly sync, so that its checks aren't restarted every run."""
+        first = seen.since(self.fork.slug, tip)
+        if first is None:
+            first = now()
+            self.note(tip, first)
+        return days_since(first) < SYNC_EVERY
+
+    def note(self, sha: str, when: datetime.datetime) -> None:
+        if self.dry:
+            return
+        try:
+            seen.note(self.fork.slug, sha, when)
+        except OSError as error:
+            self.warn(f"can't note when {BRANCH} was pushed: {error}")
 
     def merge_in(self, other: str) -> bool:
         """Merge a ref in with a merge commit. False, after a warning naming the files and an abort, on a conflict."""
@@ -205,6 +218,7 @@ class Job:
             return self.log(f"would push {BRANCH}")
         code, out = self.git("push", "-q", "origin", f"{BRANCH}:refs/heads/{BRANCH}")
         if code == 0:
+            self.note(self.rev("HEAD"), now())
             return self.log(f"pushed {BRANCH}")
         self.git("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
         if not self.is_ancestor(needs or f"upstream/{self.theirs}", f"origin/{BRANCH}"):
@@ -247,10 +261,11 @@ class Job:
                 self.retitle(pr.number)
             if not self.rev(pr.head):  # pushed after this run fetched
                 self.must("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
-            self.settle(pr.number, *self.checks(pr.head))
+            self.settle(pr, *self.checks(pr.head))
 
-    def settle(self, number: int, state: str, failed: List[str]) -> None:
-        """Merge the PR whose checks passed; say why the others wait."""
+    def settle(self, pr: PR, state: str, failed: List[str]) -> None:
+        """Merge the PR whose checks passed, but only at the head they passed at; say why the others wait."""
+        number = pr.number
         if state == "failed":
             self.warn(f"sync PR #{number} checks failed: {', '.join(failed)}")
         elif state == "missing":
@@ -261,10 +276,14 @@ class Job:
         elif self.dry:
             self.log(f"would merge PR #{number}")
         else:
-            code, out = github.gh(self.fork.slug, "pr", "merge", str(number), "--merge", "--delete-branch")
+            args = ("pr", "merge", str(number), "--merge", "--delete-branch", "--match-head-commit", pr.head)
+            code, out = github.gh(self.fork.slug, *args)
             if code == 0:
-                self.log(f"merged PR #{number}")
-            elif any(open_pr.number == number for open_pr in self.prs()):  # else another machine merged it first
+                return self.log(f"merged PR #{number}")
+            still = [open_pr for open_pr in self.prs() if open_pr.number == number]  # else merged by another machine
+            if still and still[0].head != pr.head:
+                self.log(f"sync PR #{number} moved on while its checks were read; the next run reads the new ones")
+            elif still:
                 raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
 
     def retitle(self, number: int) -> None:
@@ -307,7 +326,8 @@ class Job:
         check that way."""
         slug = self.fork.slug
         jq = r'.statuses[] | "\(.state) \(.context)"'
-        code, posted = github.gh(slug, "api", f"repos/{slug}/commits/{sha}/status", "--jq", jq)
+        endpoint = f"repos/{slug}/commits/{sha}/status?per_page=100"
+        code, posted = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq)
         if code:
             raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}")
         as_run = {"success": ("completed", "success"), "pending": ("in_progress", "null")}

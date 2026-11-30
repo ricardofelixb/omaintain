@@ -3,6 +3,7 @@
 # pyright: basic
 
 import datetime
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,8 @@ FAR = datetime.datetime(2031, 1, 5, tzinfo=UTC)  # long after any commit these t
 
 class Merge(SyncCase):
     def open_sync_pr(self):
-        """A sync PR with upstream's first news in it; returns its head."""
+        """A sync PR with upstream's first news in it, pushed now; returns its head."""
+        self.advance(0)
         self.commit_to(self.upstream, "a.txt", "1")
         self.assertEqual(self.run_forks(), [])
         return self.tip("sync/upstream")
@@ -32,6 +34,9 @@ class Merge(SyncCase):
 
     def merges(self):
         return [c for c in self.gh.calls if c[:2] == ("pr", "merge")]
+
+    def merge_call(self, head):
+        return ("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)
 
     def edits(self):
         return [c for c in self.gh.calls if c[:2] == ("pr", "edit")]
@@ -45,7 +50,7 @@ class Merge(SyncCase):
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI", "completed skipped Docs", "completed neutral Lint"]
         self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch")])
+        self.assertEqual(self.merges(), [self.merge_call(head)])
         self.assertEqual(self.git("show", "main:a.txt", cwd=self.origin), "1")
         self.assertEqual(len(self.merge_parents("main")), 3)  # a merge commit
         self.assertFalse(self.has_branch("sync/upstream"))
@@ -118,6 +123,24 @@ class Merge(SyncCase):
             warnings = self.run_forks()
         self.assertEqual(warnings, ["me/app: merge of sync PR #1 failed (exit 1): Pull request is not mergeable"])
 
+    def test_a_head_pushed_after_its_checks_were_read_is_not_merged(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI"]
+        real = self.gh.__call__
+        pushed = []
+
+        def raced(slug, *args):
+            if args[:2] == ("pr", "merge") and not pushed:
+                pushed.append(self.commit_to(self.origin, "c.txt", "3", branch="sync/upstream"))  # checks not run yet
+            return real(slug, *args)
+
+        with mock.patch.object(github, "gh", raced):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges()[0][-2:], ("--match-head-commit", head))
+        self.assertEqual((len(self.gh.prs), self.tip("sync/upstream")), (1, pushed[0]))
+        self.assertFalse(self.has_commit(self.tip("main"), pushed[0]))
+        self.assertTrue(any("sync PR #1 moved on while its checks were read" in line for line in self.said))
+
     def test_a_dry_run_only_says_it_would_merge(self):
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI"]
@@ -158,7 +181,7 @@ class Merge(SyncCase):
         self.assertIn("me/app: sync PR #1 waits for its checks", self.said)
         self.gh.runs[head] = ["completed success Fast checks"]
         self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch")])
+        self.assertEqual(self.merges(), [self.merge_call(head)])
 
     def test_a_branch_without_protection_counts_every_check_run(self):
         head = self.open_sync_pr()  # the protection read answers 404
@@ -198,6 +221,14 @@ class Merge(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.merges(), [])
         self.gh.statuses[head] = ["success ci/external"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_required_commit_status_beyond_the_first_page_counts(self):
+        self.gh.required = ["ci/external"]
+        head = self.open_sync_pr()
+        self.gh.runs[head] = []
+        self.gh.statuses[head] = [f"success bot/{n}" for n in range(40)] + ["success ci/external"]
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(len(self.merges()), 1)
 
@@ -269,6 +300,31 @@ class Merge(SyncCase):
         self.assertEqual([self.has_commit(tip, sha) for sha in (head, mine, news)], [True, True, False])
         self.assertEqual(len(self.gh.prs), 1)
 
+    def test_a_branch_dated_long_ago_but_pushed_now_still_waits_the_week(self):
+        head = self.open_sync_pr()
+        long_ago = {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2020-01-01T00:00:00Z"}
+        with mock.patch.dict(os.environ, long_ago):
+            old = self.commit_to(self.origin, "c.txt", "3", branch="sync/upstream")  # pushed now, made in 2020
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.advance(1)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tip("sync/upstream"), old)
+        self.assertFalse(self.has_commit(old, news))
+        self.advance(8)  # a week after it was first seen
+        self.assertEqual(self.run_forks(), [])
+        self.assertTrue(self.has_commit(self.tip("sync/upstream"), news))
+        self.assertTrue(self.has_commit(self.tip("sync/upstream"), head))
+
+    def test_the_forks_commit_reaches_the_open_pr_when_upstream_has_no_news_for_it(self):
+        head = self.open_sync_pr()
+        self.merge_upstream_into_main()  # the user did it by hand: no news left
+        mine = self.commit_to(self.origin, "c.txt", "3")
+        self.advance(1)
+        self.assertEqual(self.run_forks(), [])
+        tip = self.tip("sync/upstream")
+        self.assertTrue(self.has_commit(tip, mine) and self.has_commit(tip, head))
+        self.assertEqual((self.merges(), len(self.gh.prs)), ([], 1))  # the new head waits for its own checks
+
     def test_a_week_old_open_pr_is_brought_up_to_date_on_the_same_pr(self):
         first = self.open_sync_pr()
         refs = self.refs()
@@ -295,6 +351,14 @@ class Merge(SyncCase):
             self.assertEqual(self.run_forks(), [])
         self.assertTrue(self.has_commit(self.tip("sync/upstream"), mine))
         self.assertIn("me/app: sync/upstream was pushed by another machine", self.said)
+
+    def merge_upstream_into_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            self.git("clone", "-q", "-b", "main", str(self.origin), str(work), cwd=Path(tmp))
+            self.git("fetch", "-q", str(self.upstream), "main", cwd=work)
+            self.git("merge", "-q", "--no-ff", "-m", "by hand", "FETCH_HEAD", cwd=work)
+            self.git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
 
     def other_machine_merges(self, sha):
         with tempfile.TemporaryDirectory() as tmp:
