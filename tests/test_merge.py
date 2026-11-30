@@ -128,12 +128,12 @@ class Merge(SyncCase):
     def test_a_pr_from_another_repo_or_into_another_branch_is_never_merged(self):
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI"]
-        self.gh.cross_repo = [1]
-        self.assertEqual(self.run_forks(), [])
+        self.gh.cross_repo = [1]  # dry, so that the engine opens no PR of its own in its place
+        self.assertEqual(self.run_forks(dry=True), [])
         self.gh.cross_repo = []
         self.gh.prs[0]["base"] = "release"
-        self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.run_forks(dry=True), [])
+        self.assertNotIn("me/app: would merge PR #1", self.said)
 
     # -- which checks count
 

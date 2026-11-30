@@ -1,10 +1,18 @@
-"""The weekly upstream sync of each switched-on fork, carried over from the orchestrator's maintenance/forks.py.
+"""The upstream sync of each switched-on fork, carried over from the orchestrator's maintenance/forks.py.
 
 A fork is tended in a throwaway clone with `origin` the fork and `upstream` its parent. When upstream's default
 branch has commits the fork's lacks and the last sync PR was merged SYNC_EVERY or more UTC dates ago (GitHub says
 when, so every machine agrees; a fork that never synced is due), upstream is merged onto `sync/upstream` with a merge
-commit, never a rebase or a force push, and one PR titled TITLE is opened. An open sync PR is left as it is. Every
-step is safe to repeat, and safe to race another machine on: GitHub is the lock."""
+commit, never a rebase or a force push, and one PR titled TITLE is opened.
+
+An open sync PR is merged, with a merge commit, once its checks passed. A push restarts a PR's checks and upstream
+lands many commits a day, so the PR merges as pushed: upstream's news go onto an open branch only once it has gone
+SYNC_EVERY days without a push, while the fork's own new commits go on at once, since the PR can't merge as the fork
+is without them. The checks that count are the ones the default branch's protection requires, when it requires any:
+a slow or flaky job that isn't required runs and shows, but holds nothing up. Without required checks every check run
+counts. A workflow GitHub turned off is a warning.
+
+Every step is safe to repeat, and safe to race another machine on: GitHub is the lock."""
 
 from __future__ import annotations
 
@@ -15,7 +23,7 @@ import re
 import shutil
 import tempfile
 import time
-from typing import Callable, Dict, List, NamedTuple, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from engine import config, github
 
@@ -23,6 +31,9 @@ BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
 SYNC_EVERY = 7  # UTC dates between upstream syncs: a run earlier in the day than the last merge still waits
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
+GRACE = 900  # seconds a commit may go without check runs before having none counts as passing
+OFF = {"disabled_fork", "disabled_inactivity"}  # a workflow's states when GitHub turned it off
 STALE = 24 * 3600  # seconds after which a clone left by a killed run is removed
 NOBODY = {
     "GIT_AUTHOR_NAME": "omarchy-fork-maintenance",
@@ -35,6 +46,18 @@ NOBODY = {
 class Fork(NamedTuple):
     slug: str  # owner/repo of origin
     parent: str  # owner/repo of upstream
+
+
+class PR(NamedTuple):
+    number: int
+    head: str  # the commit its branch is at
+    title: str
+
+
+class Run(NamedTuple):
+    status: str
+    conclusion: str
+    name: str
 
 
 class Failed(Exception):
@@ -60,6 +83,7 @@ class Job:
         self.base = ""  # the fork's default branch
         self.theirs = ""  # upstream's
         self.identity: Dict[str, str] = {}
+        self.required_checks: Optional[Set[str]] = None  # read once, when first needed
 
     def log(self, line: str) -> None:
         self.say(f"{self.fork.slug}: {line}")
@@ -84,11 +108,25 @@ class Job:
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return self.git("merge-base", "--is-ancestor", ancestor, descendant)[0] == 0
 
+    def made(self, sha: str) -> Optional[int]:
+        """When a commit was made, in epoch seconds; None when git doesn't know it."""
+        when = self.git("show", "-s", "--format=%ct", sha)[1]
+        return int(when) if when.isdigit() else None
+
     def tend(self) -> None:
+        """Each step on its own, so that one going wrong holds up none of the others; a warning said once."""
         try:
-            self.sync()
+            self.prepare()
         except Failed as error:
-            self.warn(str(error))
+            return self.warn(str(error))
+        said: Set[str] = set()
+        for step in (self.actions, self.sync, self.merge):
+            try:
+                step()
+            except Failed as error:
+                if str(error) not in said:
+                    said.add(str(error))
+                    self.warn(str(error))
 
     def default_of(self, remote: str) -> str:
         code, out = self.git("ls-remote", "--symref", remote, "HEAD")
@@ -109,24 +147,32 @@ class Job:
         self.must("fetch", "-q", "--no-tags", "upstream", f"+refs/heads/{self.theirs}:refs/remotes/upstream/{self.theirs}")
 
     def sync(self) -> None:
-        if self.prs():
-            return self.log("nothing to sync")  # an open PR is left as it is
-        self.prepare()
         base, theirs, mine = f"origin/{self.base}", f"upstream/{self.theirs}", f"origin/{BRANCH}"
         news = int(self.must("rev-list", "--count", f"{base}..{theirs}"))
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
         if not news or not self.due():  # a branch left by a closed PR waits for the week too
             return self.log("nothing to sync")
+        held = live and self.held(tip)
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
+            if held and other == theirs:  # a branch pushed within the week keeps its checks
+                if not self.is_ancestor(theirs, "HEAD"):
+                    self.log("new upstream commits wait for the weekly sync")
+                break
             if not self.is_ancestor(other, "HEAD") and not self.merge_in(other):
                 return
         if self.rev("HEAD") != tip:
-            if self.prs():  # another machine opened its PR since the first look: its branch stays as it is
+            if not live and self.prs():  # another machine opened its PR since the first look: its branch stays as it is
                 return self.log("nothing to sync")
-            self.push_branch()
+            self.push_branch(base if held else "")
         self.open_pr(news)
+
+    def held(self, tip: str) -> bool:
+        """Whether the open sync branch, at tip, was pushed less than SYNC_EVERY days ago: upstream's news wait for
+        the weekly sync, so that its checks aren't restarted every run."""
+        made = self.made(tip)
+        return made is not None and days_since(datetime.datetime.fromtimestamp(made, datetime.timezone.utc)) < SYNC_EVERY
 
     def merge_in(self, other: str) -> bool:
         """Merge a ref in with a merge commit. False, after a warning naming the files and an abort, on a conflict."""
@@ -151,25 +197,30 @@ class Job:
             raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
         return not merged or days_since(max(merged)) >= SYNC_EVERY
 
-    def push_branch(self) -> None:
+    def push_branch(self, needs: str = "") -> None:
         """Push the branch, never forced. When another machine pushed its own first, its branch is as good as long
-        as it has upstream's tip."""
+        as it has what this push brings: `needs`, upstream's tip unless said."""
         if self.dry:
             return self.log(f"would push {BRANCH}")
         code, out = self.git("push", "-q", "origin", f"{BRANCH}:refs/heads/{BRANCH}")
         if code == 0:
             return self.log(f"pushed {BRANCH}")
         self.git("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
-        if not self.is_ancestor(f"upstream/{self.theirs}", f"origin/{BRANCH}"):
+        if not self.is_ancestor(needs or f"upstream/{self.theirs}", f"origin/{BRANCH}"):
             raise Failed(f"push of {BRANCH} failed (exit {code}): {github.last(out)}")
         self.log(f"{BRANCH} was pushed by another machine")
 
-    def prs(self) -> List[int]:
-        """The numbers of the open sync PRs."""
-        code, out = github.gh(self.fork.slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", "number,title", json_out=True)
+    def prs(self) -> List[PR]:
+        """The open sync PRs: from this repo's own branch, into its default branch."""
+        fields = "number,headRefOid,title,baseRefName,isCrossRepository"
+        code, out = github.gh(self.fork.slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", fields, json_out=True)
         try:
-            return [int(pr["number"]) for pr in json.loads(out)]
-        except (ValueError, KeyError, TypeError):
+            return [
+                PR(int(pr["number"]), str(pr["headRefOid"]), str(pr.get("title", TITLE)))
+                for pr in json.loads(out)
+                if not pr.get("isCrossRepository") and pr.get("baseRefName", self.base) == self.base
+            ]
+        except (ValueError, KeyError, TypeError, AttributeError):
             raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
 
     def open_pr(self, news: int) -> None:
@@ -177,7 +228,10 @@ class Job:
             return  # another machine opened it first
         if self.dry:
             return self.log(f'would open PR "{TITLE}" into {self.base}')
-        body = f"Merges the {news} new commits of upstream's {self.theirs} into {self.base}."
+        body = (
+            f"Merges the {news} new commits of upstream's {self.theirs} into {self.base}. "
+            "omarchy-fork-maintenance merges this PR once its checks pass."
+        )
         args = ["--head", BRANCH, "--base", self.base, "--title", TITLE, "--body", body]
         code, out = github.gh(self.fork.slug, "pr", "create", *args)
         if code == 0:
@@ -185,6 +239,118 @@ class Job:
             self.log(f"opened PR {urls[0] if urls else ''}".rstrip())
         elif not self.prs():  # else another machine opened it first
             raise Failed(f"gh pr create failed (exit {code}): {github.last(out)}")
+
+    def merge(self) -> None:
+        for pr in self.prs():
+            number = pr.number
+            if pr.title != TITLE:
+                self.retitle(number)
+            if not self.rev(pr.head):  # pushed after this run fetched
+                self.must("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
+            state, failed = self.checks(pr.head)
+            if state == "failed":
+                self.warn(f"sync PR #{number} checks failed: {', '.join(failed)}")
+            elif state == "missing":
+                ran = "its required checks didn't all run" if self.required() else "no checks ran, though it has workflows"
+                self.warn(f"sync PR #{number}: {ran}")
+            elif state == "pending":
+                self.log(f"sync PR #{number} waits for its checks")
+            elif self.dry:
+                self.log(f"would merge PR #{number}")
+            else:
+                code, out = github.gh(self.fork.slug, "pr", "merge", str(number), "--merge", "--delete-branch")
+                if code == 0:
+                    self.log(f"merged PR #{number}")
+                elif any(open_pr.number == number for open_pr in self.prs()):  # else another machine merged it first
+                    raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
+
+    def retitle(self, number: int) -> None:
+        """The sync PR's title is what the repo's title check accepts, whatever an older copy set."""
+        if self.dry:
+            return self.log(f'would set the title of sync PR #{number} to "{TITLE}"')
+        code, out = github.gh(self.fork.slug, "pr", "edit", str(number), "--title", TITLE)
+        if code:
+            raise Failed(f"setting the title of sync PR #{number} failed (exit {code}): {github.last(out)}")
+
+    def required(self) -> Set[str]:
+        """The checks the default branch's protection requires; none when it has no protection (a 404)."""
+        if self.required_checks is None:
+            slug = self.fork.slug
+            endpoint = f"repos/{slug}/branches/{self.base}/protection/required_status_checks"
+            code, out = github.gh(slug, "api", endpoint, "--jq", ".contexts // [] | .[]")
+            if code and "HTTP 404" not in out:
+                raise Failed(f"reading the required checks of {self.base} failed (exit {code}): {github.last(out)}")
+            self.required_checks = set() if code else {line.strip() for line in out.splitlines() if line.strip()}
+        return self.required_checks
+
+    def checks(self, sha: str) -> Tuple[str, List[str]]:
+        """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit: the
+        required checks when the default branch requires some, else every check run, a check that ran again counting
+        by its newest run. A required check that never started, or no run at all in a repo with workflows, is
+        'missing' once the commit is old enough that it would have started: Actions is off, or no workflow checks it.
+        In a repo without workflows, no runs pass."""
+        slug = self.fork.slug
+        code, out = github.gh(
+            slug,
+            "api",
+            "--paginate",
+            f"repos/{slug}/commits/{sha}/check-runs?per_page=100",
+            "--jq",
+            r'.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.name)"',
+        )
+        if code:
+            raise Failed(f"reading the check runs of {sha[:7]} failed (exit {code}): {github.last(out)}")
+        newest: Dict[str, Tuple[int, Run]] = {}  # as `gh pr checks` has it
+        for number, line in enumerate(out.splitlines()):
+            ident, status, conclusion, name = (line.strip().split(" ", 3) + ["", "", ""])[:4]
+            key = name or f"\0{number}"  # a run without a name stands alone
+            if ident.isdigit() and (key not in newest or int(ident) > newest[key][0]):
+                newest[key] = (int(ident), Run(status, conclusion, name))
+        runs = [run for _, run in newest.values()]
+        required = self.required()
+        if required:
+            # a required context may be a commit status, from an integration that posts those: the latest per context
+            code, posted = github.gh(
+                slug, "api", f"repos/{slug}/commits/{sha}/status", "--jq", r'.statuses[] | "\(.state) \(.context)"'
+            )
+            if code:
+                raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}")
+            status = {"success": ("completed", "success"), "pending": ("in_progress", "null")}
+            contexts = (line.partition(" ") for line in posted.splitlines() if line.strip())
+            runs = [run for run in runs if run.name in required] + [
+                Run(*status.get(state, ("completed", "failure")), context) for state, _, context in contexts if context in required
+            ]
+        done = [run for run in runs if run.status == "completed"]
+        failed = [run.name or "a check" for run in done if run.conclusion not in PASSED]
+        if failed:
+            return "failed", failed
+        if len(done) < len(runs):
+            return "pending", []
+        if not runs or required - {run.name for run in runs}:
+            made = self.made(sha)  # a commit git doesn't know yet counts as new
+            if made is None or now().timestamp() - made < GRACE:
+                return "pending", []
+            if required or self.workflows():
+                return "missing", []
+        return "passed", []
+
+    def workflows(self) -> int:
+        slug = self.fork.slug
+        code, out = github.gh(slug, "api", f"repos/{slug}/actions/workflows", "--jq", ".total_count")
+        if code or not out.strip().isdigit():
+            raise Failed(f"reading the workflows of {slug} failed (exit {code}): {github.last(out)}")
+        return int(out.strip())
+
+    def actions(self) -> None:
+        """A fork's Actions stay off until enabled on GitHub: then no check runs, and nothing merges."""
+        slug = self.fork.slug
+        jq = r'.workflows[] | "\(.state) \(.name)"'
+        code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/actions/workflows?per_page=100", "--jq", jq)
+        if code:
+            raise Failed(f"reading the workflows of {slug} failed (exit {code}): {github.last(out)}")
+        off = [name for state, _, name in (line.partition(" ") for line in out.splitlines()) if state in OFF]
+        if off:
+            self.warn(f"GitHub turned off its workflows ({', '.join(off[:3])}): enable Actions on {slug}")
 
 
 def clear_stale(root: str) -> None:

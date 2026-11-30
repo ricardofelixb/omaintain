@@ -251,7 +251,7 @@ class Sync(SyncCase):
         self.said.clear()
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.refs(), len(self.creates()), len(self.gh.prs)), (before, 1, 1))
-        self.assertEqual(self.said, ["me/app: nothing to sync"])
+        self.assertEqual(self.said, ["me/app: sync PR #1 waits for its checks"])
 
     def test_a_fork_without_news_is_left_alone(self):
         self.assertEqual(self.run_forks(), [])
@@ -411,7 +411,13 @@ class Sync(SyncCase):
         self.commit_to(self.upstream, "a.txt", "1")
         self.gh.down = True
         before = self.refs()
-        self.assertEqual(self.run_forks(), ["me/app: gh pr list failed (exit 127): gh: command not found"])
+        self.assertEqual(
+            self.run_forks(),  # each step says what it couldn't read, once
+            [
+                "me/app: reading the workflows of me/app failed (exit 127): gh: command not found",
+                "me/app: gh pr list failed (exit 127): gh: command not found",
+            ],
+        )
         self.assertEqual(self.refs(), before)
 
     def test_gh_output_is_shown_without_tokens(self):
@@ -419,9 +425,9 @@ class Sync(SyncCase):
         down = lambda slug, *args, **kwargs: (1, f"HTTP 401 for {TOKEN}")  # noqa: E731
         with mock.patch.object(github, "gh", down):
             warnings = self.run_forks()
-        self.assertEqual(len(warnings), 1)
+        self.assertTrue(warnings)
         self.assertNotIn(TOKEN, " ".join(self.said + warnings))
-        self.assertIn("[redacted]", warnings[0])
+        self.assertTrue(all("[redacted]" in warning for warning in warnings), warnings)
 
     def test_a_fork_that_is_gone_from_the_account_or_has_no_parent_is_a_warning(self):
         config.set_enabled("me/gone", True)
