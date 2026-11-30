@@ -359,7 +359,7 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
         os.unlink(done)
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{int(time.time())}")
     found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit)
-    return {**state["run"], **found, "done": done, "log": log, "agent": preset.name}
+    return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
 
 
 def git(where: str, *args: str) -> Tuple[int, str]:

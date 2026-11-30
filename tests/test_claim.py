@@ -509,7 +509,7 @@ class ReviewClaim(ClaimCase):
         worktree = self.agent_dir() / "me-app.review"
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree), head)
         self.assertEqual(self.spawned[1][1]["cwd"], str(worktree))
-        self.assertIn("me/app: review round 1 of 3 started with Claude Code", self.said)
+        self.assertIn("me/app: review round 1 of 3 started with Claude Code (default model, default effort)", self.said)
         self.verdict("**VERDICT: clean**\n")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.readies(), [("pr", "ready", "1")])
@@ -530,7 +530,7 @@ class ReviewClaim(ClaimCase):
         fixed = self.commit_to(self.origin, "banner.txt", "the fork's banner\n", branch="sync/upstream")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.loop()["phase"], self.loop()["reviewed"], len(self.spawned)), ("reviewing", fixed, 4))
-        self.assertIn("me/app: review round 2 of 3 started with Claude Code", self.said)
+        self.assertIn("me/app: review round 2 of 3 started with Claude Code (default model, default effort)", self.said)
         self.assertIn("1. README lost the fork's banner", (self.agent_dir() / "me-app.review.prompt.md").read_text())
 
     def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
