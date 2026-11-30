@@ -226,7 +226,8 @@ From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cad
 `status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
 there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
 `the runner <target> is unreachable`. "Edit instructions" copies the runner's to your local override, and each saved
-change is sent back. The bar badge of a remote runner is read when the panel opens and once per run interval.
+change is sent back; this machine's own instructions wait in `fork-conflicts.here.md` and come back when you choose
+this machine again. The bar badge of a remote runner is read when the panel opens and once per run interval.
 
 ## Development
 
