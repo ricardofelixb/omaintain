@@ -74,7 +74,7 @@ class Schedule(SyncCase):
     def test_the_copy_it_installs_runs_without_the_checkout(self):
         self.main("enable", "me/app")
         names = sorted(p.name for p in self.copy.iterdir())
-        self.assertEqual(names, ["VERSION", "engine", "omarchy-fork-maintenance"])
+        self.assertEqual(names, ["VERSION", "engine", "omarchy-fork-maintenance", "prompts"])
         self.assertTrue(os.access(self.copy / "omarchy-fork-maintenance", os.X_OK))
         self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
         self.assertEqual(sorted(p.name for p in (self.copy / "engine").glob("*.py")), sorted(p.name for p in (ROOT / "engine").glob("*.py")))

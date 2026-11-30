@@ -253,6 +253,32 @@ Panel {
                   elide: Text.ElideRight
                 }
 
+                RowLayout {
+                  visible: Model.agentText(forkRow.modelData) !== ""
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: Model.agentText(forkRow.modelData)
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+
+                  Button {
+                    visible: Model.agentLog(forkRow.modelData) !== ""
+                    text: "Open log"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    tooltipText: "Opens what the agent wrote, in your editor"
+                    onClicked: forks.openLog(Model.agentLog(forkRow.modelData))
+                  }
+                }
+
                 Button {
                   visible: forkRow.modelData.enabled && forkRow.modelData.needsYou !== undefined
                   text: forkRow.modelData.enabled ? Model.prText(forkRow.modelData.pr) : ""

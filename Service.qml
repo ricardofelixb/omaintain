@@ -158,6 +158,10 @@ Item {
         runStarted = true;
     }
 
+    function openLog(path) {
+        Quickshell.execDetached(["omarchy-launch-editor", path]);
+    }
+
     function signIn() {
         Quickshell.execDetached(["omarchy-launch-terminal", "gh", "auth", "login"]);
     }

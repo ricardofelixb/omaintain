@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, github, sync
+from engine import agents, config, github, sync
 from support import load_entry
 from support import listed as repo_entry
 
@@ -42,6 +42,7 @@ class FakeGh:
         self.pushes = []  # when GitHub's events say the sync branch was pushed, as it prints them
         self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
         self.checks_down = False  # reading the checks of a commit fails
+        self.claims_down = False  # looking for a claim among a branch's commits fails
         self.behind = 0  # how many commits upstream has that the fork lacks; None when the compare fails
         self.races = False  # another machine opens the PR first
         self.down = False
@@ -65,6 +66,8 @@ class FakeGh:
                     "head": args[args.index("--head") + 1],
                     "base": args[args.index("--base") + 1],
                     "title": args[args.index("--title") + 1],
+                    "draft": "--draft" in args,
+                    "body": args[args.index("--body") + 1] if "--body" in args else "",
                 }
             )
             if self.races:
@@ -74,6 +77,11 @@ class FakeGh:
             for pr in self.prs:
                 if pr["number"] == int(args[2]):
                     pr["title"] = args[args.index("--title") + 1]
+            return 0, ""
+        if args[:2] == ("pr", "ready"):
+            for pr in self.prs:
+                if pr["number"] == int(args[2]):
+                    pr["draft"] = False
             return 0, ""
         if args[:2] == ("pr", "merge"):
             return self.merge(args)
@@ -97,6 +105,8 @@ class FakeGh:
         if not found:
             return 1, f"Pull request #{args[2]} is already merged"
         pr = found[0]
+        if pr.get("draft"):
+            return 1, "Pull request is still a draft"
         origin, git = self.case.origin, self.case.git
         base, head = self.case.tip(pr["base"]), self.case.tip(pr["head"])
         if "--match-head-commit" in args and args[args.index("--match-head-commit") + 1] != head:
@@ -112,6 +122,14 @@ class FakeGh:
 
     def api(self, args):
         endpoint = next(a for a in args if a.startswith("repos/"))
+        if "/compare/" in endpoint and ".commits" in args[args.index("--jq") + 1]:  # the claims among a branch's commits
+            if self.claims_down:
+                return 1, "gh: Server Error (HTTP 502)"
+            base, head = endpoint.split("/compare/")[1].split("...")
+            log = self.case.git("log", "--reverse", "--format=%s", f"{base}..{head}", cwd=self.case.origin)
+            pages = [log.splitlines()[i : i + 250] for i in range(0, len(log.splitlines()), 250)] or [[]]
+            # a page holds 250 commits, oldest first, as GitHub's compare has them; --paginate reads every page
+            return 0, "\n".join(str(len([s for s in page if s.startswith("Claim: ")])) for page in (pages if "--paginate" in args else pages[:1]))
         if "/compare/" in endpoint:
             return (1, "gh: Server Error (HTTP 500)") if self.behind is None else (0, str(self.behind))
         if endpoint == "repos/up/app":
@@ -411,12 +429,13 @@ class Sync(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(len(self.gh.prs), 1)
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_conflict_is_a_warning_that_names_the_files_and_pushes_nothing(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
         before = self.refs()
-        self.assertEqual(self.run_forks(), ["me/app: upstream conflicts with the fork in README"])
-        self.assertEqual(self.said, ["WARN me/app: upstream conflicts with the fork in README"])
+        self.assertEqual(self.run_forks(), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
+        self.assertEqual(self.said, ["WARN me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
         self.assertEqual((self.refs(), self.creates()), (before, []))
         self.assertEqual(self.work_dirs(), [])
 
@@ -429,10 +448,11 @@ class Sync(SyncCase):
             self.said, ["me/app: would push sync/upstream", 'me/app: would open PR "chore(sync): merge upstream" into main']
         )
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_dry_run_reports_a_conflict_too(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
-        self.assertEqual(self.run_forks(dry=True), ["me/app: upstream conflicts with the fork in README"])
+        self.assertEqual(self.run_forks(dry=True), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
 
     def test_a_fork_that_raises_is_a_warning_and_the_others_go_on(self):
         config.set_enabled("me/a-bad", True)
@@ -515,6 +535,11 @@ class RealGh(unittest.TestCase):
     def test_no_merged_sync_pr_is_due_even_when_gh_notices_something_on_stderr(self):
         self.assertTrue(self.job.due())
 
+    def test_a_claim_is_found_even_when_gh_notices_something_on_stderr(self):
+        gh = Path(shutil.which("gh"))
+        gh.write_text("#!/bin/sh\necho 1\necho 'A new release of gh is available' >&2\n")
+        self.assertIs(self.job.carries_claim("abc"), True)
+
 
 class Report(SyncCase):
     """Each run leaves a report of what it did to each fork, for the panel and for `jq`."""
@@ -530,11 +555,12 @@ class Report(SyncCase):
         self.assertEqual(entry["at"], JAN_5.isoformat())
         self.assertTrue(report["startedAt"] and report["finishedAt"])
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_warning_is_in_the_report_without_the_forks_name(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
         self.run_forks()
-        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], ["upstream conflicts with the fork in README"])
+        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], ["upstream sync conflicts in README: no agent is installed to resolve them"])
 
     def test_the_last_entry_of_a_fork_not_in_this_run_is_kept(self):
         self.report_path().parent.mkdir(parents=True)
@@ -594,10 +620,11 @@ class SyncNow(SyncCase):
         self.assertEqual(self.run_forks(now=True), [])
         self.assertEqual(len(self.gh.prs), 1)
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_conflict_is_still_a_warning(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
-        self.assertEqual(self.run_forks(now=True), ["me/app: upstream conflicts with the fork in README"])
+        self.assertEqual(self.run_forks(now=True), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
 
 
 class Entry(SyncCase):

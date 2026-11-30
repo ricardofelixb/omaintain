@@ -1,0 +1,432 @@
+"""A conflicting upstream merge is claimed for an agent, whose PR is left alone until it has had its time and then
+merges under the agent's check rules."""
+
+# pyright: basic
+
+import datetime
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import agents, seen, sync
+from support import load_entry
+from test_sync import SyncCase
+
+UTC = datetime.timezone.utc
+FAR = datetime.datetime(2031, 1, 5, tzinfo=UTC)  # long after any commit these tests make
+CLAIM = "Claim: an agent resolves the conflicts with upstream "
+STUCK = "me/app: upstream sync conflicts in README: the agent didn't resolve them (PR #1)"
+
+
+class Claim(SyncCase):
+    def setUp(self):
+        super().setUp()
+        self.spawned = []  # (args, kwargs) of each agent started
+        for patch in (
+            mock.patch.object(sync.agents, "first", lambda: agents.PRESETS[0]),
+            mock.patch.object(sync, "spawn", lambda *a, **k: self.spawned.append((a, k))),
+            mock.patch.object(sync.socket, "gethostname", lambda: "box"),
+            mock.patch.dict(os.environ, {"INVOCATION_ID": "", "CI": "true"}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def advance(self, hours):
+        """The clock `hours` from now. Commits the run makes are dated by the real clock, whatever self.clock says."""
+        self.clock = datetime.datetime.now(UTC) + datetime.timedelta(hours=hours)
+
+    def conflict(self):
+        """The fork and upstream change the same line; returns upstream's tip."""
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        return self.commit_to(self.upstream, "README", "their line\n")
+
+    def claimed_run(self):
+        """A run that claims a conflict; returns (upstream's tip, the claim)."""
+        self.advance(0)
+        theirs = self.conflict()
+        self.assertEqual(self.run_forks(), [])
+        return theirs, self.tip("sync/upstream")
+
+    def agent_pushes(self):
+        """The agent's merge of upstream onto the claim; returns its head."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "w"
+            self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
+            self.git("remote", "add", "upstream", str(self.upstream), cwd=work)
+            self.git("fetch", "-q", "upstream", cwd=work)
+            self.git("merge", "-q", "-X", "theirs", "-m", "Merge upstream", "upstream/main", cwd=work)
+            self.git("push", "-q", "origin", "HEAD", cwd=work)
+            return self.git("rev-parse", "HEAD", cwd=work)
+
+    def agent_dir(self):
+        return self.base / "state/omarchy-fork-maintenance/agents"
+
+    def merges(self):
+        return [c for c in self.gh.calls if c[:2] == ("pr", "merge")]
+
+    def readies(self):
+        return [c for c in self.gh.calls if c[:2] == ("pr", "ready")]
+
+    # -- the claim
+
+    def test_a_conflict_is_claimed_with_a_draft_pr_and_an_agent_is_started(self):
+        theirs, claim = self.claimed_run()
+        main = self.tip("main")
+        self.assertEqual(self.merge_parents("sync/upstream"), [claim, main])  # the fork's tree on top of its default
+        self.assertEqual(self.git("rev-parse", f"{claim}^{{tree}}", cwd=self.origin), self.git("rev-parse", f"{main}^{{tree}}", cwd=self.origin))
+        self.assertEqual(self.git("log", "-1", "--format=%s", claim, cwd=self.origin), f"{CLAIM}{theirs}")
+        self.assertEqual(self.git("log", "-1", "--format=%b", claim, cwd=self.origin), "omarchy-fork-maintenance on box")
+        ((pr,),) = [(p,) for p in self.gh.prs]
+        self.assertEqual((pr["title"], pr["draft"]), ("chore(sync): merge upstream", True))
+        self.assertEqual(len(self.spawned), 1)
+        self.assertEqual(
+            [self.said[0], self.said[2]],
+            ["me/app: claimed sync/upstream for an agent: conflicts in README", f"me/app: started Claude Code on the conflicts, writing to {self.agent_dir() / 'me-app.log'}"],
+        )
+
+    def test_the_agent_runs_in_a_checkout_the_engine_made_with_the_prompt(self):
+        theirs, claim = self.claimed_run()
+        ((args, kwargs),) = self.spawned
+        checkout = self.agent_dir() / "me-app"
+        prompt = self.agent_dir() / "me-app.prompt.md"
+        self.assertEqual(kwargs["cwd"], str(checkout))
+        self.assertEqual(args[0][1:], ["-lc", f"claude -p --dangerously-skip-permissions < {prompt}"])
+        self.assertNotIn("CI", kwargs["env"])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout), claim)
+        self.assertEqual(self.git("branch", "--show-current", cwd=checkout), "sync/upstream")
+        text = prompt.read_text()
+        for fact in ("me/app", "README", theirs, "#1", str(checkout)):
+            self.assertIn(fact, text)
+        self.assertIn(agents.instructions(), text)
+
+    def test_the_agent_checkout_is_not_one_of_the_run_clones_and_the_log_survives_the_next_run(self):
+        self.claimed_run()
+        (self.agent_dir() / "me-app.log").write_text("the agent's output\n")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.work_dirs(), [])
+        self.assertEqual((self.agent_dir() / "me-app.log").read_text(), "the agent's output\n")
+
+    def test_a_conflict_with_no_agent_installed_claims_nothing_and_warns(self):
+        self.advance(0)
+        self.conflict()
+        before = self.refs()
+        with mock.patch.object(sync.agents, "first", lambda: None):
+            self.assertEqual(self.run_forks(), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
+        self.assertEqual((self.refs(), self.creates(), self.spawned), (before, [], []))
+
+    def test_a_dry_run_only_says_it_would_claim(self):
+        self.advance(0)
+        self.conflict()
+        before = self.refs()
+        self.assertEqual(self.run_forks(dry=True), [])
+        self.assertEqual(self.said, ["me/app: conflicts in README: would claim sync/upstream and start an agent"])
+        self.assertEqual((self.refs(), self.creates(), self.spawned, self.agent_dir().exists()), (before, [], [], False))
+
+    def test_a_conflict_in_many_files_names_five(self):
+        self.advance(0)
+        for name in "abcdefg":
+            self.commit_to(self.origin, name, "fork\n")
+            self.commit_to(self.upstream, name, "upstream\n")
+        self.run_forks(dry=True)
+        self.assertEqual(self.said, ["me/app: conflicts in a, b, c, d, e and 2 more: would claim sync/upstream and start an agent"])
+
+    def test_another_machine_that_claimed_first_leaves_no_second_agent(self):
+        self.advance(0)
+        theirs = self.conflict()
+        main = self.tip("main")
+
+        def other_machine_first():  # it lands its claim between this run's look and its push
+            claim = self.git("commit-tree", f"{main}^{{tree}}", "-p", main, "-m", f"{CLAIM}{theirs}", "-m", "x on other", cwd=self.origin)
+            self.git("update-ref", "refs/heads/sync/upstream", claim, cwd=self.origin)
+            return agents.PRESETS[0]
+
+        with mock.patch.object(sync.agents, "first", other_machine_first):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.spawned, self.creates()), ([], []))
+        self.assertIn("me/app: another machine claimed the upstream sync conflicts", self.said)
+
+    # -- waiting for the agent
+
+    def test_a_young_claim_is_waited_for_with_no_second_agent(self):
+        self.claimed_run()
+        before = self.refs()
+        self.said.clear()
+        self.advance(5)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.refs(), len(self.spawned), len(self.gh.prs)), (before, 1, 1))
+        self.assertEqual(self.said, ["me/app: an agent resolves the upstream sync conflicts (PR #1)"])
+
+    def test_an_old_claim_with_its_pr_open_is_a_warning(self):
+        self.claimed_run()
+        self.advance(7)
+        self.assertEqual(self.run_forks(), [STUCK])
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_an_old_claim_whose_pr_was_closed_is_not_a_warning(self):
+        self.claimed_run()
+        self.gh.prs.clear()
+        self.advance(7)
+        self.said.clear()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.said, ["me/app: the sync PR was closed: upstream sync conflicts in README wait for the next sync"])
+
+    def test_news_from_upstream_wait_for_an_agent_still_at_work_even_when_sync_now(self):
+        self.claimed_run()
+        self.commit_to(self.upstream, "more.txt", "news")
+        before = self.refs()
+        self.advance(5)
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual((self.refs(), len(self.spawned)), (before, 1))
+
+    def test_news_after_the_week_claim_again_on_top_of_the_old_claim(self):
+        theirs, claim = self.claimed_run()
+        newer = self.commit_to(self.upstream, "README", "their newer line\n")
+        self.advance(24 * 8)
+        self.assertEqual(self.run_forks(), [])
+        tip = self.tip("sync/upstream")
+        self.assertEqual(self.merge_parents("sync/upstream"), [tip, claim])
+        self.assertEqual(self.git("log", "-1", "--format=%s", tip, cwd=self.origin), f"{CLAIM}{newer}")
+        self.assertEqual(len(self.spawned), 2)
+        self.assertEqual(len(self.gh.prs), 1)  # the open PR carries the new claim
+
+    def test_news_within_the_week_of_an_old_claim_wait_for_the_weekly_sync(self):
+        self.claimed_run()
+        self.commit_to(self.upstream, "README", "their newer line\n")
+        before = self.refs()
+        self.advance(24 * 2)
+        self.said.clear()
+        self.assertEqual(self.run_forks(), [STUCK])
+        self.assertEqual((self.refs(), len(self.spawned)), (before, 1))
+
+    def test_the_forks_own_commit_does_not_go_on_top_of_a_claim(self):
+        _, claim = self.claimed_run()
+        self.commit_to(self.origin, "other.txt", "the fork's newer work\n")
+        self.advance(1)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.tip("sync/upstream"), len(self.spawned)), (claim, 1))
+
+    def test_a_fork_commit_conflicting_with_an_open_sync_pr_is_claimed_once_the_week_is_up(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "upstream\n")
+        self.assertEqual(self.run_forks(), [])  # an ordinary sync PR
+        pr_tip = self.tip("sync/upstream")
+        self.commit_to(self.origin, "a.txt", "the fork's line\n")  # conflicts with the PR's a.txt
+        self.advance(1)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.tip("sync/upstream"), self.spawned), (pr_tip, []))  # held for the week
+        self.assertIn("me/app: upstream sync conflicts in a.txt wait for the weekly sync", self.said)
+        self.advance(24 * 8)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.git("log", "-1", "--format=%s", self.tip("sync/upstream"), cwd=self.origin)[: len(CLAIM)], CLAIM)
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_a_claim_on_top_of_an_open_pr_tells_the_agent_to_merge_the_forks_default_branch_too(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "upstream\n")
+        self.assertEqual(self.run_forks(), [])
+        self.commit_to(self.origin, "a.txt", "the fork's line\n")
+        self.advance(24 * 8)
+        self.assertEqual(self.run_forks(), [])
+        ((_, kwargs),) = self.spawned
+        checkout = Path(kwargs["cwd"])
+        main = self.tip("main")
+        text = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn("also merge `origin/main`", text)
+        self.assertEqual(self.git("rev-parse", "origin/main", cwd=checkout), main)
+
+    def test_a_claim_of_the_old_maintenance_is_honored(self):
+        self.advance(0)
+        theirs = self.conflict()
+        main = self.tip("main")
+        claim = self.git("commit-tree", f"{main}^{{tree}}", "-p", main, "-m", f"{CLAIM}{theirs}", "-m", "maintenance/forks.py on laptop", cwd=self.origin)
+        self.git("update-ref", "refs/heads/sync/upstream", claim, cwd=self.origin)
+        self.gh.prs.append({"number": 1, "head": "sync/upstream", "base": "main", "title": sync.TITLE, "draft": True})
+        before = self.refs()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.refs(), self.spawned), (before, []))
+        self.assertIn("me/app: an agent resolves the upstream sync conflicts (PR #1)", self.said)
+
+    # -- the agent's PR
+
+    def pushed_a_while_ago(self, head):
+        """This machine saw head when the agent pushed it, long before the clock now."""
+        seen.note("me/app", head, datetime.datetime.now(UTC))
+
+    def test_the_agents_pr_is_left_alone_while_its_agent_may_still_work(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.gh.runs[head] = ["completed success CI"]
+        self.advance(2)
+        self.said.clear()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.readies(), self.merges()), ([], []))
+        self.assertEqual(self.said, ["me/app: sync PR #1 waits for its agent"])
+
+    def test_the_fork_commit_waits_for_a_young_agent_pr_instead_of_moving_its_branch(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.commit_to(self.origin, "other.txt", "the fork's newer work\n")
+        self.advance(2)
+        self.said.clear()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.tip("sync/upstream"), head)
+        self.assertIn("me/app: sync PR #1 waits for its agent", self.said)
+        self.assertNotIn("me/app: pushed sync/upstream", self.said)
+
+    def test_the_agents_draft_is_readied_when_old_and_merged_on_a_later_run(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.pushed_a_while_ago(head)
+        self.gh.runs[head] = ["completed success CI"]
+        self.clock = FAR
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.readies(), self.merges()), ([("pr", "ready", "1")], []))
+        self.assertFalse(self.gh.prs[0]["draft"])
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+        self.assertEqual(self.git("show", "main:README", cwd=self.origin), "their line")  # the agent's resolution landed
+
+    def checked(self, runs, required=None):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.pushed_a_while_ago(head)
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = runs
+        self.gh.required = required
+        self.clock = FAR
+        return head
+
+    def test_an_agents_pr_waits_for_every_check_but_the_clas(self):
+        head = self.checked(["completed success CI", "completed success lint", "in_progress null e2e"], required=["CI"])
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.merges(), [])  # the slow e2e is not required, but an agent's PR answers to it too
+        self.assertIn("me/app: sync PR #1 waits for its checks", self.said)
+        self.gh.runs[head] = ["completed success CI", "completed failure CLA check"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)  # the CLA's failure means nothing to a fork
+
+    def test_an_agents_pr_with_a_failed_check_that_is_not_required_is_a_warning(self):
+        self.checked(["completed success CI", "completed failure e2e"], required=["CI"])
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: e2e"])
+        self.assertEqual(self.merges(), [])
+
+    def test_status_judges_an_agents_pr_by_the_agent_rules_too(self):
+        self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: lint"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        fork = next(f for f in json.loads(out.getvalue())["forks"] if f["slug"] == "me/app")
+        self.assertEqual((fork["pr"]["checks"], fork["pr"]["failed"]), ("failed", ["lint"]))
+        self.assertEqual(fork["needsYou"], [{"kind": "checks-failed", "text": "sync PR #1 checks failed: lint"}])
+
+    def test_status_finds_an_agents_pr_another_machine_claimed(self):
+        self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        self.run_forks()
+        os.remove(self.report_path())  # this machine's report knows nothing of the PR
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        fork = next(f for f in json.loads(out.getvalue())["forks"] if f["slug"] == "me/app")
+        self.assertEqual((fork["pr"]["checks"], fork["pr"]["failed"]), ("failed", ["lint"]))
+
+    def status_of_the_fork(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        return next(f for f in json.loads(out.getvalue())["forks"] if f["slug"] == "me/app")
+
+    def test_status_does_not_judge_a_pr_by_the_ordinary_rules_when_the_claim_lookup_fails(self):
+        self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        self.gh.claims_down = True
+        self.assertEqual(self.status_of_the_fork()["pr"]["checks"], "unknown")
+
+    def test_status_finds_a_claim_far_back_in_a_long_history(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "upstream\n")
+        with tempfile.TemporaryDirectory() as tmp:  # many upstream commits, in one clone
+            work = Path(tmp) / "w"
+            self.git("clone", "-q", self.upstream, str(work), cwd=Path(tmp))
+            for n in range(255):
+                (work / f"f{n}").write_text("x")
+                self.git("add", f"f{n}", cwd=work)
+                self.git("commit", "-q", "-m", f"change f{n}", cwd=work)
+            self.git("push", "-q", "origin", "HEAD", cwd=work)
+        self.assertEqual(self.run_forks(), [])  # an ordinary sync PR with all of them
+        self.commit_to(self.origin, "a.txt", "the fork's line\n")
+        self.advance(24 * 8)
+        self.assertEqual(self.run_forks(), [])  # the claim, on top of the PR's 256 commits
+        head = self.agent_pushes()
+        self.pushed_a_while_ago(head)
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["completed success CI", "completed failure lint"]
+        self.gh.required = ["CI"]
+        self.clock = FAR
+        self.assertEqual(self.status_of_the_fork()["pr"]["checks"], "failed")
+
+    def test_a_young_claim_whose_pr_was_closed_is_left_untouched_even_when_forced(self):
+        _, claim = self.claimed_run()
+        self.gh.prs.clear()
+        self.commit_to(self.upstream, "README", "the fork's line\n")
+        self.advance(1)
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual((self.tip("sync/upstream"), len(self.creates()), len(self.gh.prs)), (claim, 1, 0))
+
+    def test_a_young_claim_is_left_untouched_even_when_forced_and_upstream_now_merges_clean(self):
+        _, claim = self.claimed_run()
+        self.commit_to(self.upstream, "README", "the fork's line\n")  # upstream now agrees with the fork
+        self.advance(1)
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual((self.tip("sync/upstream"), len(self.spawned)), (claim, 1))
+        self.assertIn("me/app: an agent resolves the upstream sync conflicts (PR #1)", self.said)
+
+    def test_an_agents_pr_still_answers_to_the_required_statuses(self):
+        head = self.checked(["completed success CI"], required=["CI", "ci/status"])
+        self.gh.statuses[head] = ["failure ci/status"]
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: ci/status"])
+        self.gh.statuses[head] = ["success ci/status"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_required_check_that_never_ran_on_an_agents_pr_is_a_warning(self):
+        self.checked(["completed success lint"], required=["CI"])
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1: its required checks didn't all run"])
+
+    def test_a_pr_that_is_not_an_agents_still_waits_only_for_the_required_checks(self):
+        self.advance(0)
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        head = self.tip("sync/upstream")
+        self.gh.runs[head] = ["completed success CI", "completed failure e2e"]
+        self.gh.required = ["CI"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_an_agents_merge_that_rewrote_a_fork_line_merges_once_checks_pass(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.pushed_a_while_ago(head)
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["completed success CI"]
+        self.clock = FAR
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.git("show", "main:README", cwd=self.origin), "their line")  # the fork's line is gone
+
+    def test_a_claim_the_agent_has_not_pushed_over_is_left_to_the_claim_rules(self):
+        self.claimed_run()
+        self.advance(7)
+        self.assertEqual(self.run_forks(), [STUCK])
+        self.assertEqual((self.readies(), self.merges()), ([], []))  # a draft with only the claim is not readied
+
+
+if __name__ == "__main__":
+    unittest.main()

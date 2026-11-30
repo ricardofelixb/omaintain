@@ -16,7 +16,8 @@ from urllib.parse import quote
 from engine import config, github, seen, sync
 
 PARALLEL = 6
-CONFLICT = "upstream conflicts with the fork in"  # how a run words a conflict, see sync.Job.merge_in
+STUCK = re.compile(r"^upstream sync conflicts in .*: the agent didn't resolve them")  # see sync.Job.resolve
+NO_AGENT = re.compile(r"^upstream sync conflicts in .*: no agent is installed")
 CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning the PR's live checks say better
 
 
@@ -42,7 +43,7 @@ def observe(slug: str, sha: str) -> datetime.datetime:
 def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     """The open sync PR with the state of its checks (passed, or ready when passed with the fork's merge setting off,
     failed, pending, none without any that count, or unknown when GitHub can't say); None when there is none or the
-    list can't be read."""
+    list can't be read. An agent's PR, one with a claim among its commits, is judged by the agent's rules."""
     try:
         prs = job.prs()
     except sync.Failed:
@@ -52,8 +53,11 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     pr = prs[0]
     observe(job.fork.slug, pr.head)  # first seen when read, not when judge happens to ask: it may not
     try:
-        runs = job.relevant(pr.head)
-        state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give
+        agent = job.carries_claim(pr.head)
+        if agent is None:  # which rules apply is unknown
+            raise sync.Failed("can't tell if the PR is an agent's")
+        runs = job.relevant(pr.head, agent)
+        state, failed = job.judge(pr.head, runs, agent)  # empty runs too: the grace period of a new push is judge's to give
     except sync.Failed:
         return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": "unknown", "failed": []}
     checks = "none" if state == "missing" or (state == "passed" and not runs) else state
@@ -74,6 +78,22 @@ def last_run(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def agent_of(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
+    """The agent working on the fork's claimed conflict as the last run saw it: since when, its log on this machine
+    and whether it still has its time. None when there is none, or it has pushed its merge."""
+    entry = report.get("forks", {}).get(slug)
+    seen_agent = entry.get("agent") if isinstance(entry, dict) else None
+    if not isinstance(seen_agent, dict) or not seen_agent.get("claim") or not isinstance(seen_agent.get("since"), str):
+        return None
+    try:
+        since = datetime.datetime.fromisoformat(seen_agent["since"])
+    except ValueError:
+        return None
+    log = seen_agent.get("log")
+    working = (sync.now() - since).total_seconds() < sync.CLAIM_WAIT
+    return {"since": seen_agent["since"], "log": log if isinstance(log, str) else "", "working": working}
+
+
 def needs_you(pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
     """What the user must look at: the PR's failed checks as they are now, and the last run's other warnings. The
     run's own words about failed checks are dropped while the PR is known: its live state says if they still hold."""
@@ -82,7 +102,8 @@ def needs_you(pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]]) -> L
         found.append({"kind": "checks-failed", "text": f"sync PR #{pr['number']} checks failed: {', '.join(pr['failed'])}"})
     for warning in last["warnings"] if last else []:
         if pr is None or not CHECKS_FAILED.match(warning):
-            found.append({"kind": "conflict" if warning.startswith(CONFLICT) else "warning", "text": warning})
+            kind = "agent-stuck" if STUCK.match(warning) else ("no-agent" if NO_AGENT.match(warning) else "warning")
+            found.append({"kind": kind, "text": warning})
     return found
 
 
@@ -97,7 +118,7 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
         job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
         pr = pull_request(job)
     last = last_run(report, slug)
-    return {"behind": away, "pr": pr, "lastRun": last, "needsYou": needs_you(pr, last), "settings": chosen}
+    return {"behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "needsYou": needs_you(pr, last), "settings": chosen}
 
 
 def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:

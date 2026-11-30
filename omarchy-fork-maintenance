@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import config, github, schedule, status, sync  # noqa: E402
+from engine import agents, config, github, schedule, status, sync  # noqa: E402
 
 
 def parser() -> argparse.ArgumentParser:
@@ -50,6 +50,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="clone and merge, but only say what would be pushed")
     run.add_argument("--fork", metavar="SLUG", help="tend only this fork")
     run.add_argument("--now", action="store_true", help="with --fork: sync it now, without waiting for the week")
+    commands.add_parser("agents", allow_abbrev=False, help="the AI harnesses installed here").add_argument("--json", action="store_true")
     state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
     state.add_argument("--json", action="store_true", help="print the answer the panel reads")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
@@ -253,6 +254,10 @@ def main(argv: List[str]) -> int:
         return cadence(args.sync_days, args.run_hours)
     if args.command == "status":
         return show_status(args.json)
+    if args.command == "agents":
+        found = agents.installed()
+        print(json.dumps(found) if args.json else "\n".join(f"{a['name']}  {a['path']}" for a in found))
+        return 0
     if args.command == "schedule":
         return wait_and_refresh() if args.action == "refresh" else show_schedule(args.json)
     return switch(args.slug, args.command == "enable")

@@ -78,6 +78,23 @@ function lastRunText(lastRun, nowMs) {
   return "last run " + (hours < 48 ? hours + " h" : Math.floor(hours / 24) + " d") + " ago"
 }
 
+// What a fork's agent is doing: working on the claimed conflict since a time of day, or stopped. Empty without one.
+function agentText(fork) {
+  var agent = fork && fork.enabled ? fork.agent : null
+  if (!agent) return ""
+  if (!agent.working) return "agent stopped before resolving the conflicts"
+  var at = new Date(Date.parse(agent.since))
+  if (!isFinite(at.getTime())) return "agent resolving the conflicts"
+  var pad = function(n) { return (n < 10 ? "0" : "") + n }
+  return "agent resolving since " + pad(at.getHours()) + ":" + pad(at.getMinutes())
+}
+
+// The agent's log when this machine has it: an absolute path of plain characters, which an editor opens.
+function agentLog(fork) {
+  var log = fork && fork.enabled && fork.agent ? String(fork.agent.log || "") : ""
+  return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
+}
+
 // The rows of what needs the user, each naming its fork and opening the PR, or the fork when there is none.
 function needsRows(forks) {
   var rows = []
@@ -87,7 +104,9 @@ function needsRows(forks) {
       rows.push({
         slug: fork.slug,
         kind: needs[j].kind,
-        text: fork.slug + ": " + needs[j].text,
+        text: fork.slug + ": " + (needs[j].kind === "agent-stuck"
+          ? "the agent stopped before resolving upstream's conflicts" + (fork.pr ? " (PR #" + fork.pr.number + ")" : "")
+          : needs[j].text),
         url: (fork.pr && safeUrl(fork.pr.url)) || forkUrl(fork.slug)
       })
   }
@@ -120,7 +139,7 @@ function keepState(old, forks) {
   return forks.map(function(fork) {
     var before = known[fork.slug]
     if (fork.needsYou !== undefined || !fork.enabled || !before) return fork
-    return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, needsYou: before.needsYou })
+    return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, agent: before.agent, needsYou: before.needsYou })
   })
 }
 
