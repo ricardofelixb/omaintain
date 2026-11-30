@@ -143,7 +143,8 @@ plugin's only while it is recorded and unchanged. The states `skills status` and
 
 `skills remove` deletes the recorded copies that are unchanged and nothing else. No link below your home folder is
 followed on the way to a copy: where one of the folders above is reached through a link, nothing is installed, and a
-copy the plugin made there before is left as is (`edited`).
+copy the plugin made there before is left as is (`edited`). A copy is moved aside and checked once more before it is
+deleted or replaced, so one you save in that moment is kept too.
 
 The panel keeps the copies in step with the switch when it opens, when the widget loads (so after a plugin update)
 and when you choose another runner. While the switch is on it runs `skills install`: a harness installed since gets

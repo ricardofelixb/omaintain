@@ -8,6 +8,9 @@ own skill, a link, a copy they edited) is never written and never removed.
 No link is followed on the way from the home folder to a copy either: its folder is opened one name at a time, and
 what is checked, written and removed is in that open folder, whatever becomes of its path meanwhile.
 
+A copy that is to go is first moved aside, under a name of its own in the same folder, and checked again there: one
+saved between the check and the move is back in its place, kept.
+
 The folders are those each harness documented on 2026-11-29; a harness that moves its folder needs the table
 updated."""
 
@@ -196,18 +199,56 @@ def clear(name: str, fd: int) -> None:
     os.rmdir(name, dir_fd=fd)
 
 
-def put(fd: int, replace: bool) -> None:
-    """The shipped skill in the open folder, whole or not at all: copied beside its place, then moved into it."""
-    staging = f".{NAME}-{secrets.token_hex(4)}"
+def aside() -> str:
+    """A name of its own beside a copy, for what is on its way in or out."""
+    return f".{NAME}-{secrets.token_hex(4)}"
+
+
+def taken(fd: int, path: str, sha: str) -> Optional[str]:
+    """The copy in the open folder, moved aside while it is still as recorded, and the name it has there: nothing
+    reaches it by its path from then on, so what was checked is what goes. None, with the copy back in its place,
+    when it was changed since it was first checked, and None when it is gone."""
+    name = aside()
     try:
-        copy(shipped(), staging, fd)
-        if replace:
-            clear(NAME, fd)
-        os.rename(staging, NAME, src_dir_fd=fd, dst_dir_fd=fd)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            clear(staging, fd)
-        raise
+        os.rename(NAME, name, src_dir_fd=fd, dst_dir_fd=fd)
+    except FileNotFoundError:
+        return None
+    if digest(name, fd) == sha:
+        return name
+    try:
+        os.rename(name, NAME, src_dir_fd=fd, dst_dir_fd=fd)
+    except OSError:
+        kept = os.path.join(os.path.dirname(path), name)
+        raise OSError(f"{path} changed while it was checked and its place is now taken: it is kept as {kept}") from None
+    return None
+
+
+def put(fd: int, path: str, was: Optional[str] = None) -> bool:
+    """The shipped skill in the open folder, whole or not at all: copied beside its place, then moved into it. With
+    `was`, in the place of the copy recorded so; False, and nothing changed, when that copy is no longer as recorded."""
+    ours = [aside()]
+    try:
+        copy(shipped(), ours[0], fd)
+        if was is not None:
+            old = taken(fd, path, was)
+            if old is None:
+                return False
+            ours.append(old)
+        os.rename(ours[0], NAME, src_dir_fd=fd, dst_dir_fd=fd)
+        del ours[0]
+    finally:  # what is left beside the copy: the old one once the new is in, all of it when the new didn't get in
+        for name in ours:
+            with contextlib.suppress(OSError):
+                clear(name, fd)
+    return True
+
+
+def dropped(fd: int, path: str, sha: str) -> bool:
+    """The copy in the open folder goes, when it is as recorded and still is once moved aside."""
+    name = taken(fd, path, sha) if digest(NAME, fd) == sha else None
+    if name is not None:
+        clear(name, fd)
+    return name is not None
 
 
 def whose(owned: bool, fd: Optional[int]) -> str:
@@ -230,10 +271,13 @@ def install(found: List[Dict[str, str]], home: Optional[str] = None) -> List[str
             for path in dict.fromkeys([*wanted, *owned]):
                 with parent(path, home, make=path in wanted) as fd:
                     if fd is not None and path in owned and digest(NAME, fd) == owned[path]:
-                        if owned[path] != newest:
-                            put(fd, replace=True)
+                        if owned[path] == newest:
+                            continue
+                        if put(fd, path, owned[path]):
                             owned[path] = newest
                             said.append(f"updated {path}")
+                        else:
+                            said.append(f"{whose(True, fd)}, left as is: {path}")
                     elif os.path.lexists(path):
                         said.append(f"{whose(path in owned, fd)}, left as is: {path}")
                     elif path not in wanted:
@@ -242,7 +286,7 @@ def install(found: List[Dict[str, str]], home: Optional[str] = None) -> List[str
                         owned.pop(path, None)
                         said.append(f"not installed, its folder is reached through a link: {path}")
                     else:
-                        put(fd, replace=False)
+                        put(fd, path)
                         owned[path] = newest
                         said.append(f"installed {path}")
         finally:
@@ -262,8 +306,7 @@ def remove(home: Optional[str] = None) -> List[str]:
         try:
             for path, sha in list(owned.items()):
                 with parent(path, home) as fd:
-                    if fd is not None and digest(NAME, fd) == sha:
-                        clear(NAME, fd)
+                    if fd is not None and dropped(fd, path, sha):
                         said.append(f"removed {path}")
                     elif os.path.lexists(path):
                         said.append(f"{whose(True, fd)}, left as is: {path}")

@@ -373,12 +373,13 @@ class Installed(Case):
 
     def saved_once_checked(self):
         """skills.digest, with your editor saving the copy right after it was first found to be as recorded."""
-        digest = skills.digest
+        digest, saved = skills.digest, []
 
         def saving(*args):
             said = digest(*args)
-            if len(args) == 2 and (self.claude / "SKILL.md").read_text() != "my edit\n":
+            if len(args) == 2 and not saved:  # the copy, not the shipped skill
                 (self.claude / "SKILL.md").write_text("my edit\n")
+                saved.append(True)
             return said
 
         return mock.patch.object(skills, "digest", saving)
@@ -401,6 +402,28 @@ class Installed(Case):
         self.assertEqual((self.claude / "SKILL.md").read_text(), "my edit\n")
         self.assertEqual(os.listdir(self.claude.parent), ["fork-maintenance"])
         self.assertEqual(self.states(), {"Claude Code": "edited"})
+
+    def test_a_copy_saved_while_it_is_removed_is_kept_aside_when_its_place_is_taken(self):
+        self.login_shell("claude")
+        self.install()
+        digest, calls = skills.digest, []
+
+        def saving_then_taking_its_place(*args):
+            said = digest(*args)
+            calls.append(args)
+            if len(calls) == 1:
+                (self.claude / "SKILL.md").write_text("my edit\n")
+            elif len(calls) == 2:  # the copy is aside by now
+                self.claude.mkdir()
+                (self.claude / "SKILL.md").write_text("another\n")
+            return said
+
+        with mock.patch.object(skills, "digest", saving_then_taking_its_place):
+            self.assertEqual(self.main("skills", "remove"), 1)
+        (kept,) = [name for name in os.listdir(self.claude.parent) if name != "fork-maintenance"]
+        self.assertIn(f"it is kept as {self.claude.parent / kept}", self.err)
+        self.assertEqual((self.claude.parent / kept / "SKILL.md").read_text(), "my edit\n")
+        self.assertEqual((self.claude / "SKILL.md").read_text(), "another\n")
 
     def test_a_newer_shipped_skill_replaces_the_unchanged_copies_only(self):
         self.login_shell("claude", "pi")
