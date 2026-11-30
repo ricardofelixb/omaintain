@@ -29,6 +29,10 @@ Accepted limits:
   turn it off first.
 - Skill folders are those each harness documented on 2026-11-29 (section 3). A harness that moves its folder needs
   the table in `engine/skills.py` updated.
+- A copy that is to be deleted or replaced is moved aside and checked a second time first, so a save by path in
+  between is kept. A program that holds one of the copy's files open across the move and writes through that handle
+  afterwards can lose that write. Decided 2026-11-30: keeping every removed copy instead would leave folders behind
+  for good.
 
 ## 3. Context
 
@@ -84,8 +88,9 @@ the prompt.
 here (e01s05's detection), once per distinct folder, and records each copy with its SHA-256 in
 `$XDG_STATE_HOME/omarchy-fork-maintenance/skills.json`. A folder that already holds a `fork-maintenance` the record
 doesn't own (a copy, a link or anything else) is not touched and is reported as "yours, left as is". `skills remove`
-deletes each recorded copy whose content still matches its record and nothing else, then empties the record; a
-recorded copy the user edited is left, reported and dropped from the record. `skills status --json` lists per
+deletes each recorded copy whose content matches its record, when it is found and again once it is moved aside for
+deletion, and nothing else, then empties the record; a recorded copy the user edited is left, reported and dropped
+from the record. A newer shipped skill replaces a copy under the same two checks. `skills status --json` lists per
 harness `{"harness", "path", "state": "installed" | "yours" | "edited" | "absent"}`.
 
 #### ADDED: R5 Stays current with no step
@@ -120,13 +125,16 @@ of e01s06, or their own skill copy, which then counts as theirs); any other skil
 
 `engine/skills.py` holds the harness-to-folder table, install, remove and status, with the home folder injectable so
 tests use a temporary one. Copies, not links: a link into the plugin's folder would dangle once the plugin is removed.
-Ownership is the record plus a content match, so nothing the plugin didn't write, or that the user changed since, is
-deleted.
+Ownership is the record plus a content match, checked twice (section 10), so nothing the plugin didn't write is
+deleted, nor what the user changed before the second check.
 
 ## 10. Security
 
 security: medium. Writes only `fork-maintenance/` folders inside the documented skill folders under the user's home;
-never follows a symlink when removing (a link is "yours"); never deletes a file not in its record or changed since.
+never follows a symlink when removing, the copy's own (a link is "yours") or one on the way to it; never deletes a
+file not in its record. A copy is moved aside under a random name in the same folder and checked again there before
+it is deleted or replaced; one changed by then is moved back and kept. A write through a file handle opened before
+the move and used after the second check is not seen (accepted limits, section 2).
 
 ## 11. Dependencies
 

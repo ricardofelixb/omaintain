@@ -185,6 +185,37 @@ function instructionsText(agent) {
   return agent && agent.instructions === "user" ? "Your own instructions are in use" : "The shipped instructions are in use"
 }
 
+// "Recommended fork conventions": this machine's harnesses and whose fork-maintenance skill each holds, as `skills
+// --json` answered. The answer is untrusted, so only its strings and the four states are kept.
+var SKILL_STATES = { installed: "installed", yours: "yours, left as is", edited: "edited by you, left as is", absent: "not installed" }
+
+function skillsOf(raw) {
+  try {
+    var rows = JSON.parse(String(raw))
+    return Array.isArray(rows) ? rows : []
+  } catch (failure) {
+    return []
+  }
+}
+
+function skillRows(rows, home) {
+  return (Array.isArray(rows) ? rows : []).filter(function(row) {
+    return row && typeof row.harness === "string" && typeof row.path === "string" && typeof row.state === "string"
+      && Object.prototype.hasOwnProperty.call(SKILL_STATES, row.state)
+  }).map(function(row) {
+    var path = home && row.path.indexOf(home + "/") === 0 ? "~" + row.path.slice(home.length) : row.path
+    return { harness: row.harness, text: row.harness + ": " + SKILL_STATES[row.state] + " (" + path + ")" }
+  })
+}
+
+// Until `skills` has answered (rows is null) the harnesses are not known, which is not the same as none found.
+function conventionsText(rows) {
+  var names = skillRows(rows, "").map(function(row) { return row.harness })
+  var into = rows === null ? "the harnesses found on this machine" : names.length > 0 ? names.join(", ") : "no harness found on this machine"
+  return "Agents keep fork code in fork-owned folders behind small hooks and keep a docs/fork.md inventory. "
+    + "Installs the fork-maintenance skill into: " + into + "."
+}
+
 // The card's rows for one fork; a setting the engine has not listed reads as off.
 function settingRows(fork) {
   var chosen = (fork && fork.settings) || {}
@@ -214,6 +245,8 @@ function changeAnswer(exitCode, out, err) {
   try {
     var answer = JSON.parse(String(out))
     if (answer.settings) return { failed: false, note: savedText(answer) }
+    if (typeof answer.conventions === "boolean")
+      return { failed: false, note: "Saved: fork conventions " + (answer.conventions ? "on" : "off"), conventions: answer.conventions }
     if (answer.chosen !== undefined)
       return { failed: false, note: answer.chosen && answer.chosen.custom !== undefined ? "Saved: the custom command"
                : "Saved: " + String(answer.chosen && answer.chosen.preset) }

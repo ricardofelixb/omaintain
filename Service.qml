@@ -29,6 +29,15 @@ Item {
     property var agent: null
     property string agentNote: ""
     property bool agentFailed: false
+    // "Recommended fork conventions": the runner's switch, as its listings say, and this machine's harnesses with
+    // whose fork-maintenance skill each holds, as `skills` answered (null until it has).
+    property bool conventions: false
+    property var skills: null
+    // The skill folders are brought in step with the switch when the widget loads, which is also after a plugin
+    // update, each time the panel opens and when another runner is chosen: by the first listing after, which says
+    // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
+    property bool skillsDue: false
+    property string skillsNext: ""
     // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
     property string changeTarget: ""
     property var pending: ({ exit: null, out: null, err: null })
@@ -87,6 +96,7 @@ Item {
         if (ready)
             return ;
         ready = true;
+        skillsDue = true;
         refresh(remote);
     }
 
@@ -94,6 +104,7 @@ Item {
     onRunnerChanged: {
         unreachable = false;
         remoteBadge = 0;
+        skillsDue = true;
         forks = [];
         status = "";
         message = "";
@@ -148,6 +159,13 @@ Item {
                 cadence = Model.cadenceOf(data.cadence);
             if (data.agent !== undefined)
                 agent = data.agent;
+            if (typeof data.conventions === "boolean") {
+                conventions = data.conventions;
+                if (skillsDue) {
+                    skillsDue = false;
+                    tendSkills(conventions ? "install" : "remove");
+                }
+            }
             if (remote && typeof data.needsYouTotal === "number")
                 remoteBadge = data.needsYouTotal;
             unreachable = false;
@@ -194,6 +212,8 @@ Item {
         const answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
         pending = ({ exit: null, out: null, err: null });
         note(changeTarget, answer);
+        if (!answer.failed && typeof answer.conventions === "boolean")
+            tendSkills(answer.conventions ? "install" : "remove");
         Qt.callLater(function() { root.refresh(true) });
     }
 
@@ -224,6 +244,24 @@ Item {
 
     function setCustomAgent(command) {
         change(["set-agent", "--custom", command], "agent");
+    }
+
+    // The switch is the runner's; the skill's copies are this machine's, made once the runner saved the switch on
+    // and taken back once it saved it off.
+    function setConventions(on) {
+        change(["set-conventions", on ? "on" : "off"], "agent");
+    }
+
+    // `skills install|remove|status` here, answered with the state of each harness. One asked for while another
+    // runs waits for it, the last one asked winning.
+    function tendSkills(action) {
+        if (skillsProcess.running) {
+            skillsNext = action;
+            return ;
+        }
+        skillsNext = "";
+        skillsProcess.command = [helperPath(), "skills", action, "--json"];
+        skillsProcess.running = true;
     }
 
     // Edit opens the user's copy (made from the shipped file at first) in their editor; reset removes it.
@@ -517,6 +555,32 @@ Item {
 
         stderr: StdioCollector {
             id: instructionsErrors
+
+            waitForEnd: true
+        }
+    }
+
+    Process {
+        id: skillsProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            if (exitCode !== 0) {
+                root.agentNote = String(skillsErrors.text || "").trim() || "Could not reach the skill folders.";
+                root.agentFailed = true;
+            }
+            if (root.skillsNext !== "")
+                Qt.callLater(function() { root.tendSkills(root.skillsNext) });
+        }
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: if (text.trim() !== "") root.skills = Model.skillsOf(text)
+        }
+
+        stderr: StdioCollector {
+            id: skillsErrors
 
             waitForEnd: true
         }

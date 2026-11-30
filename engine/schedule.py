@@ -20,7 +20,7 @@ from engine import config, github
 SERVICE = f"{config.NAME}.service"
 TIMER = f"{config.NAME}.timer"
 COPIED = ("omarchy-fork-maintenance", "VERSION")  # the files of the engine's folder that make the installed copy
-COPIED_FOLDERS = ("engine", "prompts")  # and its folders, when it has them
+COPIED_FOLDERS = ("engine", "prompts", "skills")  # and its folders, when it has them
 
 
 class Error(Exception):
@@ -87,7 +87,7 @@ def version_of(folder: str) -> Optional[str]:
 
 
 def install_copy() -> bool:
-    """Copy the engine, its entry script, `engine/`, `prompts/` and `VERSION`, to the install folder, unless that
+    """Copy the engine, its entry script, `engine/`, `prompts/`, `skills/` and `VERSION`, to the install folder, unless that
     holds this very version already. True when it copied."""
     source = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     target = install_dir()

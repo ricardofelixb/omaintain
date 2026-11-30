@@ -32,6 +32,7 @@ Panel {
   onOpenedChanged: {
     forks.runStarted = false
     if (!opened) return
+    forks.skillsDue = true
     forks.refresh(true)
     forks.loadMachines()
     if (panelFlick) panelFlick.contentY = 0
@@ -617,6 +618,58 @@ Panel {
                 fontFamily: root.fontFamily
                 tooltipText: "Remove your copy and use the shipped instructions"
                 onClicked: root.resetConfirmOpen = true
+              }
+            }
+
+            RowLayout {
+              width: agentSection.width
+              spacing: Style.space(8)
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(1)
+
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: "Recommended fork conventions (recommended)"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: Model.conventionsText(forks.skills)
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+
+                Repeater {
+                  model: agentSection.visible ? Model.skillRows(forks.skills, Quickshell.env("HOME")) : []
+
+                  Text {
+                    required property var modelData
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: modelData.text
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideMiddle
+                  }
+                }
+              }
+
+              ToggleSwitch {
+                checked: forks.conventions
+                foreground: root.foreground
+                Layout.alignment: Qt.AlignTop
+                onToggled: forks.setConventions(!forks.conventions)
               }
             }
 

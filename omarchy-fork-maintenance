@@ -12,6 +12,13 @@ checks pass.
   omarchy-fork-maintenance set-agent <id> | set-agent --custom '<command>'
   omarchy-fork-maintenance instructions show|edit|reset|put
                                                    put: the instructions become what stdin holds
+  omarchy-fork-maintenance set-conventions <on|off>
+                                                   whether the agent of a conflict also follows the fork-maintenance
+                                                   skill (recommended fork conventions)
+  omarchy-fork-maintenance skills install|remove|status [--json]
+                                                   that skill for your everyday agents, on this machine: copy it to
+                                                   the skill folder of each harness installed here, take back the
+                                                   copies you didn't change, or say whose is where
   omarchy-fork-maintenance run [--dry-run] [--verbose] [--fork <slug> [--now]]
                                                    tend the switched-on forks (or the one named) now; --now
                                                    syncs that fork at once, whatever the week says
@@ -24,8 +31,8 @@ checks pass.
   omarchy-fork-maintenance machines [--json]       this machine and the Linux peers of your tailnet
   omarchy-fork-maintenance runner use <target>|local
                                                    the machine that runs the maintenance: set it up over ssh, and
-                                                   from then on the commands above run there (machines, runner and
-                                                   schedule stay here); --here before any command runs it on
+                                                   from then on the commands above run there (skills, machines,
+                                                   runner and schedule stay here); --here before any command runs it on
                                                    this machine, as the timer and the runner's own calls do
 """
 
@@ -40,7 +47,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import agents, config, github, runner, schedule, status, sync, tailnet  # noqa: E402
+from engine import agents, config, github, runner, schedule, skills, status, sync, tailnet  # noqa: E402
 
 
 def parser() -> argparse.ArgumentParser:
@@ -72,6 +79,10 @@ def parser() -> argparse.ArgumentParser:
     instructions.add_argument("action", choices=("show", "edit", "reset", "put"))
     instructions.add_argument("--edited", action="store_true",
                               help="with put: send the runner the copy of its instructions that edit opened")
+    commands.add_parser("set-conventions", allow_abbrev=False, help="recommended fork conventions, on or off").add_argument("value")
+    skills_ = commands.add_parser("skills", allow_abbrev=False, help="the fork-maintenance skill in this machine's harnesses")
+    skills_.add_argument("action", choices=("install", "remove", "status"))
+    skills_.add_argument("--json", action="store_true", help="print the answer the panel reads")
     state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
     state.add_argument("--json", action="store_true", help="print the answer the panel reads")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
@@ -90,8 +101,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def forks_answer() -> Dict[str, Any]:
+    """The account's forks and their switches, and the switch all forks share: the panel learns it from its first
+    listing, the light one too, and also when GitHub can't be read, as the config that holds it is here."""
     try:
-        return github.fork_list(config.enabled_slugs())
+        return {**github.fork_list(config.enabled_slugs()), "conventions": config.conventions()}
     except config.ConfigError as error:
         return {"state": "error", "login": "", "message": github.redact(str(error)), "forks": []}
 
@@ -171,6 +184,37 @@ def choose_agent(preset: Optional[str], custom: Optional[str]) -> int:
     return 0
 
 
+def choose_conventions(value: str) -> int:
+    """`set-conventions`: saved for all forks, answered with what the config holds."""
+    if value not in ("on", "off"):
+        return refuse(f"{value} is not on or off")
+    try:
+        config.set_conventions(value == "on")
+        print(json.dumps({"conventions": config.conventions()}))
+    except config.ConfigError as error:
+        return refuse(str(error))
+    return 0
+
+
+def manage_skills(action: str, as_json: bool) -> int:
+    """`skills`: the fork-maintenance skill in the folders of the harnesses installed on this machine. With --json
+    the answer is the state of each after the action, as the panel lists them."""
+    found = agents.installed()
+    try:
+        said = skills.install(found) if action == "install" else skills.remove() if action == "remove" else []
+        rows = skills.status(found)
+    except (OSError, config.LockError) as error:
+        print(github.redact(str(error)), file=sys.stderr)
+        return 1
+    if as_json:
+        said = [json.dumps(rows)]
+    elif action == "status":
+        said = [f"{row['harness']}  {row['state']}  {row['path']}" for row in rows]
+    if said:
+        print("\n".join(said))
+    return 0
+
+
 def instructions(action: str) -> int:
     """`instructions`: edit prints the user's file (a copy of the shipped one at first), reset removes it, show prints
     whose is in use, where, and what it says."""
@@ -212,7 +256,7 @@ def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
     return 0
 
 
-UPGRADES = ("forks", "status", "set", "set-cadence", "set-agent", "instructions")  # what the panel runs, from its own checkout
+UPGRADES = ("forks", "status", "set", "set-cadence", "set-agent", "set-conventions", "instructions")  # what the panel runs, from its own checkout
 
 
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
@@ -351,7 +395,7 @@ def choose_runner(action: str, target: str) -> int:
     return 0
 
 
-FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "agents", "status", "run", "instructions")
+FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "set-conventions", "agents", "status", "run", "instructions")
 
 
 def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
@@ -402,6 +446,10 @@ def main(argv: List[str]) -> int:
         return cadence(args.sync_days, args.run_hours)
     if args.command == "set-agent":
         return choose_agent(args.preset, args.custom)
+    if args.command == "set-conventions":
+        return choose_conventions(args.value)
+    if args.command == "skills":
+        return manage_skills(args.action, args.json)
     if args.command == "instructions":
         if args.edited:  # the panel's save of a runner's copy, arriving after this machine became the runner
             refuse("this machine runs the maintenance now: choose Edit instructions again")

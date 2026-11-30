@@ -5,7 +5,8 @@ agent works in a checkout of the fork the engine makes for it, not in one of the
 that checkout's config, so its `git push` and `gh` need nothing else. It is started through the user's login shell, so
 that a harness installed through mise, npm or the like is found as in a terminal, and detached from the run: under
 systemd in a unit of its own, which the service's end doesn't stop. The prompt is the facts of the conflict followed by
-the instructions: the user's own, fork-conflicts.md beside the config, else the shipped prompts/fork-conflicts.md.
+the instructions: the user's own, fork-conflicts.md beside the config, else the shipped prompts/fork-conflicts.md. With
+"Recommended fork conventions" on, the fork-maintenance skill follows them.
 
 The agent is the one the user chose (`set-agent`), a preset or a custom command of their own, else the first installed
 preset. Each placeholder in a command is replaced by its value shell-quoted, a list of files by each one quoted: the
@@ -25,7 +26,7 @@ import subprocess
 import tempfile
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from engine import config, github
+from engine import config, github, skills
 
 
 class Error(Exception):
@@ -51,6 +52,8 @@ PLACEHOLDERS = ("prompt", "checkout", "fork", "upstream", "branch", "pr", "files
 PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}")  # ${NAME} is the shell's
 SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
+# The skill is written for an agent that someone answers; the one of a conflict has nobody.
+UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
 
 
 class Facts(NamedTuple):
@@ -410,8 +413,15 @@ def summary(found: List[Dict[str, str]]) -> Dict[str, Any]:
     return {"chosen": choice or None, "installed": found, "instructions": whose}
 
 
-def prompt(facts: Facts, text: str) -> str:
-    """What the agent is told: the facts of this conflict, then the instructions."""
+def conventions() -> str:
+    """The fork conventions a run adds to the prompt, the shipped skill without its front matter; '' while the switch
+    is off."""
+    return skills.body() if config.conventions() else ""
+
+
+def prompt(facts: Facts, text: str, conventions: str = "") -> str:
+    """What the agent is told: the facts of this conflict, then the instructions, then the fork conventions when the
+    user turned them on."""
     pr = f"its draft PR is #{facts.pr}" if facts.pr else "its draft PR is the one open from it"
     shown = ", ".join(map(printable, facts.files))
     lines = [
@@ -425,7 +435,10 @@ def prompt(facts: Facts, text: str) -> str:
     ]
     if facts.lacks_base:
         lines.append(f"- The branch lacks the newest commits of the fork's `{facts.base}`: also merge `origin/{facts.base}` into it, before upstream.")
-    return "\n".join(lines) + "\n\n" + text
+    told = "\n".join(lines) + "\n\n" + text
+    if conventions:
+        told = f"{told.rstrip()}\n\n# Fork conventions\n\n{UNATTENDED}\n\n{conventions}"
+    return told
 
 
 def agents_dir() -> str:

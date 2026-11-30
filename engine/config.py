@@ -137,6 +137,18 @@ def agent() -> Dict[str, str]:
     return {}
 
 
+def conventions() -> bool:
+    """Whether "Recommended fork conventions" is on, for all forks; off until the user turns it on."""
+    return load().get("conventions") is True
+
+
+def set_conventions(on: bool) -> None:
+    with transaction():
+        data = load()
+        data["conventions"] = on
+        save(data)
+
+
 def set_agent(choice: Dict[str, str]) -> None:
     """Save the agent's choice, checked by its caller, keeping everything else."""
     with transaction():
