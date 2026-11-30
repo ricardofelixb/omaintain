@@ -1,0 +1,70 @@
+feature_name: omarchy-fork-maintenance machines updated
+core_value: >-
+  Once a fork's sync PR merges, the copies of that fork the user runs update themselves, so merging upstream,
+  resolving conflicts and installing the result are one automatic loop, with no setup on a single Omarchy laptop.
+summary: |
+  A follow-up to e01 and e02 (omarchy-fork-maintenance). After a switched-on fork's default branch moves, the plugin
+  finds the copies of that fork by remote URL, with nothing listed by hand, and updates them: an Omarchy plugin
+  installed from the fork through Omarchy's own `omarchy plugin update <id> --yes`, and a git clone by fast-forward
+  only when it is clean and on its default branch, else it is shown as left alone with the reason. Each fork may have
+  one optional command that runs in a copy after it updates (a rebuild or reinstall). One switch, "Update my machines
+  after a merge", is on by default.
+
+  Clones are looked for in Omarchy's `~/Work`, the usual clone folders that exist and the home folder's direct
+  children, never across the whole home; the user can replace the list. The machine that runs the maintenance updates
+  its own copies in each run. Another Omarchy machine with the plugin updates itself when it reads the runner's
+  status. Machines without the plugin can be added to an optional list, empty until used; the runner then runs the
+  same update there over SSH (e01s07's transport), needing only python3, git and ssh there, and retries an
+  unreachable machine on the next run.
+in_scope:
+  - id: IS-1
+    item: Copies on the machine that runs the maintenance - found by remote URL in a default folder list the user can
+      replace, plugin copies through omarchy plugin update, clones fast-forwarded only when clean on the default
+      branch, left-alone reasons, one optional update command per fork, the switch on by default, the run's step,
+      panel and README
+    story: e03s01
+  - id: IS-2
+    item: Other machines - plugin machines pull the runner's job when they read its status; an optional list of
+      machines without the plugin, checked on add, pushed to over SSH after a merge with nothing installed there,
+      retried while unreachable; panel and README
+    story: e03s02
+out_of_scope:
+  - item: A general machine updater (Omarchy updates, other operating systems' packages, anything but a fork's copies)
+    why: The owner may want it later; e03 stays fork-scoped, with the machine list as objects and a versioned job of
+      task kinds so it can grow there without a new transport.
+  - item: Searching the whole home folder for clones
+    why: It walks caches, mail and media and finds the engine's own throwaway clones; a short default list finds the
+      usual places and the user can replace it.
+  - item: Stashing, resetting, rebasing or force-updating a copy
+    why: A copy is the user's working tree; only a clean fast-forward is safe to do unasked.
+  - item: Installing anything on a listed machine (the plugin, a scheduler, launchd, keys, an SSH server)
+    why: The owner's decision 4 - those machines need only python3, git and ssh; the runner pushes.
+  - item: Reaching a plugin machine over SSH
+    why: Laptops usually run no SSH server; a plugin machine pulls when it reads the runner's status.
+  - item: Windows machines
+    why: The plugin is Linux first; a Windows machine can't be offered as a peer and isn't tested.
+constraints:
+  - Do not edit the e01 or e02 capsules beyond e02's ordering line; e03 relies on e01s01 to e01s08 and e02, and lands
+    before e01s09 (the removal of the previous fork script).
+  - A user with one Omarchy laptop gets the full value with zero setup; the list of other machines stays empty and
+    out of the way until used, and nothing assumes a tailnet, a server, another job runner or a folder layout.
+  - Every setting needs a reason a typical user would change it - the switch, the folder list and the per fork update
+    command are the only ones.
+  - Reuse Omarchy's own plugin update for plugin copies; reuse e01s07's ssh transport and machine list.
+  - React to events where possible - the merge's run updates; no polling of other machines; the scheduled run is the
+    accepted exception.
+  - No secrets in config; credentials stay with gh, git and ssh.
+  - About 400 changed lines per story, tests aside.
+success_criteria:
+  - >-
+    With only the plugin installed on one laptop and a fork switched on, a merged sync PR leaves the fork's plugin
+    copy and clean clones on that laptop at the fork's head, with no setting touched.
+  - A clone that is dirty, on another branch, or ahead of the fork is never moved, and the panel says why.
+  - >-
+    A machine with python3, git and ssh but without the plugin, once added to the list, reaches the fork's head after
+    the run that merges, or the first run after it comes back online.
+references:
+  - specs/epics/e01-fork-maintenance/e01s07-choose-runner-machine.md (ssh transport and machine list, in the e01s07
+    job's worktree while e01 is in progress)
+  - /usr/share/omarchy/bin/omarchy-plugin-update (Omarchy's plugin update, checked 2026-11-29)
+  - /usr/share/omarchy/install/user/mise-work.sh (Omarchy creates ~/Work)

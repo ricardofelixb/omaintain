@@ -1,0 +1,44 @@
+story_id: e03s01
+title: After a merge, the fork's copies on this machine update themselves
+spec: e03s01-copies-update-here.md
+repo: omarchy-fork-maintenance
+status: failing
+bcps: 8
+tasks:
+  - id: 1
+    description: Failing tests for URL matching, the folder search, fast-forward of clean clones, each left-alone reason, plugin copies through omarchy plugin update, the update command, the switch and switched-on forks only
+    verify: python3 -I -m unittest discover -s tests -p 'test_copies.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: critical, categories: [engine, copies] }
+  - id: 2
+    description: engine/copies.py, updates config, the run's update step, copies --json, updates on|off|folders|now and set <slug> update-command
+    verify: python3 -I -m unittest discover -s tests -p 'test_copies.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: critical, categories: [engine, copies] }
+  - id: 3
+    description: Panel Updates section, each card's copies line and the per fork update command field, README section
+    verify: tests/run.sh
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [panel] }
+  - id: 4
+    description: This machine's copies of the switched-on forks are listed without changing anything
+    verify: >-
+      ./omarchy-fork-maintenance copies --json | jq -e 'type == "array" and all(.[]; has("fork") and has("path") and (.kind == "plugin" or .kind == "clone"))'
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [live] }
+  - id: 5
+    description: Omarchy's plugin update still takes an id and --yes
+    verify: >-
+      if command -v omarchy >/dev/null; then omarchy plugin update --help | grep -q -- '\[id\] \[--yes\]'; fi
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [live] }
