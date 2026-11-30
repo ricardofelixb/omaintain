@@ -35,6 +35,11 @@ Item {
     property var skills: null
     // The review of the agent's merge, for all forks: {enabled, rounds, agent, instructions}, as status said.
     property var review: null
+    // The models and levels of each role's harness, by preset id ("listing" while asked), as `models --json` answered.
+    // They are listed again each time the panel opens and for another runner, since harnesses change their lists.
+    property var listings: ({})
+    property var listingQueue: []
+    property string listingRunner: ""
     // The skill folders are brought in step with the switch when the widget loads, which is also after a plugin
     // update, each time the panel opens and when another runner is chosen: by the first listing after, which says
     // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
@@ -112,6 +117,7 @@ Item {
         status = "";
         message = "";
         error = "";
+        forgetListings();
         refresh(true);
     }
 
@@ -268,6 +274,43 @@ Item {
 
     function setCustomReviewer(command) {
         change(["set-review", "--custom", command], "agent");
+    }
+
+    // A role's model or effort, "default" for the harness's own; the engine drops an effort the new model doesn't take.
+    function setTuning(forReview, flag, value) {
+        change([forReview ? "set-review" : "set-agent", flag, value === "" ? Model.DEFAULT : value], "agent");
+    }
+
+    onAgentChanged: listRoles()
+    onReviewChanged: listRoles()
+
+    function forgetListings() {
+        listings = ({});
+        listingQueue = [];
+    }
+
+    // Each role's harness is listed once, one listing at a time.
+    function listRoles() {
+        var copy = Object.assign({}, listings);
+        [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)].forEach(function(role) {
+            if (role && role.preset !== "" && copy[role.preset] === undefined) {
+                copy[role.preset] = "listing";
+                listingQueue = listingQueue.concat([role.preset]);
+            }
+        });
+        listings = copy;
+        nextListing();
+    }
+
+    function nextListing() {
+        if (!ready || modelsProcess.running || modelsProcess.waiting || listingQueue.length === 0)
+            return ;
+        modelsProcess.preset = listingQueue[0];
+        listingQueue = listingQueue.slice(1);
+        listingRunner = runner;
+        modelsProcess.waiting = true;
+        modelsProcess.command = [helperPath(), "models", "--json", modelsProcess.preset];
+        modelsProcess.running = true;
     }
 
     function setConventions(on) {
@@ -632,6 +675,30 @@ Item {
             id: skillsErrors
 
             waitForEnd: true
+        }
+    }
+
+    Process {
+        id: modelsProcess
+
+        property string preset: ""
+        property bool waiting: false // until its answer is read, which may come after it exits
+
+        running: false
+        command: []
+        onExited: Qt.callLater(function() { root.nextListing() })
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                if (root.listingRunner === root.runner && root.listings[modelsProcess.preset] === "listing") {
+                    var copy = Object.assign({}, root.listings);
+                    copy[modelsProcess.preset] = Model.listingOf(text);
+                    root.listings = copy;
+                }
+                modelsProcess.waiting = false;
+                Qt.callLater(function() { root.nextListing() });
+            }
         }
     }
 

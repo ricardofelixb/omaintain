@@ -73,6 +73,8 @@ are replaced by their values, each shell-quoted (write them bare, outside your o
 | `{branch}`   | `sync/upstream`                                |
 | `{pr}`       | the draft PR's number                          |
 | `{files}`    | the conflicting files, one argument each       |
+| `{model}`    | the model typed for the command, or `''`       |
+| `{effort}`   | the effort typed for the command, or `''`      |
 
 Any other `{name}` is refused; `${NAME}` is the shell's. Write each placeholder bare, as an argument of a program or the file
 of a redirection, at the top or inside `$( )`, `<( )` or a subshell; its value is already quoted. Anywhere the shell
@@ -84,6 +86,34 @@ outside quotes takes no placeholders after it: `{l,}et` is `let`. What a program
 up to that program. The values come from repos you don't control (upstream picks the file names), so they are quoted and never run by the command line,
 whatever they hold. The command itself is yours and runs as you,
 like a cron line you wrote; it is only ever read from your config.
+
+Each role, the agent and the reviewer, runs its harness's default model and effort unless you pick its own, in the
+Agent section's Model and Effort fields under the role's harness or:
+
+```sh
+omarchy-fork-maintenance set-agent --model anthropic/claude-fable-5-2 --effort high   # default goes back to the harness's
+omarchy-fork-maintenance set-review --model gemini-4-hydrogen --effort medium
+omarchy-fork-maintenance models --json pi    # {preset, listed, models: [{id, name, efforts}], efforts}
+```
+
+The model is passed with the harness's own flag, shell-quoted, and the effort with its own flag, only when set; with
+neither the command is the preset's above. Choosing another harness puts both back on its defaults; a model whose
+levels don't include the effort clears the effort. The model is one line of at most 200 characters, and the effort one
+of the levels below; a model or level the harness rejects makes its run fail, shown as needing you with the log.
+
+| preset   | model flag | models listed from                     | effort flag                     | levels |
+| -------- | ---------- | -------------------------------------- | ------------------------------- | ------ |
+| `claude` | `--model`  | none: typed, `fable`, `opus`, `sonnet` suggested | `--effort`            | low, medium, high, xhigh, max |
+| `codex`  | `-m`       | `codex debug models`                   | `-c model_reasoning_effort="<e>"` | the model's own levels; low to max for the default model |
+| `pi`     | `--model`  | `pi --list-models`                     | `--thinking`                    | off, minimal, low, medium, high, xhigh, max |
+| `agy`    | `--model`  | `agy models`                           | `--effort`                      | low, medium, high, xhigh, max |
+| `gemini` | `-m`       | `gemini models` (from v0.67.0)         | none                            | none |
+
+The lists are read through your login shell when the Agent section opens, for up to 20 seconds; a harness that lists
+none, or fails to, gets a typed model. A model that carries its level, pi's `provider/id:high` or Antigravity's
+`gemini-4-hydrogen-high`, takes no effort, so the field hides. Gemini CLI sets thinking only in its own settings file,
+which this plugin doesn't write. A custom command gets them as `{model}` and `{effort}`, typed in the two fields under
+it, `''` when unset. Each run's log line names the model and effort, or "default model" and "default effort".
 
 A preset wrapped in a sandbox that can write only the clone and Claude's own state:
 
@@ -126,6 +156,7 @@ omarchy-fork-maintenance set-review on|off                 # on by default
 omarchy-fork-maintenance set-review --rounds 3             # 1 to 5 rounds before the fork needs you
 omarchy-fork-maintenance set-review --agent claude|same    # an installed preset, or the conflict agent (same)
 omarchy-fork-maintenance set-review --custom '<command>'   # the placeholders of a custom agent, plus {verdict} and {sha}
+omarchy-fork-maintenance set-review --model <m>|default --effort <e>|default   # the reviewer's own, as in Agent
 omarchy-fork-maintenance instructions edit|reset|show --review
 ```
 
@@ -270,9 +301,10 @@ prints what `forks --json` does and, for each switched-on fork, `behind` (commit
 its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`, `agent`), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
 6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and
-`needsYouTotal` over all forks, the top-level `review` (`enabled`, `rounds`, `agent`, `instructions`), the
+`needsYouTotal` over all forks, the top-level `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), the
 `cadence`, and the top-level `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
-installed), `installed` (the presets found, `id`, `name`, `path`) and `instructions` (`shipped` or `user`), and the
+installed), `installed` (the presets found, `id`, `name`, `path`), `model` and `effort` (`null` for the harness's
+default) and `instructions` (`shipped` or `user`), and the
 top-level `conventions` (`true` while "Recommended fork conventions" is on).
 
 Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run

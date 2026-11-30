@@ -175,7 +175,7 @@ var SETTINGS = [
 ]
 
 // What a custom command may hold, as the engine fills them in, shell-quoted.
-var PLACEHOLDERS = "{prompt} prompt file · {checkout} · {fork} · {upstream} · {branch} · {pr} · {files}"
+var PLACEHOLDERS = "{prompt} prompt file · {checkout} · {fork} · {upstream} · {branch} · {pr} · {files} · {model} · {effort}"
 var REVIEW_PLACEHOLDERS = PLACEHOLDERS + " · {verdict} verdict file · {sha} merge under review"
 
 // The Agent section's choices: each installed preset by its harness, then the custom command; the one a run uses is
@@ -215,6 +215,61 @@ function reviewChoices(review, agent) {
 
 function reviewCustom(review) {
   return customCommand({ chosen: review && review.agent })
+}
+
+// A role's harness, model and effort, as status said: the resolver's chosen agent or the first installed preset; the
+// reviewer's own agent, null when it is the resolver's ("same as resolver") or there is no agent.
+var DEFAULT = "default"
+
+function tuningOf(agent, review, forReview) {
+  var chosen = forReview ? (review && review.agent) : (agent && agent.chosen)
+  var found = (agent && Array.isArray(agent.installed)) ? agent.installed : []
+  if (!chosen && (forReview || found.length === 0)) return null
+  var custom = !!chosen && typeof chosen.custom === "string"
+  var preset = custom ? "" : String(chosen ? chosen.preset || "" : found[0].id)
+  var row = found.filter(function(p) { return p && p.id === preset })[0]
+  var source = (forReview ? review : agent) || {}
+  return { preset: preset, custom: custom, name: custom ? "the custom command" : String(row ? row.name : preset),
+           model: typeof source.model === "string" ? source.model : "",
+           effort: typeof source.effort === "string" ? source.effort : "" }
+}
+
+// `models --json`'s answer, untrusted: only its strings are kept; an answer that isn't one is a harness without listing
+// or effort control, so the model is typed and no effort is offered.
+function listingOf(raw) {
+  var data = {}
+  try { data = JSON.parse(String(raw)) || {} } catch (failure) {}
+  var strings = function(list) { return Array.isArray(list) ? list.filter(function(s) { return typeof s === "string" }) : [] }
+  var models = (Array.isArray(data.models) ? data.models : []).filter(function(m) { return m && typeof m.id === "string" })
+  return { listed: data.listed === true && models.length > 0, efforts: strings(data.efforts), suggestions: strings(data.suggestions),
+           suffix: typeof data.level_suffix === "string" ? data.level_suffix : "",
+           models: models.map(function(m) {
+             return { id: m.id, name: typeof m.name === "string" && m.name !== "" ? m.name : m.id,
+                      efforts: Array.isArray(m.efforts) ? strings(m.efforts) : null }
+           }) }
+}
+
+function modelOptions(listing, model) {
+  var rows = [{ value: DEFAULT, label: "Harness default" }].concat((listing ? listing.models : []).map(function(m) {
+    return { value: m.id, label: m.name === m.id ? m.id : m.name + " · " + m.id }
+  }))
+  if (model !== "" && !rows.some(function(row) { return row.value === model }))
+    rows.push({ value: model, label: model })  // set by hand, or no longer listed
+  return rows
+}
+
+// The levels the effort may take: the chosen model's where the listing gives them (Codex), else the harness's; none
+// when the harness has no effort control or the model carries its own level (pi's "…:high", agy's "…-high").
+function effortLevels(listing, model) {
+  if (!listing || listing.efforts.length === 0) return []
+  if (listing.suffix !== "" && listing.efforts.some(function(level) { return model.endsWith(listing.suffix + level) }))
+    return []
+  var own = listing.models.filter(function(m) { return model !== "" && m.id === model && m.efforts && m.efforts.length })[0]
+  return own ? own.efforts : listing.efforts
+}
+
+function effortOptions(listing, model) {
+  return [{ value: DEFAULT, label: "Harness default" }].concat(effortLevels(listing, model))
 }
 
 function instructionsText(agent) {
