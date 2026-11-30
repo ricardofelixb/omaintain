@@ -288,7 +288,7 @@ class Merge(SyncCase):
             self.advance(days)
             self.assertEqual(self.run_forks(), [])
             self.assertEqual(self.tip("sync/upstream"), head)
-        self.assertIn("me/app: new upstream commits wait for the weekly sync", self.said)
+        self.assertIn("me/app: new upstream commits wait for the next sync", self.said)
 
     def test_the_forks_own_commit_reaches_the_open_pr_but_upstreams_news_wait(self):
         head = self.open_sync_pr()

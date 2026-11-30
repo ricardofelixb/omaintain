@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, github, sync
+from engine import agents, config, github, schedule, sync
 from support import load_entry
 from support import listed as repo_entry
 
@@ -184,11 +184,17 @@ class SyncCase(unittest.TestCase):
             mock.patch.object(github, "account", self.account),
             mock.patch.object(github, "remote_url", self.remote_url),
             mock.patch.object(sync, "now", lambda: self.clock),
+            mock.patch.object(schedule, "slot", lambda at, chosen=None: self.slot(at, chosen)),
         ):
             patch.start()
             self.addCleanup(patch.stop)
         self.build("main", "main")
         config.set_enabled("me/app", True)
+
+    def slot(self, at, chosen=None):
+        """The slot the forks last synced at: here a week before any clock, so that a test's days say what is due
+        whatever weekday it runs on. The schedule's own tests put the real slots back."""
+        return at - datetime.timedelta(days=7)
 
     def git(self, *args, cwd):
         done = subprocess.run(["git", *args], cwd=cwd, env={**os.environ}, check=True, capture_output=True, text=True)
@@ -389,7 +395,7 @@ class Sync(SyncCase):
         with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears):
             self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.tip("sync/upstream"), self.creates()), (before, []))
-        self.assertIn("me/app: new upstream commits wait for the weekly sync", self.said)  # a PR now open holds its branch
+        self.assertIn("me/app: new upstream commits wait for the next sync", self.said)  # a PR now open holds its branch
 
     def test_a_pr_that_appears_before_the_first_push_leaves_the_branch_to_it(self):
         self.commit_to(self.upstream, "a.txt", "1")

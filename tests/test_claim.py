@@ -232,7 +232,7 @@ class Claim(ClaimCase):
         self.advance(1)
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.tip("sync/upstream"), self.spawned), (pr_tip, []))  # held for the week
-        self.assertIn("me/app: upstream sync conflicts in a.txt wait for the weekly sync", self.said)
+        self.assertIn("me/app: upstream sync conflicts in a.txt wait for the next sync", self.said)
         self.advance(24 * 8)
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.git("log", "-1", "--format=%s", self.tip("sync/upstream"), cwd=self.origin)[: len(CLAIM)], CLAIM)

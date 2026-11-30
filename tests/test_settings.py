@@ -1,4 +1,4 @@
-"""The settings choose what a run does with the switched-on forks, one set for all of them; the cadence moves the timer."""
+"""The settings choose what a run does with the switched-on forks, one set for all of them; the schedule says when they sync."""
 
 # pyright: basic
 
@@ -20,6 +20,7 @@ from test_sync import JAN_5, SyncCase
 
 TIMER = "omarchy-fork-maintenance.timer"
 DEFAULTS = {"sync": True, "merge": True, "tags": False, "agent": True}
+WEEKLY = {"every": "week", "weekday": "monday", "hour": 3}
 
 
 class SettingsCase(SyncCase):
@@ -60,7 +61,7 @@ class Settings(SettingsCase):
     def test_a_config_without_settings_reads_as_the_defaults(self):
         self.config_file().write_text(json.dumps({"version": 1, "forks": {"me/app": {"enabled": True}}}))
         self.assertEqual(config.settings(), DEFAULTS)
-        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
+        self.assertEqual(config.schedule(), WEEKLY)
 
     def test_what_was_chosen_is_kept_when_a_fork_is_switched_off_and_on(self):
         self.assertEqual(self.main("set", "tags", "on"), 0)
@@ -152,16 +153,6 @@ class Settings(SettingsCase):
         needs = self.status_fork()["needsYou"]
         self.assertEqual(needs, [{"kind": "conflict", "text": "upstream sync conflicts in README: resolve them by hand (agent off)"}])
 
-    def test_a_shorter_sync_cadence_makes_the_next_sync_due_sooner(self):
-        self.commit_to(self.upstream, "a.txt", "1")
-        self.gh.merged.append("2026-01-05T09:00:00Z")
-        self.clock = JAN_5 + datetime.timedelta(days=3)
-        self.assertEqual(self.run_forks(), [])
-        self.assertFalse(self.has_branch("sync/upstream"))
-        self.assertEqual(self.main("set-cadence", "--sync-days", "3"), 0)
-        self.assertEqual(self.run_forks(), [])
-        self.assertTrue(self.has_branch("sync/upstream"))
-
 
 class Migration(SettingsCase):
     """Before 0.10.0 each fork held its own switches; they become the one set when the config is read."""
@@ -195,10 +186,10 @@ class Migration(SettingsCase):
 
     def test_the_next_save_writes_the_one_set_and_keeps_what_else_each_fork_held(self):
         self.hold({"me/app": {"enabled": True, "tags": True, "merge": False, "updateCommand": "make"}})
-        config.set_cadence(3, None)
+        config.set_schedule(hour=4)
         self.assertEqual(json.loads(self.config_file().read_text()), {
             "version": 1,
-            "syncEveryDays": 3,
+            "schedule": {**WEEKLY, "hour": 4},
             "settings": {"sync": True, "merge": False, "tags": True, "agent": True},
             "forks": {"me/app": {"enabled": True, "updateCommand": "make"}},
         })  # fmt: skip
@@ -208,6 +199,29 @@ class Migration(SettingsCase):
         self.hold({"me/app": {"enabled": True, "tags": True}}, settings={**DEFAULTS, "merge": False})
         self.assertEqual(config.settings(), {**DEFAULTS, "merge": False})
 
+    def test_a_sync_every_day_becomes_the_daily_schedule_and_any_other_the_weekly_one(self):
+        # before 0.11.0 each fork synced so many days after its own last sync, and the timer's hours were a setting
+        for days, every in ((1, "day"), (2, "week"), (7, "week"), (30, "week"), ("x", "week")):
+            self.hold({"me/app": {"enabled": True}}, syncEveryDays=days, runEveryHours=12)
+            self.assertEqual(config.schedule(), {**WEEKLY, "every": every}, days)
+        self.hold({"me/app": {"enabled": True}}, runEveryHours=1)
+        self.assertEqual(config.schedule(), WEEKLY)
+
+    def test_the_next_save_writes_the_schedule_and_drops_the_days_and_the_hours(self):
+        self.hold({"me/app": {"enabled": True}}, syncEveryDays=1, runEveryHours=12)
+        config.set_setting("tags", True)
+        self.assertEqual(json.loads(self.config_file().read_text()), {
+            "version": 1,
+            "schedule": {**WEEKLY, "every": "day"},
+            "settings": {**DEFAULTS, "tags": True},
+            "forks": {"me/app": {"enabled": True}},
+        })  # fmt: skip
+
+    def test_a_schedule_once_held_is_not_made_again_from_the_days(self):
+        # as an engine from before 0.11.0, on another machine, may write its days beside it
+        self.hold({"me/app": {"enabled": True}}, syncEveryDays=1, schedule={**WEEKLY, "hour": 5})
+        self.assertEqual(config.schedule(), {**WEEKLY, "hour": 5})
+
     def test_a_run_follows_the_migrated_switches(self):
         self.hold({"me/app": {"enabled": True, "sync": False}})
         self.commit_to(self.upstream, "a.txt", "1")
@@ -216,7 +230,7 @@ class Migration(SettingsCase):
 
 
 class Upgrade(SettingsCase):
-    def test_the_version_is_past_the_one_that_ignores_settings_and_cadence(self):
+    def test_the_version_is_past_the_one_that_ignores_settings(self):
         # 0.2.0 was installed before the timer and config locks, 0.4.0 before runners and `--here`
         for older in ("0.1.0", "0.2.0", "0.4.0"):
             self.assertNotEqual((ROOT / "VERSION").read_text().strip(), older)
@@ -242,36 +256,7 @@ class Upgrade(SettingsCase):
 
 
 class Races(SettingsCase):
-    def test_a_refresh_that_read_the_old_hours_cannot_overwrite_a_cadence_change(self):
-        self.main("enable", "me/app")
-        entered, release = threading.Event(), threading.Event()
-        real, refresher = schedule.timer_text, []
-
-        def slow(hours=None):
-            text = real(hours)
-            if threading.current_thread() is refresher[0] and not entered.is_set():
-                entered.set()
-                release.wait(5)
-            return text
-
-        def refresh():
-            with redirect_stderr(io.StringIO()):
-                schedule.refresh()
-
-        with mock.patch.object(schedule, "timer_text", slow):
-            refresher.append(threading.Thread(target=refresh))
-            refresher[0].start()
-            self.assertTrue(entered.wait(5))
-            changer = threading.Thread(target=lambda: config_cadence(self.entry, "12"))
-            changer.start()
-            changer.join(0.5)  # it has to wait for the refresh
-            release.set()
-            refresher[0].join(5)
-            changer.join(5)
-        self.assertEqual(config.cadence()["runEveryHours"], 12)
-        self.assertIn("OnCalendar=*-*-* 00/12:00:00\n", self.timer())
-
-    def test_a_setting_saved_while_a_cadence_is_saved_keeps_both(self):
+    def test_a_setting_saved_while_the_schedule_is_saved_keeps_both(self):
         self.main("enable", "me/app")
         entered, release, setter = threading.Event(), threading.Event(), []
         real = config.load
@@ -287,13 +272,13 @@ class Races(SettingsCase):
             setter.append(threading.Thread(target=lambda: config.set_setting("tags", True)))
             setter[0].start()
             self.assertTrue(entered.wait(5))
-            changer = threading.Thread(target=lambda: config.set_cadence(None, 12))
+            changer = threading.Thread(target=lambda: config.set_schedule(hour=12))
             changer.start()
             changer.join(0.5)  # it has to wait for the setting
             release.set()
             setter[0].join(5)
             changer.join(5)
-        self.assertEqual(config.cadence()["runEveryHours"], 12)
+        self.assertEqual(config.schedule()["hour"], 12)
         self.assertTrue(config.settings()["tags"])
 
     def test_a_malformed_config_gets_the_commands_own_answer_not_a_traceback(self):
@@ -301,108 +286,70 @@ class Races(SettingsCase):
         self.config_file().write_text("{ not json")
         self.assertEqual(self.main("status", "--json"), 0)
         self.assertEqual(json.loads(self.out.getvalue())["state"], "error")
-        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 2)
+        self.assertEqual(self.main("set-schedule", "--hour", "12"), 2)
         self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
         self.assertEqual(self.main("set", "tags", "on"), 2)
         self.assertEqual(self.main("forks", "--json"), 0)
 
 
-def config_cadence(entry, hours):
-    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-        return entry.main(["set-cadence", "--run-hours", hours])
-
-
-class Cadence(SettingsCase):
+class Schedule(SettingsCase):
     def setUp(self):
         super().setUp()
         self.main("enable", "me/app")
         self.calls.clear()
 
-    def test_the_timer_text_for_six_twenty_four_and_one_hours(self):
-        self.assertIn("OnCalendar=*-*-* 00/6:00:00\n", schedule.timer_text(6))
-        self.assertIn("OnCalendar=daily\n", schedule.timer_text(24))
-        self.assertIn("OnCalendar=*-*-* 00/1:00:00\n", schedule.timer_text(1))
-        self.assertIn("every 12 hours", schedule.timer_text(12))
-        self.assertIn("Persistent=true\n", schedule.timer_text(24))
+    def test_until_the_user_says_otherwise_forks_sync_on_monday_at_three(self):
+        self.assertEqual(config.schedule(), WEEKLY)
 
-    def test_the_default_is_every_six_hours_and_every_seven_days(self):
-        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
+    def test_the_schedule_is_saved_and_printed_and_the_timer_is_left_be(self):
+        self.assertEqual(self.main("set-schedule", "--every", "week", "--weekday", "friday", "--hour", "17"), 0)
+        chosen = {"every": "week", "weekday": "friday", "hour": 17}
+        self.assertEqual((json.loads(self.out.getvalue()), config.schedule(), self.calls), (chosen, chosen, []))
 
-    def test_runs_every_twelve_hours_move_the_timer(self):
-        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 0)
-        self.assertIn("OnCalendar=*-*-* 00/12:00:00\n", self.timer())
-        self.assertEqual(self.calls, [("daemon-reload",), ("restart", TIMER)])
-        self.assertEqual(json.loads(self.out.getvalue()), {"syncEveryDays": 7, "runEveryHours": 12})
-        self.assertEqual(config.cadence()["runEveryHours"], 12)
-
-    def test_runs_every_day_are_daily(self):
-        self.assertEqual(self.main("set-cadence", "--run-hours", "24"), 0)
-        self.assertIn("OnCalendar=daily\n", self.timer())
-
-    def test_both_values_are_saved_together_and_a_run_with_the_same_hours_leaves_the_timer_be(self):
-        self.assertEqual(self.main("set-cadence", "--sync-days", "14", "--run-hours", "6"), 0)
-        self.assertEqual(config.cadence(), {"syncEveryDays": 14, "runEveryHours": 6})
-        self.assertEqual(self.calls, [])
+    def test_what_is_not_named_stays_as_it_was(self):
+        self.assertEqual(self.main("set-schedule", "--weekday", "sunday"), 0)
+        self.assertEqual(self.main("set-schedule", "--every", "day"), 0)
+        self.assertEqual(self.main("set-schedule", "--hour", "0"), 0)
+        self.assertEqual(config.schedule(), {"every": "day", "weekday": "sunday", "hour": 0})
 
     def test_a_value_out_of_bounds_is_refused_with_one_line_and_nothing_is_saved(self):
         for argv in (
-            ("--sync-days", "0"),
-            ("--sync-days", "31"),
-            ("--sync-days", "x"),
-            ("--sync-days", "\u00b2"),
-            ("--run-hours", "-6"),
-            ("--run-hours", "5"),
-            ("--run-hours", "0"),
-            ("--run-hours", "25"),
-            ("--sync-days", "10", "--run-hours", "7"),
+            ("--every", "month"),
+            ("--weekday", "Lunes"),
+            ("--hour", "24"),
+            ("--hour", "-1"),
+            ("--hour", "x"),
+            ("--hour", "\u00b2"),
+            ("--every", "day", "--hour", "99"),
         ):
-            self.assertEqual(self.main("set-cadence", *argv), 2, argv)
+            self.assertEqual(self.main("set-schedule", *argv), 2, argv)
             self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
-        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
-        self.assertEqual(self.calls, [])
-
-    def test_a_failed_restart_is_tried_again_by_the_same_cadence(self):
-        with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom") if args[0] == "restart" else (0, "")):
-            self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 1)
-        self.calls.clear()
-        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 0)
-        self.assertEqual(self.calls, [("daemon-reload",), ("restart", TIMER)])
-        self.calls.clear()
-        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 0)
-        self.assertEqual(self.calls, [])
-
-    def test_a_failed_reload_is_tried_again_by_the_next_cadence_change(self):
-        with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom")):
-            self.assertEqual(self.main("set-cadence", "--run-hours", "3"), 1)
-        self.calls.clear()
-        self.assertEqual(self.main("set-cadence", "--sync-days", "10"), 0)
-        self.assertEqual(self.calls, [("daemon-reload",), ("restart", TIMER)])
+        self.assertEqual(config.schedule(), WEEKLY)
 
     def test_the_bounds_themselves_are_accepted(self):
-        for argv in (("--sync-days", "1"), ("--sync-days", "30"), ("--run-hours", "1"), ("--run-hours", "24")):
-            self.assertEqual(self.main("set-cadence", *argv), 0, argv)
+        for argv in (("--hour", "0"), ("--hour", "23"), ("--weekday", "monday"), ("--weekday", "sunday")):
+            self.assertEqual(self.main("set-schedule", *argv), 0, argv)
 
     def test_a_value_the_config_holds_wrong_reads_as_the_default(self):
         data = json.loads(self.config_file().read_text())
-        self.config_file().write_text(json.dumps({**data, "syncEveryDays": 99, "runEveryHours": True}))
-        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
+        for held, read in (
+            ("daily", WEEKLY),
+            ({"every": "month", "weekday": 1, "hour": True}, WEEKLY),
+            ({"every": "day", "hour": 24}, {**WEEKLY, "every": "day"}),
+        ):
+            self.config_file().write_text(json.dumps({**data, "schedule": held}))
+            self.assertEqual(config.schedule(), read, held)
 
-    def test_with_no_timer_installed_the_values_are_saved_and_systemctl_is_not_asked(self):
-        self.main("disable", "me/app")
-        self.calls.clear()
-        self.assertEqual(self.main("set-cadence", "--run-hours", "8"), 0)
-        self.assertEqual((config.cadence()["runEveryHours"], self.calls), (8, []))
-
-    def test_a_timer_that_cannot_be_restarted_is_said_with_exit_1_after_the_values_are_saved(self):
-        with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom") if args[0] == "restart" else (0, "")):
-            self.assertEqual(self.main("set-cadence", "--run-hours", "3"), 1)
-        self.assertIn("WARN schedule", self.err.getvalue())
-        self.assertEqual(config.cadence()["runEveryHours"], 3)
-
-    def test_status_carries_the_cadence(self):
-        self.main("set-cadence", "--sync-days", "9")
+    def test_status_carries_the_schedule(self):
+        self.main("set-schedule", "--every", "day", "--hour", "9")
         self.main("status", "--json")
-        self.assertEqual(json.loads(self.out.getvalue())["cadence"], {"syncEveryDays": 9, "runEveryHours": 6})
+        self.assertEqual(json.loads(self.out.getvalue())["schedule"], {**WEEKLY, "every": "day", "hour": 9})
+
+    def test_a_timer_from_before_the_one_schedule_becomes_the_hourly_check(self):
+        (self.base / "config/systemd/user" / TIMER).write_text(self.timer().replace("OnCalendar=hourly", "OnCalendar=*-*-* 00/6:00:00"))
+        schedule.refresh()
+        self.assertIn("OnCalendar=hourly\n", self.timer())
+        self.assertEqual(self.calls, [("daemon-reload",), ("restart", TIMER)])
 
 
 if __name__ == "__main__":
