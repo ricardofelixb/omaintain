@@ -1,0 +1,110 @@
+id: e01
+slug: fork-maintenance
+title: Forks kept current with their upstream, from one Omarchy plugin
+status: planned
+scope: specs/epics/e01-fork-maintenance/scope.yaml
+updated: 2026-11-29
+goal: >-
+  Switch on a fork in the panel and it gets a weekly upstream sync PR that merges once its checks pass, with the
+  user's chosen agent resolving conflicts, on the machine the user picks, with no setup beyond logins.
+decisions:
+  - One plugin, bar-widget kind (Panel.qml + Service.qml + Model.js, as omarchy-unsaved-work), plus a standalone
+    engine `omarchy-fork-maintenance` in Python 3 standard library only, so it runs on a headless Debian VPS.
+  - The engine is the only thing that talks to GitHub and the scheduler. The panel calls the local engine, which
+    runs the command itself or forwards it to the chosen runner over `ssh -o BatchMode=yes`, and shows its JSON.
+    One code path for both kinds of runner.
+  - The engine lives in a package folder `engine/` (github.py, config.py, sync.py, schedule.py, status.py, tags.py, agents.py, tailnet.py, runner.py, skills.py) behind the
+    entry script. Reason for depth - the ported forks.py alone is 666 lines and the engine is copied to other machines
+    as a folder; modules keep each part reviewable.
+  - The engine installs itself to `~/.local/share/omarchy-fork-maintenance/` (a stable path for the systemd units) and
+    reinstalls when the plugin's version differs, so plugin updates reach every runner with no step.
+  - Config lives on the runner at `$XDG_CONFIG_HOME/omarchy-fork-maintenance/config.json` (forks switched on, their
+    settings, cadence, agent). No secrets. The panel keeps only which machine is the runner, in `panel.json` beside it.
+  - Run state lives on the runner at `$XDG_STATE_HOME/omarchy-fork-maintenance/` (status.json, agent logs, clones).
+  - Pushes use the gh login through `git -c credential.helper='!gh auth git-credential'` on https URLs, so they are the
+    user's own (tag-triggered workflows run) and nothing else needs configuring.
+  - The sync, merge, claim and tag rules are carried over from forks.py with its constants (BRANCH, TITLE, CALENDAR,
+    PASSED, GRACE, CLAIM, CLAIM_WAIT, CLA) and its tests ported to the same FakeGh-over-bare-repos harness.
+  - The run schedule is a systemd user timer, every 6 hours by default, Persistent=true. The weekly sync interval and
+    the run interval are the configurable cadence.
+  - Agent presets are built from each harness's own unattended flags; the custom command is a shell string with
+    placeholders, which is how the owner keeps their orchestrate job.
+  - The shipped conflict instructions (`prompts/fork-conflicts.md`) are neutral, only rules any fork needs, so the
+    plugin imposes no way of organizing a fork. The owner's fork conventions ship as the full fork-maintenance skill
+    (`skills/fork-maintenance/SKILL.md`, MIT) behind one panel switch, off by default; on, it is appended to the
+    conflict prompt and copied into the detected harnesses' user skill folders, and off removes only the copies the
+    plugin recorded and the user didn't change.
+stories:
+  - id: e01s01
+    title: Switch on forks and get the weekly upstream sync PR
+    spec: e01s01-switch-on-forks-and-sync-pr.md
+    bcps: 5
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s02
+    title: Merge the sync PR when its checks pass, on a schedule
+    spec: e01s02-merge-on-checks-and-schedule.md
+    bcps: 5
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s03
+    title: Fork state in the panel and sync now
+    spec: e01s03-fork-state-and-sync-now.md
+    bcps: 3
+    risk: P2
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s04
+    title: Per fork settings, cadence and calendar release tags
+    spec: e01s04-settings-cadence-and-tags.md
+    bcps: 5
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s05
+    title: Conflicts claimed and handed to an agent
+    spec: e01s05-conflicts-claimed-for-an-agent.md
+    bcps: 8
+    risk: P0
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s06
+    title: Choose the conflict agent and edit its instructions
+    spec: e01s06-choose-agent-and-instructions.md
+    bcps: 5
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s07
+    title: Choose the machine that runs the maintenance
+    spec: e01s07-choose-runner-machine.md
+    bcps: 5
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s08
+    title: Recommended fork conventions
+    spec: e01s08-recommended-fork-conventions.md
+    bcps: 3
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e01s09
+    title: Remove forks.py from the orchestrator repo
+    spec: e01s09-remove-orchestrator-forks.md
+    bcps: 2
+    risk: P2
+    delta: REMOVED
+    repo: /home/ricardo/Projects/orchestrator
+    status: planned
+    verify: "cd /home/ricardo/Projects/orchestrator && test ! -e maintenance/forks.py && test ! -e tests/test_maintenance_forks.py && python3 -m unittest discover -s tests"

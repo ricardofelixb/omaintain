@@ -1,0 +1,103 @@
+feature_name: omarchy-fork-maintenance
+core_value: >-
+  Anyone on Omarchy switches on the forks they want kept current, and from then on each one gets a weekly upstream
+  sync PR that merges itself once its checks pass, with an agent of their choice resolving conflicts, on the machine
+  they pick, with no per-machine setup beyond logging in.
+summary: |
+  One Omarchy shell plugin carries a standalone engine (no desktop needed, so it also runs on a headless Linux VPS)
+  and a bar widget panel on top. The engine carries over the behavior of the owner's
+  orchestrator/maintenance/forks.py: per fork, in a throwaway clone, a weekly merge of upstream's default branch onto
+  `sync/upstream` with one PR titled `chore(sync): merge upstream`; every run, a merge of the open sync PR once its
+  checks passed; optionally a calendar release tag when the default branch is ahead of the last one. A conflicting
+  merge is claimed with a claim commit and a draft PR and handed to an agent. GitHub stays the lock between machines,
+  so every step is safe to repeat and two machines running it at once do no harm.
+
+  Everything is detected rather than configured: the GitHub login `gh` already holds, the account's forks and each
+  fork's upstream (GitHub's `parent`), the agent harnesses installed on the machine that runs the maintenance, and the
+  machines on the user's Tailscale network. Forks are opt-in with a switch each; per fork settings default to sync ON,
+  merge ON, agent ON, tags OFF. The user picks the conflict agent from presets for the installed harnesses or a custom
+  command, and can edit the merge instructions the plugin ships.
+
+  The panel shows each fork's state (behind upstream, open sync PR and its checks, what needs the user) with a
+  "sync now" action. Once it matches today's behavior, the old forks.py, its scheduling, tests and docs are removed
+  from the orchestrator repo.
+in_scope:
+  - id: IS-1
+    item: Opt-in list of the account's forks from GitHub and the weekly upstream sync PR on this machine
+    story: e01s01
+  - id: IS-2
+    item: Merge of the sync PR once its checks pass, run on a schedule with no manual setup
+    story: e01s02
+  - id: IS-3
+    item: Per fork state in the panel (behind upstream, sync PR and checks, needs-you rows) and "sync now"
+    story: e01s03
+  - id: IS-4
+    item: Per fork settings with the confirmed defaults, configurable cadence, and calendar release tags
+    story: e01s04
+  - id: IS-5
+    item: Conflicts claimed and handed to an agent installed on the runner, with shipped merge instructions
+    story: e01s05
+  - id: IS-6
+    item: Choice of the conflict agent (presets for installed harnesses or a custom command), per fork agent switch,
+      and editable instructions
+    story: e01s06
+  - id: IS-7
+    item: Choice of the machine that runs the maintenance (this one, a Tailscale peer, or a typed ssh host), set up
+      and read over SSH
+    story: e01s07
+  - id: IS-8
+    item: Optional recommended fork conventions (the fork-maintenance skill) for the conflict agent and the detected
+      harnesses on this machine, off by default
+    story: e01s08
+  - id: IS-9
+    item: Removal of forks.py, its scheduling, tests and docs from the orchestrator repo
+    story: e01s09
+out_of_scope:
+  - item: macOS runners (launchd)
+    why: Owner decision 1, Linux first. The engine is plain Python and git, so a launchd scheduler can be added later.
+  - item: Forks owned by organizations, and gh logins other than the active one
+    why: Deferred. `gh repo list --fork` lists the active login's own repos; the owner's forks all live there.
+  - item: Upstreams that are not the fork's GitHub parent (a hand-set `upstream` remote)
+    why: Dropped on purpose, plug and play means GitHub's parent is the upstream. All six forks maintained today have
+      their upstream remote equal to their GitHub parent (checked 2026-11-29).
+  - item: Its own GitHub sign-in flow, tokens or secrets in config
+    why: Owner constraint; credentials stay with gh and the chosen agent. The panel opens `gh auth login` in a
+      terminal.
+  - item: Webhooks or a hosted service to react to GitHub events
+    why: Needs a public endpoint and a secret, against zero maintenance. The schedule is the accepted exception.
+  - item: Several machines running the maintenance as a pool
+    why: One machine runs it; GitHub as the lock only makes a second runner harmless, not useful.
+  - item: Imposing the owner's fork conventions (hooks, fork-owned folders, docs/fork.md) on every user
+    why: Owner follow-up; they are one way of working. The shipped instructions stay neutral and the conventions are
+      an opt-in switch (e01s08).
+  - item: Writing fork warnings into the orchestrator's warnings.log for omarchy-unsaved-work
+    why: The plugin's own panel shows what needs the user; the orchestrator link would hardcode the owner's setup.
+constraints:
+  - Zero maintenance and no per-machine manual steps beyond logins (gh, the agent's own login).
+  - React to events where possible; the run schedule (systemd user timer) is the accepted polling exception.
+  - No secrets in config; credentials stay with gh and the chosen agent.
+  - Linux only; the engine runs without a desktop (headless Debian VPS).
+  - Never a rebase or a force push; every step safe to repeat and safe when two machines run it.
+  - Thin vertical slices of about 400 changed lines each, tests aside.
+  - Tests only for sync/merge/claim/tag logic and other likely regressions.
+  - Publishable: nothing specific to the owner's machines or orchestrator is hardcoded.
+success_criteria:
+  - >-
+    With gh logged in and nothing else set up, switching on a fork in the panel produces a `chore(sync): merge upstream`
+    PR on that fork within one run when upstream has news, and it merges once its checks pass with no further action.
+  - A conflicting upstream merge produces a claim commit, a draft PR and a run of the chosen agent, and the PR merges
+    after the agent's push passes its checks.
+  - Choosing a Tailscale peer as the runner installs the engine and its timer there over SSH; the panel then shows that
+    machine's runs.
+  - The owner's six maintained forks run from the plugin with the orchestrate job as the custom command and the
+    recommended conventions on, and
+    orchestrator/maintenance/forks.py is gone.
+references:
+  - /home/ricardo/Projects/orchestrator/maintenance/forks.py (docstring is the behavior spec)
+  - /home/ricardo/Projects/orchestrator/maintenance/README.md (Forks section)
+  - /home/ricardo/Projects/orchestrator/tests/test_maintenance_forks.py (58 tests, FakeGh over bare repos)
+  - /home/ricardo/Projects/orchestrator/maintenance/fork-conflicts.md
+  - /home/ricardo/Projects/orchestrator/skills/fork-maintenance/SKILL.md
+  - /home/ricardo/Projects/omarchy/omarchy-unsaved-work (plugin structure, tailscale and ssh helpers, tests/run.sh)
+  - /home/ricardo/Projects/forks/omarchy-github (gh login handling)
+  - /usr/share/omarchy/bin/omarchy-plugin-validate (manifest rules, Omarchy 4.0.0.alpha)

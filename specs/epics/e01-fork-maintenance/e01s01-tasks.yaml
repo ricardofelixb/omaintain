@@ -1,0 +1,42 @@
+story_id: e01s01
+title: Switch on forks and get the weekly upstream sync PR
+spec: e01s01-switch-on-forks-and-sync-pr.md
+repo: omarchy-fork-maintenance
+status: failing
+bcps: 5
+tasks:
+  - id: 1
+    description: "Port FakeGh and bare-repo fixtures; failing sync tests (one PR, idempotent rerun, weekly cadence, other machine first, conflict WARN, dry run)"
+    verify: python3 -I -m unittest discover -s tests -p 'test_sync.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: high, categories: [engine, sync] }
+  - id: 2
+    description: gh wrapper, config.json, fork list from GitHub and enable/disable switches
+    verify: python3 -I -m unittest discover -s tests -p 'test_forks.py' -v
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: high, categories: [engine, github] }
+  - id: 3
+    description: Sync rules carried over from forks.py step 1 and the run command
+    verify: python3 -I -m unittest discover -s tests -p 'test_sync.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: high, categories: [engine, sync] }
+  - id: 4
+    description: Manifest, Panel, Service, Model, README, CI and tests/run.sh
+    verify: tests/run.sh
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [panel] }
+  - id: 5
+    description: The engine lists the real account's forks; owner switches one on and presses Run now (Verification Script)
+    verify: ./omarchy-fork-maintenance forks --json | jq -e '.state == "ok" and (.forks | length) > 0'
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: high, categories: [live] }

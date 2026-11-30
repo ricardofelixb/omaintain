@@ -1,0 +1,35 @@
+story_id: e01s02
+title: Merge the sync PR when its checks pass, on a schedule
+spec: e01s02-merge-on-checks-and-schedule.md
+repo: omarchy-fork-maintenance
+status: failing
+bcps: 5
+tasks:
+  - id: 1
+    description: Port the merge and open-PR tending tests from the orchestrator suite (failing first)
+    verify: python3 -I -m unittest discover -s tests -p 'test_merge.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: high, categories: [engine, merge] }
+  - id: 2
+    description: Merge, retitle, required checks, statuses, grace and disabled workflow rules in engine/sync.py
+    verify: python3 -I -m unittest discover -s tests -p 'test_merge.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: high, categories: [engine, merge] }
+  - id: 3
+    description: Self-install copy, systemd user units, enable/disable keep the schedule, per-machine run lock
+    verify: python3 -I -m unittest discover -s tests -p 'test_schedule.py' -v
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: high, categories: [engine, schedule] }
+  - id: 4
+    description: With a fork switched on, the timer is enabled on this machine
+    verify: systemctl --user is-enabled omarchy-fork-maintenance.timer
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [live] }
