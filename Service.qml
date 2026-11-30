@@ -30,9 +30,9 @@ Item {
     property string agentNote: ""
     property bool agentFailed: false
     // "Recommended fork conventions": the runner's switch, as its listings say, and this machine's harnesses with
-    // whose fork-maintenance skill each holds, as `skills` answered.
+    // whose fork-maintenance skill each holds, as `skills` answered (null until it has).
     property bool conventions: false
-    property var skills: []
+    property var skills: null
     // The skill folders are brought in step with the switch when the widget loads, which is also after a plugin
     // update, and each time the panel opens: by the first listing after, which says whether the switch is on.
     property bool skillsDue: false

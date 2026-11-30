@@ -208,10 +208,10 @@ def manage_skills(action: str, as_json: bool) -> int:
         print(github.redact(str(error)), file=sys.stderr)
         return 1
     if as_json:
-        print(json.dumps(rows))
+        said = [json.dumps(rows)]
     elif action == "status":
         said = [f"{row['harness']}  {row['state']}  {row['path']}" for row in rows]
-    if not as_json and said:
+    if said:
         print("\n".join(said))
     return 0
 

@@ -208,10 +208,12 @@ function skillRows(rows, home) {
   })
 }
 
+// Until `skills` has answered (rows is null) the harnesses are not known, which is not the same as none found.
 function conventionsText(rows) {
   var names = skillRows(rows, "").map(function(row) { return row.harness })
+  var into = rows === null ? "the harnesses found on this machine" : names.length > 0 ? names.join(", ") : "no harness found on this machine"
   return "Agents keep fork code in fork-owned folders behind small hooks and keep a docs/fork.md inventory. "
-    + "Installs the fork-maintenance skill into: " + (names.length > 0 ? names.join(", ") : "no harness found on this machine") + "."
+    + "Installs the fork-maintenance skill into: " + into + "."
 }
 
 // The card's rows for one fork; a setting the engine has not listed reads as off.
