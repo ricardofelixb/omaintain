@@ -104,7 +104,13 @@ class Forks(unittest.TestCase):
         self.assertEqual(self.main("forks", "--json"), 0)
         self.assertEqual(
             json.loads(self.out.getvalue()),
-            {"state": "logged-out", "login": "", "message": "Sign in to GitHub with gh to see your forks.", "forks": []},
+            {
+                "state": "logged-out",
+                "login": "",
+                "message": "Sign in to GitHub with gh to see your forks.",
+                "forks": [],
+                "conventions": False,
+            },
         )
         self.assertFalse([c for c in self.calls if c[:2] == ("repo", "list")])
 

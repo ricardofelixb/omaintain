@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 import test_agents
 import test_runner
-from engine import agents, config, schedule, skills, sync
+from engine import agents, config, github, schedule, skills, sync
 from support import ROOT, load_entry
 from test_sync import SyncCase
 
@@ -85,6 +85,20 @@ class Switch(Case):
         self.assertEqual(self.main("set-conventions", "off"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"conventions": False})
         self.assertIs(self.held()["conventions"], False)
+
+    def test_the_listings_say_it_even_when_github_cant_be_read(self):
+        self.assertEqual(self.main("set-conventions", "on"), 0, self.err)
+        with mock.patch.object(github, "login", lambda: ("logged-out", "", github.SIGN_IN)):
+            for listing in ("forks", "status"):  # the panel keeps the skill folders in step from either
+                self.assertEqual(self.main(listing, "--json"), 0, self.err)
+                self.assertEqual(json.loads(self.out)["state"], "logged-out")
+                self.assertIs(json.loads(self.out)["conventions"], True)
+
+    def test_a_config_that_cant_be_read_says_nothing_of_it(self):
+        (self.base / "config/omarchy-fork-maintenance/config.json").write_text("{")
+        self.assertEqual(self.main("forks", "--json"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["state"], "error")
+        self.assertNotIn("conventions", json.loads(self.out))  # not known is not off: no copy is taken back for it
 
     def test_a_value_that_is_not_on_or_off_is_refused(self):
         self.assertEqual(self.main("set-conventions", "yes"), 2)
@@ -289,6 +303,73 @@ class Installed(Case):
         self.assertEqual(self.remove(), [f"edited, left as is: {self.claude}"])
         self.assertTrue(self.claude.is_symlink())
         self.assertEqual((own / "SKILL.md").read_text(), SKILL)
+
+    def linked_away(self, folder):
+        """You moved a folder elsewhere and left a link to it in its place."""
+        elsewhere = self.base / "elsewhere" / folder.name
+        elsewhere.parent.mkdir(parents=True, exist_ok=True)
+        folder.rename(elsewhere)
+        folder.symlink_to(elsewhere)
+        return elsewhere
+
+    def test_a_copy_now_reached_through_a_link_is_not_removed(self):
+        self.login_shell("claude")
+        self.install()
+        elsewhere = self.linked_away(self.claude.parent)  # behind the link, the very copy the record holds
+        self.assertEqual(self.states(), {"Claude Code": "edited"})
+        self.assertEqual(self.remove(), [f"reached through a link, left as is: {self.claude}"])
+        self.assertEqual((elsewhere / "fork-maintenance/SKILL.md").read_text(), SKILL)
+        self.assertEqual(self.record()["copies"], [])
+        self.assertEqual(self.states(), {"Claude Code": "yours"})
+
+    def test_a_copy_now_reached_through_a_link_is_not_updated(self):
+        self.login_shell("claude")
+        self.install()
+        elsewhere = self.linked_away(self.base / ".claude")  # a link anywhere on the way counts
+        self.newer()
+        self.assertEqual(self.install(), [f"reached through a link, left as is: {self.claude}"])
+        self.assertEqual((elsewhere / "skills/fork-maintenance/SKILL.md").read_text(), SKILL)
+
+    def test_nothing_is_installed_through_a_link(self):
+        self.login_shell("claude", "pi")
+        self.claude.parent.mkdir(parents=True)
+        elsewhere = self.linked_away(self.claude.parent)
+        self.assertEqual(
+            self.install(),
+            [f"not installed, its folder is reached through a link: {self.claude}", f"installed {self.shared}"],
+        )
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertEqual([copy["path"] for copy in self.record()["copies"]], [str(self.shared)])
+        self.assertEqual(self.states(), {"Claude Code": "absent", "pi": "installed"})
+
+    def test_your_skill_behind_a_linked_folder_is_yours(self):
+        self.login_shell("claude")
+        self.claude.mkdir(parents=True)
+        (self.claude / "SKILL.md").write_text(SKILL)
+        elsewhere = self.linked_away(self.claude.parent)
+        self.assertEqual(self.install(), [f"yours, left as is: {self.claude}"])
+        self.assertEqual(self.states(), {"Claude Code": "yours"})
+        self.assertEqual(self.remove(), [])
+        self.assertEqual((elsewhere / "fork-maintenance/SKILL.md").read_text(), SKILL)
+
+    def test_a_folder_swapped_for_a_link_while_a_copy_is_removed_loses_nothing_behind_the_link(self):
+        self.login_shell("claude")
+        self.install()
+        other = self.base / "other/fork-maintenance"
+        other.mkdir(parents=True)
+        (other / "SKILL.md").write_text(SKILL)  # the very words the record holds
+        digest = skills.digest
+
+        def swapped_once_checked(*args):
+            said = digest(*args)
+            if not self.claude.parent.is_symlink():
+                self.claude.parent.rename(self.base / "moved")
+                self.claude.parent.symlink_to(other.parent)
+            return said
+
+        with mock.patch.object(skills, "digest", swapped_once_checked):
+            self.remove()
+        self.assertEqual((other / "SKILL.md").read_text(), SKILL)
 
     def test_a_newer_shipped_skill_replaces_the_unchanged_copies_only(self):
         self.login_shell("claude", "pi")
