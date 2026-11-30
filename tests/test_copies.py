@@ -341,6 +341,33 @@ class Plugins(CopiesCase):
         self.assertEqual(self.record(plugin)["state"], "left-alone")
         self.assertIn("new.txt", self.record(plugin)["reason"])
 
+    def test_an_ignored_file_whose_name_is_not_utf8_is_seen_in_the_way(self):
+        name = os.fsdecode(b"secret\xff")
+        plugin = self.plugin()
+        (plugin / ".git/info/exclude").write_bytes(b"secret*\n")
+        (plugin / name).write_text("mine\n")
+        self.commit_to(self.origin, name, "theirs\n")
+        with mock.patch.dict(os.environ, {"OMARCHY_INVALID": "yes"}):
+            self.update()
+        self.assertEqual(self.omarchy_called(), [])
+        self.assertEqual((plugin / name).read_text(), "mine\n")
+        self.assertEqual(self.record(plugin)["state"], "left-alone")
+
+    def test_a_plugin_whose_origin_head_is_not_the_forks_head_is_left_alone(self):
+        """Omarchy merges origin's HEAD: when that is not the head checked, the check proves nothing."""
+        plugin = self.plugin()
+        (plugin / ".git/info/exclude").write_text("other.txt\n")
+        (plugin / "other.txt").write_text("secret\n")
+        self.git("branch", "other", "main", cwd=self.origin)
+        self.commit_to(self.origin, "other.txt", "theirs\n", branch="other")
+        self.git("symbolic-ref", "HEAD", "refs/heads/other", cwd=self.origin)
+        self.moved()
+        with mock.patch.dict(os.environ, {"OMARCHY_INVALID": "yes"}):
+            self.update()
+        self.assertEqual(self.omarchy_called(), [])
+        self.assertEqual((plugin / "other.txt").read_text(), "secret\n")
+        self.assertEqual(self.record(plugin)["state"], "left-alone")
+
     def test_a_plugin_at_the_head_is_not_asked_to_update(self):
         self.plugin()
         self.update()
