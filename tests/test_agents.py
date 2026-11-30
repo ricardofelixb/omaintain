@@ -3,26 +3,64 @@ prompt it gets and how it is started."""
 
 # pyright: basic
 
+import datetime
+import io
+import json
 import os
 import shlex
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents
+from engine import agents, config, schedule, sync
+from support import ROOT, load_entry
 from test_sync import SyncCase
+
+UTC = datetime.timezone.utc
+
+
+def user_manager() -> bool:
+    """Whether a unit can be started here, as the timer's runs start agents."""
+    try:
+        return subprocess.run(["systemd-run", "--user", "--wait", "--quiet", "--collect", "true"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+USER_MANAGER = user_manager()
+
+# Commands set-agent takes: every placeholder an argument of a program or a redirection's file.
+ACCEPTED = (
+    "my-job {prompt} {files} {pr} {fork}",
+    "cd {checkout} && my-job {prompt} {files}",
+    "echo {files} >/dev/null; my-job {prompt}",
+    'my-job "$(cat {prompt})" {files}',
+    "( my-job {prompt} {files} )",
+    "{ my-job {prompt} {files}; }",
+    "FOO=1 my-job {prompt} {files}",
+    "exec my-job {prompt} {files}",
+    "my-job {pr} {files} < {prompt}",
+    "my-job {files} 2>&1 >{prompt}.out < {prompt}",
+    "if my-job {files}; then my-job {prompt}; fi",
+    "my-job --file={prompt} -- {files} | cat",
+    "my-job <(cat {prompt}) {files}",
+    "printf '%s\\n' {prompt} {files} {pr}; my-job {prompt}",
+    "printf '%d %b %q\\n' {files} {files} {files} >/dev/null; my-job {prompt}",
+    "printf '%s [%s]\\n' {prompt} {files}; printf \"<%s>\\n\" {files}; p\"rin\"tf %s {prompt}",
+)
 
 
 class Agents(SyncCase):
     def login_shell(self, *tools):
         """A login shell that finds only the given tools, as a user's would through mise, npm or the like."""
-        bin_dir = self.base / "bin"
-        bin_dir.mkdir(exist_ok=True)
+        bin_dir = Path(tempfile.mkdtemp(dir=self.base))
         for tool in tools:
             (bin_dir / tool).write_text("#!/bin/sh\n")
             (bin_dir / tool).chmod(0o755)
@@ -157,6 +195,7 @@ class Agents(SyncCase):
         ((args, _),) = calls
         argv = args[0]
         self.assertEqual(argv[:3], ["systemd-run", "--user", "--collect"])
+        self.assertIn("--expand-environment=no", argv[: argv.index("env")])  # its ${...} are the shell's, not systemd's
         self.assertIn(f"--working-directory={self.base}", argv)
         self.assertIn(f"--property=StandardOutput=truncate:{log}", argv)
         self.assertIn("--setenv=GIT_AUTHOR_NAME", argv)
@@ -185,6 +224,368 @@ class Agents(SyncCase):
 
         with self.assertRaises(agents.Error):
             agents.start("echo hi", str(self.base), str(self.base / "state" / "x.log"), {}, spawn=boom)
+
+
+class Choice(SyncCase):
+    """The agent the user chose, the custom command and the instructions they edited, as a run and the commands meet
+    them."""
+
+    login_shell = Agents.login_shell
+
+    def setUp(self):
+        super().setUp()
+        self.spawned = []
+        self.entry = load_entry()
+        for patch in (
+            mock.patch.object(sync, "spawn", lambda *a, **k: self.spawned.append((a, k))),
+            mock.patch.object(schedule, "systemctl", lambda *args: (0, "")),
+            mock.patch.dict(os.environ, {"INVOCATION_ID": ""}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = self.entry.main(list(argv))
+        self.out, self.err = out.getvalue(), err.getvalue()
+        return code
+
+    def conflict(self, *names):
+        """The fork and upstream change the same line of each file; the clock is now, as the claim's commit is."""
+        self.clock = datetime.datetime.now(UTC)
+        for name in names or ("README",):
+            self.commit_to(self.origin, name, "the fork's line\n")
+            self.commit_to(self.upstream, name, "their line\n")
+
+    def agent_dir(self):
+        return self.base / "state/omarchy-fork-maintenance/agents"
+
+    def override(self):
+        return self.base / "config/omarchy-fork-maintenance/fork-conflicts.md"
+
+    def command_run(self):
+        """The text the login shell got from the one agent started."""
+        ((args, _),) = self.spawned
+        self.assertEqual(args[0][:2], [os.environ["SHELL"], "-lc"])
+        return args[0][2]
+
+    # -- the choice
+
+    def test_set_agent_saves_an_installed_preset_and_a_run_starts_it(self):
+        self.login_shell("claude", "pi")
+        self.assertEqual(self.main("set-agent", "pi"), 0, self.err)
+        self.assertEqual(json.loads(self.base.joinpath("config/omarchy-fork-maintenance/config.json").read_text())["agent"], {"preset": "pi"})
+        self.assertEqual(json.loads(self.out)["chosen"], {"preset": "pi"})  # the panel's answer
+        self.conflict()
+        self.assertEqual(self.run_forks(), [])
+        prompt = self.agent_dir() / "me-app.prompt.md"
+        self.assertEqual(self.command_run(), f'pi -p "$(cat {prompt})"')
+        self.assertIn("me/app: started pi on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
+
+    def test_set_agent_refuses_a_preset_that_is_not_installed_or_unknown(self):
+        self.login_shell("claude")
+        for name in ("codex", "nope", ""):
+            self.assertEqual(self.main("set-agent", name), 2, name)
+            self.assertEqual(len(self.err.splitlines()), 1, self.err)
+        self.assertNotIn("agent", config.load())
+
+    def test_a_chosen_preset_no_longer_installed_warns_and_claims_nothing(self):
+        self.login_shell("codex", "claude")
+        self.assertEqual(self.main("set-agent", "codex"), 0)
+        self.login_shell("claude")
+        self.conflict()
+        before = self.refs()
+        self.assertEqual(self.run_forks(), ["me/app: the chosen agent codex is not installed"])
+        self.assertEqual((self.refs(), self.creates(), self.spawned), (before, [], []))
+
+    def test_without_a_choice_the_first_installed_preset_is_the_agent(self):
+        self.login_shell("pi", "gemini")
+        self.assertEqual(agents.chosen().id, "pi")
+        self.login_shell()
+        self.assertIsNone(agents.chosen())
+
+    # -- the custom command
+
+    def test_set_agent_custom_saves_the_command(self):
+        self.login_shell()
+        command = "my-job --task {prompt} --files {files} --home ${HOME}"
+        self.assertEqual(self.main("set-agent", "--custom", command), 0, self.err)
+        self.assertEqual(config.load()["agent"], {"custom": command})
+        self.assertEqual(agents.chosen().command, command)
+
+    def test_set_agent_custom_refuses_what_a_run_could_not_start(self):
+        self.login_shell()
+        for command in ("", "   ", "my-job", "my-job {prompt}\nrm -rf ~", "my-job {prompt} {nope}", "my-job {prompt} {Files}"):
+            self.assertEqual(self.main("set-agent", "--custom", command), 2, command)
+            self.assertEqual(len(self.err.splitlines()), 1, self.err)
+        self.assertNotIn("agent", config.load())
+
+    def test_set_agent_custom_refuses_a_placeholder_that_is_not_written_bare(self):
+        """A value is quoted for the command; inside the user's own quotes, backticks or ${...} it would arrive wrong."""
+        self.login_shell()
+        for command in (
+            "cat '{prompt}'",
+            'my-job {prompt} "{files}"',
+            "my-job {prompt} \"a $(echo 'x') {files}\"",
+            "my-job `cat {prompt}`",
+            "my-job \\{prompt}",
+            "my-job ${X:-{prompt}}",
+            "my-job $'{prompt}'",
+        ):
+            self.assertEqual(self.main("set-agent", "--custom", command), 2, command)
+            self.assertIn("bare", self.err, command)
+            self.assertEqual(len(self.err.splitlines()), 1, self.err)
+        self.assertNotIn("agent", config.load())
+
+    def test_set_agent_custom_takes_placeholders_written_bare_and_inside_a_command_substitution(self):
+        self.login_shell()
+        for command in ACCEPTED + (
+            'pi -p "$(cat {prompt})"',
+            "job --files {files} -- {prompt} 'literal {braces}' \"it's\" \\' {checkout}",
+            "job $( (cat {prompt}) ) {fork}",
+            *(preset.command for preset in agents.PRESETS),
+        ):
+            self.assertEqual(agents.custom_problem(command), "", command)
+
+    def test_set_agent_custom_refuses_a_placeholder_the_shell_would_evaluate(self):
+        """Arithmetic, [[ ]], assignments and builtins such as let, declare, printf -v or eval read a value as code:
+        a subscript in a file name upstream chose, x[$(cmd)], runs cmd even quoted."""
+        self.login_shell()
+        for command in (
+            "printf '%s\\n' $(({files})) {prompt}",
+            "my-job $(({files})) {prompt}",
+            "my-job {prompt} $(( $(echo {files}) ))",
+            "my-job {prompt} $[{pr}]",
+            "(( {pr} )); my-job {prompt}",
+            "[[ {pr} -eq 1 ]] && my-job {prompt}",
+            "[ {pr} -eq 1 ] && my-job {prompt}",
+            "let {pr}; my-job {prompt}",
+            "declare -i n={pr}; my-job {prompt}",
+            "printf -v {files} x; my-job {prompt}",
+            "command -p let {pr}; my-job {prompt}",
+            "eval {files}; my-job {prompt}",
+            "x={files} my-job {prompt}",
+            "a[{files}]=1; my-job {prompt}",
+            "a=( {files} ); my-job {prompt}",
+            "for f in {files}; do my-job {prompt}; done",
+            "case {files} in *) my-job {prompt};; esac",
+            "{prompt} --go",
+            "$(cat {prompt}) --go",
+            "exec {files} {prompt}",
+            "echo {prompt}; {l,}et {files}",
+            "{let,/bin/true} {files}; my-job {prompt}",
+            "l?t {files}; my-job {prompt}",
+            "[l]et {files}; my-job {prompt}",
+            "printf {files}; my-job {prompt}",
+            "printf -v x {files}; my-job {prompt}",
+            "printf -- {files}; my-job {prompt}",
+            "printf '-v' {files} {prompt}",
+            "printf \"-v\" {files} {prompt}",
+            "printf \\-v {files} {prompt}",
+            "printf ''-v {files} {prompt}",
+            "printf $'-v' {files} {prompt}",
+            "printf \"$x\" {files}; my-job {prompt}",
+            "printf %s[ab] {files}; my-job {prompt}",
+            "'l'et {files}; my-job {prompt}",
+            "printf \"$(cat {prompt})\" {files}",
+        ):
+            self.assertEqual(self.main("set-agent", "--custom", command), 2, command)
+            self.assertIn("argument of a program", self.err, command)
+            self.assertEqual(len(self.err.splitlines()), 1, self.err)
+        self.assertNotIn("agent", config.load())
+
+    def test_hostile_file_names_run_nothing_in_any_command_set_agent_takes(self):
+        """Each accepted placement run by bash with names that are code in every shell context we know of."""
+        names = ["x[$(touch pwned)]", "-v", "a[$(touch pwned)]", "$(touch pwned)", "`touch pwned`", "'; touch pwned; '"]
+        bin_dir, checkout = self.base / "job-bin", self.base / "checkout"
+        bin_dir.mkdir()
+        checkout.mkdir()
+        (bin_dir / "my-job").write_text('#!/bin/sh\nexit 0\n')
+        (bin_dir / "my-job").chmod(0o755)
+        facts = agents.Facts("me/app", "main", "main", "abc", names, "sync/upstream", 7, str(checkout), parent="up/app")
+        prompt = self.base / "prompt.md"
+        prompt.write_text("hi\n")
+        for text in ACCEPTED:
+            self.assertEqual(agents.custom_problem(text), "", text)
+            line = agents.command(agents.Preset("custom", "the custom command", "", text), str(prompt), facts)
+            env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+            subprocess.run(["bash", "-c", line], cwd=checkout, env=env, capture_output=True, check=False)
+            self.assertFalse((checkout / "pwned").exists(), text)
+
+    def test_a_stored_custom_command_with_a_quoted_placeholder_warns_and_claims_nothing(self):
+        self.login_shell("claude")
+        config.set_agent({"custom": "cat '{prompt}'"})  # saved by hand, or by an older engine
+        self.conflict()
+        before = self.refs()
+        (warning,) = self.run_forks()
+        self.assertTrue(warning.startswith("me/app: the custom agent command can't start: {prompt} "), warning)
+        self.assertEqual((self.refs(), self.creates(), self.spawned), (before, [], []))
+
+    def test_the_custom_command_gets_each_placeholder_as_one_quoted_argument(self):
+        self.login_shell()
+        names = ('"quoted".md', "$(touch pwned)", "a'b.md")
+        command = "my-job --task {prompt} --files {files} --fork {fork} --upstream {upstream} --branch {branch} --pr {pr} --in {checkout}"
+        self.assertEqual(self.main("set-agent", "--custom", command), 0, self.err)
+        self.conflict(*names)
+        self.assertEqual(self.run_forks(), [])
+        bin_dir = self.base / "job-bin"
+        bin_dir.mkdir()
+        (bin_dir / "my-job").write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\0" "$a"; done > "$OUT"\n')
+        (bin_dir / "my-job").chmod(0o755)
+        here, out = self.base / "here", self.base / "args"
+        here.mkdir()
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "OUT": str(out)}
+        subprocess.run(["/bin/sh", "-c", self.command_run()], cwd=here, env=env, check=True)
+        got = out.read_text().split("\0")[:-1]
+        checkout = str(self.agent_dir() / "me-app")
+        prompt = str(self.agent_dir() / "me-app.prompt.md")
+        self.assertEqual(
+            got,
+            ["--task", prompt, "--files", *names, "--fork", "me/app", "--upstream", "up/app", "--branch", "sync/upstream", "--pr", "1", "--in", checkout],
+        )
+        self.assertEqual(list(here.iterdir()), [])  # nothing a file name said was run
+        self.assertIn("me/app: started the custom command on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
+
+    def test_a_plain_shell_command_resolves_and_pushes_a_scratch_conflict(self):
+        """The custom command proven end to end on the bare repos: the engine claims, the command it would start runs
+        as started (its cwd and env), gets each value as one argument, merges upstream and pushes the branch."""
+        self.scratch_conflict(lambda argv, kwargs: ["/bin/sh", "-c", argv[2]])
+
+    @unittest.skipUnless(USER_MANAGER, "no systemd user manager to start a unit in")
+    def test_a_scheduled_run_starts_the_scratch_command_in_a_unit_of_its_own(self):
+        """As a timer's run does: through systemd-run, whose own expansion of ${...} would empty each value."""
+        self.scratch_conflict(lambda argv, kwargs: [argv[0], "--wait", *argv[1:]], under_systemd=True)
+
+    def scratch_conflict(self, run_as, under_systemd=False):
+        self.login_shell()
+        os.environ["SHELL"] = "/bin/sh" if under_systemd else os.environ["SHELL"]  # the unit's PATH, not the fixture's
+        names = ("$(touch pwned)", "a'b.md", "two words.md")
+        script = (
+            'p=$1 c=$2 b=$3; shift 3; cd "$c" || exit 1; printf "%s\\0" "$p" "$c" "$b" "$@" > "$p.args"; '
+            'git merge -q --no-edit upstream/main; for f in "$@"; do printf "both lines\\n" > "$f"; git add -- "$f"; done; '
+            'git commit -q --no-edit && git push -q origin "HEAD:$b"'
+        )
+        command = f"sh -c '{script}' resolve {{prompt}} {{checkout}} {{branch}} {{files}}"
+        self.assertEqual(self.main("set-agent", "--custom", command), 0, self.err)
+        self.conflict(*names)
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": "run" if under_systemd else ""}):
+            self.assertEqual(self.run_forks(), [])
+        ((argv, kwargs),) = self.spawned
+        self.assertEqual(argv[0][0], "systemd-run" if under_systemd else os.environ["SHELL"])
+        done = subprocess.run(run_as(argv[0], kwargs), cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        prompt, checkout = self.agent_dir() / "me-app.prompt.md", self.agent_dir() / "me-app"
+        got = Path(f"{prompt}.args").read_text().split("\0")[:-1]
+        self.assertEqual(got, [str(prompt), str(checkout), "sync/upstream", *names])
+        self.assertFalse((checkout / "pwned").exists() or Path(kwargs["cwd"], "pwned").exists())
+        tip = self.git("rev-parse", "refs/heads/sync/upstream", cwd=self.origin)
+        theirs = self.git("rev-parse", "refs/heads/main", cwd=self.upstream)
+        self.assertEqual(self.git("merge-base", "--is-ancestor", theirs, tip, cwd=self.origin), "")
+        for name in names:
+            self.assertEqual(self.git("show", f"{tip}:{name}", cwd=self.origin), "both lines")
+
+    def test_file_names_reach_the_command_byte_for_byte(self):
+        """git's names as git has them: leading blanks kept, bytes that aren't UTF-8 kept."""
+        self.login_shell()
+        names = ("  leading.txt", os.fsdecode(b"bad\xff.md"))
+        self.assertEqual(self.main("set-agent", "--custom", "my-job {prompt} {files}"), 0, self.err)
+        self.conflict(*names)
+        self.assertEqual(self.run_forks(), [])
+        out = self.base / "args"
+        script = 'my-job() { for a in "$@"; do printf "%s\\0" "$a"; done > "$OUT"; }; '
+        subprocess.run(["/bin/bash", "-c", script + self.command_run()], env={"OUT": str(out)}, check=True)
+        got = out.read_bytes().split(b"\0")[:-1]
+        self.assertEqual(got[1:], [os.fsencode(name) for name in names])
+        prompt = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn("  leading.txt, bad�.md", prompt)
+
+    def test_a_placeholder_without_a_value_is_an_empty_argument(self):
+        preset = agents.Preset("custom", "the custom command", "", "job {pr} {files}")
+        facts = agents.Facts("me/app", "main", "main", "abc", [], "sync/upstream", None, "/c", parent="up/app")
+        shell = agents.command(preset._replace(command="/usr/bin/printf '<%s>' {pr} {files}"), "/p", facts)
+        self.assertEqual(subprocess.check_output(["/bin/sh", "-c", shell], text=True), "<>")
+
+    def test_shell_braces_that_are_no_placeholder_are_left_as_they_are(self):
+        preset = agents.Preset("custom", "the custom command", "", "job {prompt} ${HOME} {a,b} { x; }")
+        self.assertTrue(agents.command(preset, "/p q").endswith('job "${__ofm_prompt_0}" ${HOME} {a,b} { x; }'))
+
+    def test_a_value_runs_nothing_even_inside_quotes_set_agent_refuses(self):
+        template = "/usr/bin/printf '<%s>' {files} \"{files}\" \"$(/usr/bin/printf %s {files})\" '{files}' {prompt}"
+        name = "$(touch pwned)`touch pwned2`"
+        facts = agents.Facts("me/app", "main", "main", "abc", [name], "sync/upstream", None, "/c")
+        shell = agents.command(agents.Preset("custom", "the custom command", "", template), "/p", facts)
+        here = self.base / "here"
+        here.mkdir()
+        out = subprocess.check_output(["/bin/sh", "-c", shell], cwd=here, text=True)
+        self.assertEqual(list(here.iterdir()), [])
+        self.assertTrue(out.startswith(f"<{name}>"), out)  # unquoted, as the README shows: one argument
+        self.assertIn(f"<{name}>", out[len(name) + 2 :])  # inside $( ) too
+
+    # -- the instructions
+
+    def test_the_users_instructions_reach_the_agent(self):
+        self.login_shell("claude")
+        self.override().parent.mkdir(parents=True, exist_ok=True)
+        self.override().write_text("Run make check\n")
+        self.conflict()
+        self.assertEqual(self.run_forks(), [])
+        text = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn("Run make check", text)
+        self.assertNotIn("BLOCKED:", text)
+
+    def test_an_empty_override_counts_as_missing(self):
+        self.override().parent.mkdir(parents=True, exist_ok=True)
+        self.override().write_text("  \n")
+        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertEqual(agents.instructions_in_use(), ("shipped", str(ROOT / "prompts/fork-conflicts.md")))
+
+    def test_instructions_edit_copies_the_shipped_file_once_and_prints_its_path(self):
+        self.assertEqual(self.main("instructions", "edit"), 0, self.err)
+        self.assertEqual(self.out, f"{self.override()}\n")
+        self.assertEqual(self.override().read_text(), (ROOT / "prompts/fork-conflicts.md").read_text())
+        self.override().write_text("mine\n")
+        self.assertEqual(self.main("instructions", "edit"), 0)
+        self.assertEqual(self.override().read_text(), "mine\n")  # an edited copy is kept
+        self.assertEqual(agents.instructions(), "mine\n")
+
+    def test_instructions_show_says_which_file_is_in_use(self):
+        self.assertEqual(self.main("instructions", "show"), 0)
+        self.assertTrue(self.out.startswith(f"shipped: {ROOT / 'prompts/fork-conflicts.md'}\n"), self.out)
+        self.assertIn("BLOCKED:", self.out)
+        self.override().parent.mkdir(parents=True, exist_ok=True)
+        self.override().write_text("mine\n")
+        self.assertEqual(self.main("instructions", "show"), 0)
+        self.assertEqual(self.out, f"user: {self.override()}\n\nmine\n")
+
+    def test_instructions_reset_falls_back_to_the_shipped_file(self):
+        self.assertEqual(self.main("instructions", "edit"), 0)
+        self.override().write_text("mine\n")
+        self.assertEqual(self.main("instructions", "reset"), 0)
+        self.assertFalse(self.override().exists())
+        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertEqual(self.main("instructions", "reset"), 0)  # nothing to remove is no failure
+
+    # -- status
+
+    def status_agent(self):
+        self.assertEqual(self.main("status", "--json"), 0, self.err)
+        return json.loads(self.out)["agent"]
+
+    def test_status_says_which_agent_and_instructions_a_run_uses(self):
+        bin_dir = self.login_shell("claude", "pi")
+        installed = [
+            {"id": "claude", "name": "Claude Code", "path": str(bin_dir / "claude")},
+            {"id": "pi", "name": "pi", "path": str(bin_dir / "pi")},
+        ]
+        self.assertEqual(self.status_agent(), {"chosen": {"preset": "claude"}, "installed": installed, "instructions": "shipped"})
+        self.main("set-agent", "--custom", "job {prompt}")
+        self.main("instructions", "edit")
+        self.assertEqual(self.status_agent(), {"chosen": {"custom": "job {prompt}"}, "installed": installed, "instructions": "user"})
+
+    def test_status_with_no_agent_has_none_chosen(self):
+        self.login_shell()
+        self.assertEqual(self.status_agent(), {"chosen": None, "installed": [], "instructions": "shipped"})
 
 
 if __name__ == "__main__":

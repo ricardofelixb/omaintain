@@ -36,16 +36,70 @@ commits as a merge commit. You never clone or list anything yourself.
 ## Conflicts
 
 When upstream and the fork changed the same lines, the first machine to push a claim commit to `sync/upstream` opens
-the sync PR as a draft and starts an agent: the first of Claude Code, Codex, pi, Antigravity and Gemini that your login
-shell finds (`omarchy-fork-maintenance agents --json` lists them). It runs unattended with its permissions bypassed, in
-a clone the engine makes under `$XDG_STATE_HOME/omarchy-fork-maintenance/agents/`, with the instructions in
-`prompts/fork-conflicts.md`; its output is the `.log` beside the clone, which the panel opens. The agent merges upstream
+the sync PR as a draft and starts the agent you chose (see Agent), by default the first of Claude Code, Codex, pi,
+Antigravity and Gemini that your login shell finds (`omarchy-fork-maintenance agents --json` lists them). It runs
+unattended with its permissions bypassed, in a clone the engine makes under
+`$XDG_STATE_HOME/omarchy-fork-maintenance/agents/`, with your instructions or the shipped `prompts/fork-conflicts.md`;
+its output is the `.log` beside the clone, which the panel opens. The agent merges upstream
 into `sync/upstream` and pushes. The engine leaves that PR alone until its head is 6 hours old, marks it ready, and
 merges it once every check but the CLA's passed. An agent that pushes nothing within 6 hours is a "stuck" warning on the
-panel; with no agent installed the conflict is a plain warning.
+panel; with no agent installed, the chosen one gone, or the fork's agent switched off, the conflict is a plain
+warning and nothing is claimed.
 
 The agent can push to your fork. It is told to push only `sync/upstream`, but nothing stops it; the flags that
 bypass its permissions are the harnesses' own and may change with their versions (`engine/agents.py`).
+
+## Agent
+
+One agent serves all forks; choose it in the panel's Agent section or:
+
+```sh
+omarchy-fork-maintenance set-agent pi                        # an installed preset: claude, codex, pi, agy, gemini
+omarchy-fork-maintenance set-agent --custom '<command>'      # your own command
+```
+
+A preset that is no longer installed when a run meets a conflict is a warning, `the chosen agent <id> is not
+installed`, and the conflict is not claimed. A custom command is one line holding `{prompt}`; it runs through your
+login shell in the agent's clone, as the presets do, detached and with its input from `/dev/null`. These placeholders
+are replaced by their values, each shell-quoted (write them bare, outside your own quotes):
+
+| placeholder  | value                                          |
+| ------------ | ---------------------------------------------- |
+| `{prompt}`   | the prompt file: the conflict's facts, then the instructions |
+| `{checkout}` | the agent's clone                              |
+| `{fork}`     | the fork, `owner/repo`                         |
+| `{upstream}` | its parent, `owner/repo`                       |
+| `{branch}`   | `sync/upstream`                                |
+| `{pr}`       | the draft PR's number                          |
+| `{files}`    | the conflicting files, one argument each       |
+
+Any other `{name}` is refused; `${NAME}` is the shell's. Write each placeholder bare, as an argument of a program or the file
+of a redirection, at the top or inside `$( )`, `<( )` or a subshell; its value is already quoted. Anywhere the shell
+would read a value as code or as a number it is refused: in quotes, backticks, `${...}`, `$(( ))`, `(( ))`, `[[ ]]`,
+an assignment, a command's name, or the arguments of a shell builtin other than `cd`, `echo` and `printf` after a
+literal format that is no option, quoted or not (`let`, `declare`, `printf -v`, `test -v` and `eval` evaluate theirs,
+so a file named `x[$(cmd)]` would run `cmd`). A program's name or a `printf` format holding braces, a glob, `~` or `$`
+outside quotes takes no placeholders after it: `{l,}et` is `let`. What a program you hand a value to does with it is
+up to that program. The values come from repos you don't control (upstream picks the file names), so they are quoted and never run by the command line,
+whatever they hold. The command itself is yours and runs as you,
+like a cron line you wrote; it is only ever read from your config.
+
+A preset wrapped in a sandbox that can write only the clone and Claude's own state:
+
+```sh
+omarchy-fork-maintenance set-agent --custom 'bwrap --ro-bind / / --dev /dev --proc /proc --bind {checkout} {checkout} --bind ~/.claude ~/.claude --chdir {checkout} claude -p --dangerously-skip-permissions < {prompt}'
+```
+
+Each fork's "Agent resolves conflicts" switch (`set owner/fork agent on|off`, on by default) turns the agent off for a
+fork you'd rather merge by hand: its conflict is then the warning `upstream sync conflicts in <files>: resolve them by
+hand (agent off)`, listed in status with kind `conflict`.
+
+The instructions are one file for all forks. `omarchy-fork-maintenance instructions edit` copies the shipped
+`prompts/fork-conflicts.md` to `$XDG_CONFIG_HOME/omarchy-fork-maintenance/fork-conflicts.md` when it isn't there and
+prints its path (the panel's "Edit instructions" opens it in your editor); from then on the prompt uses it.
+`instructions reset` removes it ("Reset to shipped"), and `instructions show` prints which file is in use, `shipped` or
+`user`, and what it says. An empty file counts as missing. A fork's own `AGENTS.md` is read by the agent if the
+instructions tell it to.
 
 ## Needs
 
@@ -71,10 +125,10 @@ fork keeps its entry.
 
 ## Settings
 
-Each switched-on fork's row has a "Settings" card with three switches, and the same from a terminal:
+Each switched-on fork's row has a "Settings" card with four switches, and the same from a terminal:
 
 ```sh
-omarchy-fork-maintenance set owner/fork <sync|merge|tags> <on|off>
+omarchy-fork-maintenance set owner/fork <sync|merge|tags|agent> <on|off>
 ```
 
 - `sync` (on when a fork is first switched on): open the weekly upstream sync PR. Off, no new upstream merge is
@@ -86,6 +140,7 @@ omarchy-fork-maintenance set owner/fork <sync|merge|tags> <on|off>
   `v2026.105.1` is the first on 5 January 2026) as you, so that tag-triggered workflows run. Only tags of that form
   count, upstream's included; a tag is never moved or deleted. A fork with its own release scheme gets these as well
   if you turn this on.
+- `agent` (on): hand an upstream conflict to the agent (see Agent). Off, it waits for you.
 
 A switched-off fork keeps its choices. `run --verbose` says which steps a setting skipped.
 
@@ -125,10 +180,11 @@ omarchy-fork-maintenance status --json
 prints what `forks --json` does and, for each switched-on fork, `behind` (commits upstream has that the fork lacks;
 `null` when GitHub can't say, as when the compare of a large gap times out), `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
-its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`), `lastRun` and `needsYou` (a list
-of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
-6 hours), and `needsYouTotal` over all forks, and the
-`cadence`.
+its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`, `agent`), `lastRun` and `needsYou` (a list
+of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
+6 hours), and `needsYouTotal` over all forks, the
+`cadence`, and the top-level `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
+installed), `installed` (the presets found, `id`, `name`, `path`) and `instructions` (`shipped` or `user`).
 
 Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run
 per fork (a dry run writes none):

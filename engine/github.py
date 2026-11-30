@@ -29,11 +29,12 @@ def last(out: str) -> str:
 
 
 def run(
-    *args: str, cwd: str = "/", env: Optional[Dict[str, str]] = None, json_out: bool = False
+    *args: str, cwd: str = "/", env: Optional[Dict[str, str]] = None, json_out: bool = False, raw: bool = False
 ) -> Tuple[int, str]:
-    """Run a command; its exit code (127 when it can't start) and its output, which no prompt can hold up.
-    With json_out the output of a command that succeeded is its stdout alone, for a program to parse: a notice
-    on stderr is not part of the answer."""
+    """Run a command; its exit code (127 when it can't start) and its output, which no prompt can hold up; bytes
+    that aren't UTF-8 read as U+FFFD. With json_out the output of a command that succeeded is its stdout alone, for
+    a program to parse: a notice on stderr is not part of the answer. With raw too, that stdout is as the command
+    wrote it, blanks kept and other bytes as os.fsdecode keeps them, so a name read from it names the same file."""
     try:
         done = subprocess.run(
             args,
@@ -41,15 +42,17 @@ def run(
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", **(env or {})},
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
             timeout=TIMEOUT,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
         return 127, str(error)
+    if json_out and raw and done.returncode == 0:
+        return 0, os.fsdecode(done.stdout)
+    stdout, stderr = (out.decode("utf-8", "replace") for out in (done.stdout, done.stderr))
     if json_out and done.returncode == 0:
-        return 0, done.stdout.strip()
-    return done.returncode, (done.stdout + done.stderr).strip()
+        return 0, stdout.strip()
+    return done.returncode, (stdout + stderr).strip()
 
 
 def account(*args: str, json_out: bool = False) -> Tuple[int, str]:

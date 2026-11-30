@@ -25,8 +25,12 @@ Item {
     property bool settingFailed: false
     property string cadenceNote: ""
     property bool cadenceFailed: false
-    // Which control the change in flight came from, so that its answer shows beside that control.
-    property bool cadenceChange: false
+    // The agent: the choice a run makes, the presets installed and whose instructions are in use, as status said.
+    property var agent: null
+    property string agentNote: ""
+    property bool agentFailed: false
+    // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
+    property string changeTarget: ""
     property var pending: ({ exit: null, out: null, err: null })
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
@@ -87,6 +91,8 @@ Item {
             forks = Model.keepState(forks, data.forks);
             if (data.cadence !== undefined)
                 cadence = Model.cadenceOf(data.cadence);
+            if (data.agent !== undefined)
+                agent = data.agent;
             error = "";
         } catch (failure) {
             error = String(listErrors.text || "").trim() || "Could not read the list of forks.";
@@ -104,18 +110,12 @@ Item {
     }
 
     // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
-    function change(command, forCadence) {
+    function change(command, target) {
         if (!ready || settingProcess.running || switchProcess.running || listProcess.running)
             return ;
-        cadenceChange = forCadence;
+        changeTarget = target;
         pending = ({ exit: null, out: null, err: null });
-        if (forCadence) {
-            cadenceNote = "";
-            cadenceFailed = false;
-        } else {
-            settingNote = "";
-            settingFailed = false;
-        }
+        note(target, { failed: false, note: "" });
         settingProcess.command = [helperPath()].concat(command);
         settingProcess.running = true;
     }
@@ -126,22 +126,47 @@ Item {
             return ;
         const answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
         pending = ({ exit: null, out: null, err: null });
-        if (cadenceChange) {
+        note(changeTarget, answer);
+        Qt.callLater(function() { root.refresh(true) });
+    }
+
+    function note(target, answer) {
+        if (target === "cadence") {
             cadenceNote = answer.note;
             cadenceFailed = answer.failed;
+        } else if (target === "agent") {
+            agentNote = answer.note;
+            agentFailed = answer.failed;
         } else {
             settingNote = answer.note;
             settingFailed = answer.failed;
         }
-        Qt.callLater(function() { root.refresh(true) });
     }
 
     function setSetting(slug, name, on) {
-        change(["set", slug, name, on ? "on" : "off"], false);
+        change(["set", slug, name, on ? "on" : "off"], "setting");
     }
 
     function setCadence(days, hours) {
-        change(["set-cadence", "--sync-days", String(days), "--run-hours", String(hours)], true);
+        change(["set-cadence", "--sync-days", String(days), "--run-hours", String(hours)], "cadence");
+    }
+
+    function setAgent(id) {
+        change(["set-agent", id], "agent");
+    }
+
+    function setCustomAgent(command) {
+        change(["set-agent", "--custom", command], "agent");
+    }
+
+    // Edit opens the user's copy (made from the shipped file at first) in their editor; reset removes it.
+    function instructions(action) {
+        if (!ready || instructionsProcess.running)
+            return ;
+        agentNote = "";
+        agentFailed = false;
+        instructionsProcess.command = [helperPath(), "instructions", action];
+        instructionsProcess.running = true;
     }
 
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
@@ -254,6 +279,35 @@ Item {
 
         stderr: StdioCollector {
             id: switchErrors
+
+            waitForEnd: true
+        }
+    }
+
+    Process {
+        id: instructionsProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) {
+            if (exitCode !== 0) {
+                root.agentNote = String(instructionsErrors.text || "").trim() || "Could not change the instructions.";
+                root.agentFailed = true;
+            }
+            Qt.callLater(function() { root.refresh(true) });
+        }
+
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                var path = text.trim();
+                if (path.startsWith("/") && path.indexOf("\n") < 0)
+                    Quickshell.execDetached(["omarchy-launch-editor", path]);
+            }
+        }
+
+        stderr: StdioCollector {
+            id: instructionsErrors
 
             waitForEnd: true
         }

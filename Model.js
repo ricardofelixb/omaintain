@@ -143,13 +143,47 @@ function keepState(old, forks) {
   })
 }
 
-// The three choices of a switched-on fork, in the order of its settings card. The tags text says what the tags look
+// The choices of a switched-on fork, in the order of its settings card. The tags text says what the tags look
 // like, since a fork with its own release scheme would get these as well.
 var SETTINGS = [
   { name: "sync", title: "Weekly upstream sync PR", hint: "Open a PR with upstream's news" },
   { name: "merge", title: "Merge when checks pass", hint: "Merge the sync PR once its checks pass" },
-  { name: "tags", title: "Release tags", hint: "Push calendar tags like v2026.105.1 when checks pass on the default branch" }
+  { name: "tags", title: "Release tags", hint: "Push calendar tags like v2026.105.1 when checks pass on the default branch" },
+  { name: "agent", title: "Agent resolves conflicts", hint: "Hand upstream conflicts to the chosen agent; off leaves them for you" }
 ]
+
+// What a custom command may hold, as the engine fills them in, shell-quoted.
+var PLACEHOLDERS = "{prompt} prompt file · {checkout} · {fork} · {upstream} · {branch} · {pr} · {files}"
+
+// The Agent section's choices: each installed preset by its harness, then the custom command; the one a run uses is
+// marked. The engine's answer is untrusted, so only its strings are kept.
+function agentChoices(agent) {
+  var chosen = (agent && agent.chosen) || {}
+  var found = (agent && Array.isArray(agent.installed)) ? agent.installed : []
+  var rows = found.filter(function(preset) { return preset && typeof preset.id === "string" }).map(function(preset) {
+    return { id: String(preset.id), title: String(preset.name || preset.id), hint: String(preset.path || ""), custom: false,
+             current: chosen.preset === preset.id }
+  })
+  rows.push({ id: "", title: "Custom command", hint: "", custom: true, current: typeof chosen.custom === "string" })
+  return rows
+}
+
+// The custom command saved, for its field.
+function customCommand(agent) {
+  var chosen = (agent && agent.chosen) || {}
+  return typeof chosen.custom === "string" ? chosen.custom : ""
+}
+
+// Said when nothing can take a conflict: no preset installed and no custom command, whatever preset was chosen.
+function noAgent(agent) {
+  if (!agent) return false
+  var found = Array.isArray(agent.installed) ? agent.installed : []
+  return found.length === 0 && customCommand(agent) === ""
+}
+
+function instructionsText(agent) {
+  return agent && agent.instructions === "user" ? "Your own instructions are in use" : "The shipped instructions are in use"
+}
 
 // The card's rows for one fork; a setting the engine has not listed reads as off.
 function settingRows(fork) {
@@ -180,6 +214,9 @@ function changeAnswer(exitCode, out, err) {
   try {
     var answer = JSON.parse(String(out))
     if (answer.settings) return { failed: false, note: savedText(answer) }
+    if (answer.chosen !== undefined)
+      return { failed: false, note: answer.chosen && answer.chosen.custom !== undefined ? "Saved: the custom command"
+               : "Saved: " + String(answer.chosen && answer.chosen.preset) }
     if (answer.syncEveryDays !== undefined)
       return {
         failed: false,

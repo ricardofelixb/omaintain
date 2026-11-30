@@ -18,6 +18,7 @@ from engine import config, github, seen, sync
 PARALLEL = 6
 STUCK = re.compile(r"^upstream sync conflicts in .*: the agent didn't resolve them")  # see sync.Job.resolve
 NO_AGENT = re.compile(r"^upstream sync conflicts in .*: no agent is installed")
+BY_HAND = re.compile(r"^upstream sync conflicts in .*: resolve them by hand")  # the fork's agent is off
 CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning the PR's live checks say better
 
 
@@ -102,7 +103,8 @@ def needs_you(pr: Optional[Dict[str, Any]], last: Optional[Dict[str, Any]]) -> L
         found.append({"kind": "checks-failed", "text": f"sync PR #{pr['number']} checks failed: {', '.join(pr['failed'])}"})
     for warning in last["warnings"] if last else []:
         if pr is None or not CHECKS_FAILED.match(warning):
-            kind = "agent-stuck" if STUCK.match(warning) else ("no-agent" if NO_AGENT.match(warning) else "warning")
+            kinds = ((STUCK, "agent-stuck"), (NO_AGENT, "no-agent"), (BY_HAND, "conflict"))
+            kind = next((name for pattern, name in kinds if pattern.match(warning)), "warning")
             found.append({"kind": kind, "text": warning})
     return found
 

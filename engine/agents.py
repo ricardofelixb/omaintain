@@ -5,7 +5,11 @@ agent works in a checkout of the fork the engine makes for it, not in one of the
 that checkout's config, so its `git push` and `gh` need nothing else. It is started through the user's login shell, so
 that a harness installed through mise, npm or the like is found as in a terminal, and detached from the run: under
 systemd in a unit of its own, which the service's end doesn't stop. The prompt is the facts of the conflict followed by
-the shipped instructions, prompts/fork-conflicts.md.
+the instructions: the user's own, fork-conflicts.md beside the config, else the shipped prompts/fork-conflicts.md.
+
+The agent is the one the user chose (`set-agent`), a preset or a custom command of their own, else the first installed
+preset. Each placeholder in a command is replaced by its value shell-quoted, a list of files by each one quoted: the
+values come from repos the user doesn't control.
 
 The flags are those of each harness's version on 2026-11-29; a harness that renames them breaks its preset until the
 table is updated."""
@@ -17,7 +21,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from engine import config, github
 
@@ -30,7 +34,7 @@ class Preset(NamedTuple):
     id: str
     name: str
     binary: str  # what the login shell finds it as
-    command: str  # {prompt} is the prompt file, shell-quoted
+    command: str  # {prompt} is the prompt file, shell-quoted; a custom command has the other PLACEHOLDERS too
 
 
 PRESETS = (  # the order they are tried in: the first installed one is the agent
@@ -40,6 +44,9 @@ PRESETS = (  # the order they are tried in: the first installed one is the agent
     Preset("agy", "Antigravity", "agy", 'agy -p --dangerously-skip-permissions "$(cat {prompt})"'),
     Preset("gemini", "Gemini", "gemini", 'gemini --yolo -p "$(cat {prompt})"'),
 )
+CUSTOM = "custom"  # the id of the user's own command
+PLACEHOLDERS = ("prompt", "checkout", "fork", "upstream", "branch", "pr", "files")
+PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}")  # ${NAME} is the shell's
 SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 
@@ -54,6 +61,7 @@ class Facts(NamedTuple):
     pr: Optional[int]
     checkout: str
     lacks_base: bool = False  # the branch lacks the fork's default branch's newest commits
+    parent: str = ""  # upstream's owner/repo
 
 
 def login_shell() -> str:
@@ -79,20 +87,309 @@ def first() -> Optional[Preset]:
     return next((p for p in PRESETS if p.id in found), None)
 
 
-def command(preset: Preset, prompt_path: str) -> str:
-    return preset.command.format(prompt=shlex.quote(prompt_path))
+def chosen() -> Optional[Preset]:
+    """The agent a run starts: the custom command, the chosen preset, else the first installed one; None when there is
+    none. An Error says why the chosen one can't start."""
+    choice = config.agent()
+    if CUSTOM in choice:
+        problem = custom_problem(choice[CUSTOM])
+        if problem:
+            raise Error(f"the custom agent command can't start: {problem}")
+        return Preset(CUSTOM, "the custom command", "", choice[CUSTOM])
+    if "preset" in choice:
+        found = {a["id"] for a in installed()}
+        preset = next((p for p in PRESETS if p.id == choice["preset"] and p.id in found), None)
+        if not preset:
+            raise Error(f"the chosen agent {choice['preset']} is not installed")
+        return preset
+    return first()
+
+
+def printable(name: str) -> str:
+    """A file name to show, on one line: bytes that aren't UTF-8 as U+FFFD, a newline as \\n."""
+    return os.fsencode(name).decode("utf-8", "replace").replace("\n", "\\n")
+
+
+# Bash's builtins and reserved words. A placeholder is a value only as an argument of a program: these read their
+# arguments as names, numbers or code (let, declare, printf -v, test -v, eval, [[ -eq ]]), where a subscript in a file
+# name upstream chose, x[$(cmd)], runs cmd however it is quoted. cd and echo only take their arguments as text, and so
+# does printf after a literal format that is no option: -v names a variable, its subscript evaluated.
+SHELL_WORDS = frozenset(
+    ". : [ alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo "
+    "enable eval exec exit export false fc fg getopts hash help history jobs kill let local logout mapfile popd printf "
+    "pushd pwd read readarray readonly return set shift shopt source suspend test times trap true type typeset ulimit "
+    "umask unalias unset wait ! [[ ]] case coproc do done elif else esac fi for function if in select then time until "
+    "while { }".split()
+)
+TEXT_BUILTINS = frozenset({"cd", "echo", "printf"})
+LEADING = frozenset({"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "exec", "command"})
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[|\+?=)")
+WORD_PART = re.compile(r"'([^']*)'|\"((?:[^\"\\$`]|\\.)*)\"|\\(.)|([^'\"\\$`{}*?\[\]~]+)", re.S)
+
+
+def literal(raw: str) -> Optional[str]:
+    """The word Bash makes of raw after quote removal, or None when it could expand: a parameter, a substitution,
+    braces, a glob or a tilde outside quotes, so a name like {l,}et or l?t can't become a builtin's."""
+    out, at = [], 0
+    while at < len(raw):
+        part = WORD_PART.match(raw, at)
+        if not part:
+            return None
+        single, double, escaped, bare = part.groups()
+        if double is not None:
+            out.append(re.sub(r'\\([$`"\\\n])', r"\1", double))
+        else:
+            out.append(next(x for x in (single, escaped, bare) if x is not None))
+        at = part.end()
+    return "".join(out)
+
+
+class Frame:
+    """One context of the command line: shell code (the top, a subshell, $( ) or <( )), a quote, backticks, ${...} or
+    arithmetic. ok: every context around it lets a placeholder be a value."""
+
+    def __init__(self, kind: str, ok: bool) -> None:
+        self.kind, self.ok, self.depth = kind, ok, 0
+        self.word: Optional[int] = None  # where the word being read began
+        self.program: Optional[bool] = None  # the simple command's program takes values as text; None before it
+        self.redirect = self.options = self.sticky = False
+        self.name, self.arguments = "", 0
+
+    def value_here(self) -> bool:
+        """Whether the word being read is a value: an argument of a program, or the file of a redirection."""
+        if not self.ok or self.sticky:
+            return False
+        return self.redirect or bool(self.program) and not (self.name == "printf" and self.arguments == 0)
+
+    def end_word(self, text: str, at: int) -> None:
+        if self.word is None:
+            return
+        raw, self.word = text[self.word : at], None
+        if self.redirect:
+            self.redirect = False
+        elif self.program is not None:
+            self.arguments += 1
+            if self.name == "printf" and self.arguments == 1 and (literal(raw) or "-").startswith("-"):
+                self.program = False  # an option such as -v, or a format that isn't literal
+        elif self.program is None:
+            plain = literal(raw)
+            if raw in LEADING:
+                self.options = raw in ("time", "exec", "command")
+            elif not (self.options and raw.startswith("-")) and not ASSIGNMENT.match(raw):
+                self.program = plain is not None and (plain not in SHELL_WORDS or plain in TEXT_BUILTINS)
+                self.name, self.arguments = plain or "", 0
+                self.sticky = self.sticky or plain == "case"  # its patterns' ) can't be told from a subshell's
+
+    def end_command(self, text: str, at: int) -> None:
+        self.end_word(text, at)
+        self.program, self.redirect, self.options, self.name = None, False, False, ""
+
+
+def placeholders(text: str) -> List[Tuple[re.Match[str], bool, bool]]:
+    """Each {name} in a command line; whether it is a value there, an argument of a program or a redirection's file in
+    shell code, so that its quoted value arrives as one argument and is never read as code; and whether it is in code
+    at all (not in quotes or after a backslash), where an unknown name is a mistake rather than text."""
+    found: List[Tuple[re.Match[str], bool, bool]] = []
+    stack, i = [Frame("code", True)], 0
+    while i < len(text):
+        top, char, two = stack[-1], text[i], text[i : i + 2]
+        code = top.kind == "code"
+        if code and top.word is None and not char.isspace() and char not in ";&|<>()":
+            if char == "#":
+                break  # a comment: nothing after it runs
+            top.word = i
+        match = PLACEHOLDER.match(text, i)
+        if match:
+            found.append((match, code and top.value_here(), top.kind in ("code", "arith")))
+            i = match.end()
+            continue
+        quoted = top.kind in ("'", "$'")
+        if char == "\\" and top.kind != "'":
+            escaped = PLACEHOLDER.match(text, i + 1)
+            if escaped:
+                found.append((escaped, False, False))
+            i = escaped.end() if escaped else i + 2
+        elif quoted:
+            stack.pop() if char == "'" else None
+            i += 1
+        elif top.kind == '"' and char == '"' or top.kind == "`" and char == "`" or top.kind == "${" and char == "}":
+            stack.pop()
+            i += 1
+        elif text.startswith("$((", i) or (code and two == "((" and top.word is None and top.program is None) or two == "$[":
+            stack.append(Frame("arith" if two != "$[" else "$[", False))
+            i += 3 if text.startswith("$((", i) else 2
+        elif two in ("$(", "<(", ">(") and top.kind not in ("'", "$'"):
+            stack.append(Frame("code", (top.value_here() if code else top.ok) and top.kind in ("code", '"')))
+            i += 2
+        elif two in ("${", "$'") and top.kind != '"' or two == "${" or char in "`\"'" and top.kind != '"' or char == "`":
+            kind = two if two in ("${", "$'") else char
+            stack.append(Frame(kind, code and top.value_here() and kind == '"'))
+            i += len(kind)
+        elif top.kind in ("arith", "$["):
+            if char in "([":
+                top.depth += 1
+            elif char in ")]" and top.depth:
+                top.depth -= 1
+            elif char == "]" and top.kind == "$[" or two == "))" and top.kind == "arith":
+                stack.pop()
+                i += 1 if char == "]" else 2
+                continue
+            i += 1
+        elif not code:
+            i += 1
+        elif char.isspace():
+            top.end_word(text, i)
+            i += 1
+        elif char in ";&|" and not (char == "&" and text.startswith(">", i + 1)):
+            top.end_command(text, i)
+            i += 1
+        elif char in "<>&":
+            digits = top.word is not None and text[top.word : i].isdigit()
+            top.word = None if digits else top.word
+            top.end_word(text, i)
+            while i < len(text) and text[i] in "<>&|":
+                i += 1
+            top.redirect = True
+        elif char == "(":
+            # a subshell where a command begins; else an array or a function: no values there
+            starts = top.word is None and top.program is None and not top.options
+            stack.append(Frame("code", top.ok and not top.sticky and starts))
+            top.word = None
+            i += 1
+        elif char == ")" and len(stack) > 1:
+            top.end_command(text, i)
+            stack.pop()
+            i += 1
+        else:
+            i += 1
+    return found
+
+
+def custom_problem(text: str) -> str:
+    """Why a custom command can't be the agent, '' when it can."""
+    if not text.strip():
+        return "the command is empty"
+    if len(text.splitlines()) != 1 or text != text.splitlines()[0] or "\0" in text:
+        return "the command must be one line without NULs"
+    found = [(match.group(1), value, code) for match, value, code in placeholders(text)]
+    unknown = [name for name, _, code in found if code and name not in PLACEHOLDERS]
+    if unknown:
+        return f"{{{unknown[0]}}} is not a placeholder; they are " + ", ".join(f"{{{name}}}" for name in PLACEHOLDERS)
+    misplaced = [name for name, value, _ in found if not value and name in PLACEHOLDERS]
+    if misplaced:
+        return (
+            f"{{{misplaced[0]}}} is not written bare as an argument of a program (it is in quotes, arithmetic, [[ ]], "
+            "an assignment, a command's name or a shell builtin's arguments): each value is quoted for you"
+        )
+    if "prompt" not in [name for name, _, _ in found]:
+        return "the command needs {prompt}, the prompt file"
+    return ""
+
+
+def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> str:
+    """The agent's command line, each bare placeholder replaced by its value shell-quoted: {files} by each file
+    quoted, a value that isn't known by an empty argument. Braces custom_problem would refuse are left as written."""
+    if preset.id != CUSTOM:
+        return preset.command.replace("{prompt}", shlex.quote(prompt_path))
+    values: Dict[str, Sequence[str]] = {"prompt": [prompt_path]}
+    if facts:
+        values.update(
+            checkout=[facts.checkout], fork=[facts.slug], upstream=[facts.parent], branch=[facts.branch],
+            pr=[str(facts.pr) if facts.pr else ""], files=facts.files,
+        )  # fmt: skip
+
+    # The values are bound to shell variables, quoted once, and the command line sees only "${var}": a quoted value
+    # placed straight into the text could be re-read by the shell (inside backticks, say).
+    bindings: Dict[str, str] = {}
+
+    def value(name: str) -> str:
+        refs = []
+        for index, part in enumerate(values.get(name, [""])):
+            key = f"__ofm_{name}_{index}"
+            bindings[key] = shlex.quote(part)
+            refs.append(f'"${{{key}}}"')
+        return " ".join(refs)
+
+    pieces, at = [], 0
+    for match, is_value, _ in placeholders(preset.command):
+        if is_value and match.group(1) in PLACEHOLDERS:
+            pieces += [preset.command[at : match.start()], value(match.group(1))]
+            at = match.end()
+    text = "".join(pieces) + preset.command[at:]
+    return "".join(f"{key}={word}; " for key, word in bindings.items()) + text
+
+
+def shipped_instructions() -> str:
+    """The shipped instructions, which the installed copy carries next to engine/."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", "fork-conflicts.md")
+
+
+def user_instructions() -> str:
+    return os.path.join(config.config_dir(), "fork-conflicts.md")
+
+
+def own_instructions() -> str:
+    """The user's instructions, '' when they have none: no file, or one with nothing in it. One that can't be read is
+    an OSError or a ValueError, not a reason to fall back on the shipped ones."""
+    try:
+        with open(user_instructions(), encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return ""
+    return text if text.strip() else ""
+
+
+def instructions_in_use() -> Tuple[str, str]:
+    """("user" | "shipped", the path of the instructions a run gives the agent)."""
+    return ("user", user_instructions()) if own_instructions() else ("shipped", shipped_instructions())
 
 
 def instructions() -> str:
-    """The shipped instructions, which the installed copy carries next to engine/."""
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", "fork-conflicts.md")) as f:
+    """The instructions a run gives the agent: the user's own, else the shipped ones."""
+    own = own_instructions()
+    if own:
+        return own
+    with open(shipped_instructions(), encoding="utf-8") as f:
         return f.read()
+
+
+def edit_instructions() -> str:
+    """The user's instructions file, a copy of the shipped one when they have none yet; returns where it is."""
+    path = user_instructions()
+    if not own_instructions():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copyfile(shipped_instructions(), path)
+    return path
+
+
+def reset_instructions() -> None:
+    """Back to the shipped instructions: the user's file is removed."""
+    try:
+        os.unlink(user_instructions())
+    except FileNotFoundError:
+        pass
+
+
+def summary(found: List[Dict[str, str]]) -> Dict[str, Any]:
+    """What status says of the agent: the choice a run makes (the first installed preset when the user made none),
+    the installed presets, and whose instructions are in use."""
+    try:
+        choice = config.agent()
+    except config.ConfigError:
+        choice = {}  # status already reports the broken config
+    if not choice and found:
+        choice = {"preset": found[0]["id"]}
+    try:
+        whose = instructions_in_use()[0]
+    except (OSError, ValueError):
+        whose = "user"  # there, but unreadable: a run says why
+    return {"chosen": choice or None, "installed": found, "instructions": whose}
 
 
 def prompt(facts: Facts, text: str) -> str:
     """What the agent is told: the facts of this conflict, then the instructions."""
     pr = f"its draft PR is #{facts.pr}" if facts.pr else "its draft PR is the one open from it"
-    shown = ", ".join(facts.files)
+    shown = ", ".join(map(printable, facts.files))
     lines = [
         "# The conflict",
         "",
@@ -166,7 +463,8 @@ def start(
             # on a command line; the user manager's own CI, which `env -u` removes, never reaches the agent
             sets = [f"--setenv={k}" for k in env if SETENV.match(k) and k != "CI"]
             argv = [
-                "systemd-run", "--user", "--collect", "--quiet", f"--working-directory={where}",
+                # systemd would expand the command's ${...} itself, emptying the values the shell is to read there
+                "systemd-run", "--user", "--collect", "--quiet", "--expand-environment=no", f"--working-directory={where}",
                 f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets, "env", "-u", "CI", *argv,
             ]  # fmt: skip
         with open(log, "a") as out:

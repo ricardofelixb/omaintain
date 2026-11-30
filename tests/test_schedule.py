@@ -121,6 +121,14 @@ class Schedule(SyncCase):
         self.assertEqual((self.copy / "engine/sync.py").read_text(), (ROOT / "engine/sync.py").read_text())
         self.assertFalse((self.copy / "engine/gone.py").exists())
 
+    def test_a_copy_from_0_3_0_is_replaced_so_scheduled_runs_honour_the_agent_switch(self):
+        """0.3.0 starts an agent on every conflict; the per fork agent switch came after it."""
+        self.main("enable", "me/app")
+        (self.copy / "VERSION").write_text("0.3.0\n")
+        (self.copy / "engine/sync.py").write_text("# 0.3.0\n")
+        self.main("enable", "me/two")
+        self.assertEqual((self.copy / "engine/sync.py").read_text(), (ROOT / "engine/sync.py").read_text())
+
     def test_the_same_version_leaves_the_copy_alone(self):
         self.main("enable", "me/app")
         (self.copy / "engine/sync.py").write_text("# edited\n")
