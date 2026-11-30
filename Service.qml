@@ -17,10 +17,14 @@ Item {
     property var forks: []
     property string error: ""
     property string syncingSlug: ""
-    // The settings card that is open (a fork's slug), the cadence, and the engine's last word on a change.
+    // What the switched-on forks get, all alike (sync, merge, tags, agent; null until status said), the cadence, and
+    // the engine's last word on a change of each, and of a fork's update command.
+    property var settings: null
     property var cadence: Model.cadenceOf(null)
     property string settingNote: ""
     property bool settingFailed: false
+    property string forkNote: ""
+    property bool forkFailed: false
     property string cadenceNote: ""
     property bool cadenceFailed: false
     // The agent: the choice a run makes, the presets installed and whose instructions are in use, as status said.
@@ -59,11 +63,14 @@ Item {
     // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
     property bool skillsDue: false
     property string skillsNext: ""
-    // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
+    // Which control the change in flight came from (setting, fork, cadence, updates or agent), so that its answer
+    // shows beside it.
     property string changeTarget: ""
     // Changes asked for while another command runs, run in order after it: a model then an effort picked fast both land.
     property var changeQueue: []
     property bool changing: false  // from its start to its answer: `running` turns true only once the process starts
+    readonly property bool settingPending: (changing && changeTarget === "setting")
+        || changeQueue.some(function(c) { return c.target === "setting" })
     property var pending: ({ exit: null, out: null, err: null })
     property var listing: ({ exit: null, out: null, err: null })
     // The runner the listing and the switch in flight were asked of: an answer that arrives after another machine was
@@ -99,7 +106,6 @@ Item {
     property bool machineFailed: false
     readonly property string runnerName: Model.runnerName(machines, runner)
     readonly property int badgeCount: remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)
-    property bool runStarted: false
     property bool detailedQueued: false
     readonly property int enabledCount: remote ? Model.enabledCount(forks) : enabledSlugs.length
 
@@ -192,6 +198,8 @@ Item {
             message = String(data.message || "");
             login = String(data.login || "");
             forks = Model.withSwitches(Model.keepState(forks, data.forks), switches);
+            if (data.settings !== undefined && !settingPending)  // one flipped since shows as flipped
+                settings = data.settings;
             if (data.cadence !== undefined)
                 cadence = Model.cadenceOf(data.cadence);
             if (data.agent !== undefined)
@@ -311,6 +319,8 @@ Item {
             changeQueue = kept;
         }
         note(changeTarget, answer);
+        if (!answer.failed && answer.settings)
+            settings = answer.settings;
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
         if (changeQueue.length > 0)
@@ -329,19 +339,27 @@ Item {
         } else if (target === "agent") {
             agentNote = answer.note;
             agentFailed = answer.failed;
+        } else if (target === "fork") {
+            forkNote = answer.note;
+            forkFailed = answer.failed;
         } else {
             settingNote = answer.note;
             settingFailed = answer.failed;
         }
     }
 
-    function setSetting(slug, name, on) {
-        change(["set", slug, name, on ? "on" : "off"], "setting");
+    // A setting flips at once, as a fork's switch does, and is saved behind it; a refused one comes back with the
+    // status read after it.
+    function setSetting(name, on) {
+        const flipped = Object.assign({}, settings);
+        flipped[name] = on;
+        settings = flipped;
+        change(["set", name, on ? "on" : "off"], "setting");
     }
 
     // An empty command runs nothing after an update.
     function setUpdateCommand(slug, command) {
-        change(["set", slug, "update-command", command.trim() === "" ? "none" : command.trim()], "setting");
+        change(["set", slug, "update-command", command.trim() === "" ? "none" : command.trim()], "fork");
     }
 
     function setUpdates(on) {
@@ -457,11 +475,6 @@ Item {
         syncingSlug = slug;
         syncProcess.command = ["setsid", "-w", helperPath(), "run", "--fork", slug, "--now"];
         syncProcess.running = true;
-    }
-
-    function runNow() {
-        Quickshell.execDetached([helperPath(), "run"]);
-        runStarted = true;
     }
 
     // The log is on the runner: a remote one's opens in a terminal over ssh. Model.agentLog let only plain path

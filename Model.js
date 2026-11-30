@@ -64,6 +64,13 @@ function forkUrl(slug) {
   return safeUrl("https://github.com/" + slug)
 }
 
+// A row's fork among those listed. A row whose fork is listed no more reads as a switched-off one until the list
+// drops it.
+function forkOf(forks, slug) {
+  for (var i = 0; i < forks.length; i++) if (forks[i].slug === slug) return forks[i]
+  return { slug: slug, enabled: false }
+}
+
 // A switched-on fork first, as the engine listed them otherwise.
 function ordered(forks) {
   var on = [], off = []
@@ -193,8 +200,8 @@ function withSwitches(forks, switches) {
   })
 }
 
-// The choices of a switched-on fork, in the order of its settings card. The tags text says what the tags look
-// like, since a fork with its own release scheme would get these as well.
+// What the switched-on forks get, all of them alike, in the order of the Sync tab. The tags text says what the tags
+// look like, since a fork with its own release scheme would get these as well.
 var SETTINGS = [
   { name: "sync", title: "Sync PR", hint: "Open a PR with upstream's news" },
   { name: "merge", title: "Merge when checks pass", hint: "Merge the sync PR once its checks pass" },
@@ -331,9 +338,9 @@ function conventionsText(rows) {
     + "Installs the fork-maintenance skill into: " + into + "."
 }
 
-// The card's rows for one fork; a setting the engine has not listed reads as off.
-function settingRows(fork) {
-  var chosen = (fork && fork.settings) || {}
+// The Sync tab's switches, from status's settings; one the engine has not listed reads as off.
+function settingRows(settings) {
+  var chosen = settings || {}
   return SETTINGS.map(function(row) {
     return { name: row.name, title: row.title, hint: row.hint, on: chosen[row.name] === true }
   })
@@ -364,7 +371,7 @@ function copyList(fork, local) {
   }) : []
 }
 
-// The card's line: "2 copies updated", "1 copy updated, 1 left alone"; empty for a fork with no copy.
+// The line in a fork's strip: "2 copies updated", "1 copy updated, 1 left alone"; empty for a fork with no copy.
 function copiesText(fork, local) {
   var list = copyList(fork, local), parts = []
   COPY_STATES.forEach(function(pair) {
@@ -418,7 +425,7 @@ function changeAnswer(exitCode, out, err) {
       return { failed: false, note: answer.updateCommand ? "Saved: after an update, run " + answer.updateCommand : "Saved: nothing runs after an update" }
     if (Array.isArray(answer.searched))
       return { failed: false, note: "Saved: updates " + (answer.enabled ? "on" : "off") + ". " + foldersText(answer), updates: answer }
-    if (answer.settings) return { failed: false, note: savedText(answer) }
+    if (answer.settings) return { failed: false, note: savedText(answer), settings: answer.settings }
     if (typeof answer.rounds === "number" && typeof answer.enabled === "boolean")
       return { failed: false, note: "Saved: review " + (answer.enabled ? "on, " + plural(answer.rounds, "round") : "off"), review: answer }
     if (typeof answer.conventions === "boolean")
@@ -495,7 +502,7 @@ function lastLine(text) {
 }
 
 // "Other machines": those kept updated over ssh, as status listed them, each with what its last push did: when it was
-// last reached, its copies per fork as on the cards, or since when it can't be reached. Its words are only text.
+// last reached, its copies per fork as in the forks' strips, or since when it can't be reached. Its words are only text.
 function otherMachineRows(updates, nowMs) {
   var listed = updates && Array.isArray(updates.machines) ? updates.machines : []
   return listed.filter(function(machine) { return machine && validTarget(machine.target) }).map(function(machine) {

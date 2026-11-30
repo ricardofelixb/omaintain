@@ -17,7 +17,8 @@ ShellRoot {
       reset()
       forks.setTuning(false, "--model", "too-long")  // refused, so the effort picked after it is not sent
       forks.setTuning(false, "--effort", "high")
-      forks.setSetting("auto-merge", false)  // another control's change still is
+      forks.setSetting("auto-merge", false)  // another control's change still is, and its switch has flipped
+      expect(forks.settings, { "auto-merge": false }, "a setting flips at once")
     },
     function() {
       expect(calls(), ["set-agent --model too-long", "set auto-merge off", "status --json"],

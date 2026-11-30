@@ -2,8 +2,8 @@
 
 Omarchy plugin that keeps your GitHub forks current with their upstream.
 
-Open the bar widget, see every fork on your GitHub account with a switch, turn on the ones you want kept up to date and
-press "Run now". For each fork switched on whose upstream has news, the plugin opens one pull request titled
+Open the bar widget, see every fork on your GitHub account with a switch, and turn on the ones you want kept up to
+date. For each fork switched on whose upstream has news, the plugin opens one pull request titled
 `chore(sync): merge upstream`, from the branch `sync/upstream` into the fork's default branch, carrying upstream's
 commits as a merge commit. You never clone or list anything yourself.
 
@@ -11,9 +11,10 @@ commits as a merge commit. You never clone or list anything yourself.
   (failed checks, an agent that got stuck, any other warning) it lights up with that number instead; it follows the last run's
   report, so it changes when a run ends, not when GitHub does.
 - The panel lists what needs you first, each with a button that opens the PR or the fork on GitHub. Each switched-on
-  fork shows "up to date" or "N behind upstream", its open sync PR with the state of its checks (it opens in the
-  browser), the time of the last run and a "Sync now" button. Switched-off forks are listed below with their switch and
-  how far behind upstream each is.
+  fork shows "up to date" or "N behind upstream", the state of its sync PR's checks and the time of the last run. A
+  click on its row opens a strip under it, and another closes it: its sync PR (it opens in the browser), a "Sync now"
+  button, its copies and the command to run after an update. Switched-off forks are listed below with their switch
+  and how far behind upstream each is.
   GitHub is read when the panel opens or after an action, not on a timer.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
@@ -122,8 +123,8 @@ A preset wrapped in a sandbox that can write only the clone and Claude's own sta
 omarchy-fork-maintenance set-agent --custom 'bwrap --ro-bind / / --dev /dev --proc /proc --bind {checkout} {checkout} --bind ~/.claude ~/.claude --chdir {checkout} claude -p --dangerously-skip-permissions < {prompt}'
 ```
 
-Each fork's "Agent resolves conflicts" switch (`set owner/fork agent on|off`, on by default) turns the agent off for a
-fork you'd rather merge by hand: its conflict is then the warning `upstream sync conflicts in <files>: resolve them by
+The "Agent resolves conflicts" switch (`set agent on|off`, on by default) turns the agent off when you'd rather merge
+by hand: a conflict is then the warning `upstream sync conflicts in <files>: resolve them by
 hand (agent off)`, listed in status with kind `conflict`.
 
 The instructions are one file for all forks. `omarchy-fork-maintenance instructions edit` copies the shipped
@@ -247,13 +248,13 @@ omarchy-fork-maintenance copies --json                      # the copies found, 
 ```
 
 Your work comes first, so a clone is only ever fast-forwarded: nothing is reset, stashed or rebased. It is left alone,
-with the reason on the fork's card, when it is on another branch, when its branch tracks another remote, when tracked
+with the reason in the fork's strip, when it is on another branch, when its branch tracks another remote, when tracked
 files have changes, when a merge, rebase, cherry-pick or revert is in progress, when it has commits the fork lacks, or
 when an untracked file is in the way. It is updated at a later run once it is clean again. A fetch that fails (no
 network, a key that needs a passphrase) is tried again at the next run; git never prompts.
 
 Some forks need a step after their code changes, a rebuild or a reinstall. Give the fork an update command (the
-fork's settings, "After an update, run"); it runs in each copy that updated, in that copy's folder, through your
+fork's strip, "After an update, run"); it runs in each copy that updated, in that copy's folder, through your
 login shell, and its output goes to `$XDG_STATE_HOME/omarchy-fork-maintenance/updates.log`:
 
 ```sh
@@ -261,7 +262,7 @@ omarchy-fork-maintenance set owner/fork update-command "make install"
 omarchy-fork-maintenance set owner/fork update-command none
 ```
 
-A copy left alone or a failed update command shows on the fork's card, but doesn't count as needing you: the fork
+A copy left alone or a failed update command shows in the fork's strip, but doesn't count as needing you: the fork
 itself is fine. A merge made outside the plugin reaches your copies at the next run.
 
 ### Your other machines
@@ -269,7 +270,7 @@ itself is fine. A merge made outside the plugin reaches your copies at the next 
 Another Omarchy machine with the plugin, whose runner is the machine that runs the maintenance, updates its own copies
 by itself: each time its panel reads the runner's status (when the shell starts, when the panel opens and once per
 run interval) it asks the runner for the forks' heads (`updates pull`) and updates its copies as above, in the same
-folders, with `~` as its own home. Its cards show its own copies. The runner never reaches into it, so it needs no SSH
+folders, with `~` as its own home. Its panel shows its own copies. The runner never reaches into it, so it needs no SSH
 server; an unreachable runner changes nothing there.
 
 A machine without Omarchy, a server or a Mac, can be listed instead (the panel's "Other machines", "Add a machine").
@@ -311,26 +312,28 @@ fork keeps its entry.
 
 ## Settings
 
-Each switched-on fork's row has a "Settings" card with four switches, and the same from a terminal:
+The panel's gear turns it to the settings, in the tabs Sync, Agent, Review and Machines. The Sync tab starts with four
+switches, one set for all the switched-on forks, and the same from a terminal:
 
 ```sh
-omarchy-fork-maintenance set owner/fork <sync|merge|tags|agent> <on|off>
+omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>
 ```
 
-- `sync` (on when a fork is first switched on): open the weekly upstream sync PR. Off, no new upstream merge is
+- `sync` (on): open the weekly upstream sync PR. Off, no new upstream merge is
   pushed; an open PR is still tended.
 - `merge` (on): merge the sync PR once its checks pass. Off, the PR is left for you, and status shows its checks as
   `ready` once they pass.
 - `tags` (off): push calendar release tags. When the default branch is ahead of its latest tag and the checks on its
   head passed, the engine pushes `v<year>.<month*100+day>.<n>` (UTC date, no leading zeros, n counting up per day, so
   `v2026.105.1` is the first on 5 January 2026) as you, so that tag-triggered workflows run. Only tags of that form
-  count, upstream's included; a tag is never moved or deleted. A fork with its own release scheme gets these as well
-  if you turn this on.
+  count, upstream's included; a tag is never moved or deleted. Every switched-on fork gets these if you turn this
+  on, one with its own release scheme as well.
 - `agent` (on): hand an upstream conflict to the agent (see Agent). Off, it waits for you.
 
-A switched-off fork keeps its choices. `run --verbose` says which steps a setting skipped.
+`run --verbose` says which steps a setting skipped. Before 0.10.0 each fork held its own four switches; such a config
+is read as the one set: a switch is on when any switched-on fork had it on, `tags` only when every one had.
 
-The cadence is one setting for all forks, in the panel's cadence section or:
+The cadence is one setting for all forks too, under the switches or:
 
 ```sh
 omarchy-fork-maintenance set-cadence --sync-days 7 --run-hours 6
@@ -341,7 +344,7 @@ omarchy-fork-maintenance set-cadence --sync-days 7 --run-hours 6
 
 ## Running
 
-Press "Run now" in the panel, or:
+The timer runs the engine (see Schedule); from a terminal:
 
 ```sh
 omarchy-fork-maintenance run                      # every fork switched on
@@ -367,11 +370,11 @@ prints what `forks --json` does and, for every fork, `behind` (commits upstream 
 `null` when GitHub can't say, as when the compare of a large gap times out, or the fork is archived). For each
 switched-on fork it also adds `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
-its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`, `agent`), `lastRun` and `needsYou` (a list
+its checks can't be read, and the `failed` names), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
 6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and
 `needsYouTotal` over all forks, the top-level `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), the
-`cadence`, and the top-level `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
+`cadence`, the `settings` (`sync`, `merge`, `tags`, `agent`, for all forks), and the top-level `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
 installed), `installed` (the presets found, `id`, `name`, `path`), `model` and `effort` (`null` for the harness's
 default) and `instructions` (`shipped` or `user`), and the
 top-level `conventions` (`true` while "Recommended fork conventions" is on).
