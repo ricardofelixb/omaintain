@@ -89,6 +89,11 @@ ShellRoot {
       expect([forks.settingFailed, forks.settingNote],
         [true, "the runner vps is unreachable\nQueued forks were not switched on."], "explain why the enables were canceled")
       reset()
+      forks.setSetting("merge", false)  // clear the preceding save failure before testing the fork itself
+    },
+    function() {
+      expect(forks.settingFailed, false, "a saved setting clears the previous failure")
+      reset()
       forks.apply('{"state":"ok","forks":[{"slug":"owner/pending","enabled":false}]}', "")
       forks.setEnabled("owner/pending", true)
       forks.syncNow("owner/pending")
