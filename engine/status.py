@@ -7,7 +7,7 @@ counts, so the panel and the merge agree. The pure parts take plain data, so tha
 
 from __future__ import annotations
 
-import contextlib
+import datetime
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
@@ -31,6 +31,14 @@ def behind(slug: str, branch: str, parent: str) -> Optional[int]:
     return int(out) if code == 0 and out.strip().isdigit() else None
 
 
+def observe(slug: str, sha: str) -> datetime.datetime:
+    """When a run first saw the sync branch at sha, else when this read did: the grace period runs from there."""
+    try:
+        return seen.observe(slug, sha, sync.now())
+    except OSError:
+        return sync.now()
+
+
 def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     """The open sync PR with the state of its checks (passed, failed, pending, none without any that count, or
     unknown when GitHub can't say); None when there is none or the list can't be read."""
@@ -41,8 +49,6 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     if not prs:
         return None
     pr = prs[0]
-    with contextlib.suppress(OSError):  # a fork first seen here, as a run notes it: the grace period runs from now
-        seen.note_if_unseen(job.fork.slug, pr.head, sync.now())
     try:
         runs = job.relevant(pr.head)
         state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give
@@ -84,6 +90,7 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
         away = behind(slug, branch, parent)
         job = sync.Job(sync.Fork(slug, parent), "", True, lambda line: None, lambda line: None)
         job.base = branch
+        job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
         pr = pull_request(job)
     last = last_run(report, slug)
     return {"behind": away, "pr": pr, "lastRun": last, "needsYou": needs_you(pr, last)}

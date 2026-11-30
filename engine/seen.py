@@ -42,33 +42,55 @@ def since(slug: str, sha: str) -> Optional[datetime.datetime]:
 
 
 @contextlib.contextmanager
-def locked() -> Iterator[None]:
-    """The notes file's lock, on a file of its own: forks are tended in parallel, and a run and a status read may
-    change the notes at the same time, in this process or another."""
+def locked(file: str) -> Iterator[None]:
+    """A notes file's lock, on a file of its own: forks are tended in parallel, and a run and a status read may change
+    the notes at the same time, in this process or another."""
     os.makedirs(config.state_dir(), exist_ok=True)
-    with open(path() + ".lock", "a") as lock:
+    with open(file + ".lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
 
-def store(slug: str, sha: str, when: datetime.datetime) -> None:
-    notes = load()
-    notes[slug] = {"sha": sha, "at": when.isoformat()}
+def write(file: str, notes: object) -> None:
     fd, temp = tempfile.mkstemp(prefix=".seen-", dir=config.state_dir())
     with os.fdopen(fd, "w") as f:
         json.dump(notes, f)
-    os.replace(temp, path())
+    os.replace(temp, file)
 
 
 def note(slug: str, sha: str, when: datetime.datetime) -> None:
     """Remember that the fork's branch is at sha as of `when`. Raises OSError when it can't be written."""
-    with locked():
-        store(slug, sha, when)
+    with locked(path()):
+        notes = load()
+        notes[slug] = {"sha": sha, "at": when.isoformat()}
+        write(path(), notes)
 
 
-def note_if_unseen(slug: str, sha: str, when: datetime.datetime) -> None:
-    """Note the branch only when nothing is noted for the fork. A reader that saw a head some time ago may find a run
-    has pushed a newer one since, and its note must not replace the run's."""
-    with locked():
-        if slug not in load():
-            store(slug, sha, when)
+KEPT = 5  # the heads of a fork a status read remembers
+
+
+def observed_path() -> str:
+    return os.path.join(config.state_dir(), "sync-branches-observed.json")
+
+
+def observe(slug: str, sha: str, when: datetime.datetime) -> datetime.datetime:
+    """When the branch at sha was first seen by this machine, for a read that only looks, as the panel's status: the
+    run's own note when it holds that commit, else the read's own, made now when there is none yet. It is kept apart
+    from the run's notes, which only a run changes, and per commit, so a head a run pushed since can't be replaced."""
+    noted = since(slug, sha)
+    if noted is not None:
+        return noted
+    with locked(observed_path()):
+        try:
+            with open(observed_path()) as f:
+                seen = json.load(f)
+            heads = seen[slug] if isinstance(seen.get(slug), dict) else {}
+        except (OSError, ValueError, AttributeError):
+            seen, heads = {}, {}
+        try:
+            return datetime.datetime.fromisoformat(heads[sha])
+        except (KeyError, ValueError, TypeError):
+            pass
+        seen[slug] = dict(list(heads.items())[-(KEPT - 1):], **{sha: when.isoformat()})
+        write(observed_path(), seen)
+    return when

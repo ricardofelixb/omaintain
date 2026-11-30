@@ -13,7 +13,6 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
@@ -123,20 +122,27 @@ class PullRequest(StatusCase):
         self.clock += datetime.timedelta(hours=1)
         self.assertEqual(self.fork()["pr"]["checks"], "none")
 
-    def test_a_status_read_racing_a_push_does_not_replace_the_runs_note(self):
+    def test_a_new_head_on_a_fork_that_already_has_a_note_gets_its_grace_period_from_the_first_read(self):
         head = self.open_sync_pr()
+        notes = self.base / "state/omarchy-fork-maintenance/sync-branches.json"
+        notes.write_text(json.dumps({"me/app": {"sha": "an-older-head", "at": self.clock.isoformat()}}))
+        before = notes.read_text()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+        self.clock += datetime.timedelta(hours=1)
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
+        self.assertEqual(notes.read_text(), before)  # the run's note is the run's alone
+
+    def test_a_head_a_run_noted_since_keeps_the_runs_time_over_the_reads(self):
+        head = self.open_sync_pr()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
         (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")  # the read saw it first, now
         pushed = self.clock - datetime.timedelta(days=2)
-        real = seen.note_if_unseen
-
-        def after_a_push(slug, sha, when):  # the run pushes and notes its new head before the read notes the old one
-            seen.note(slug, "new-head", pushed)
-            real(slug, sha, when)
-
-        with mock.patch.object(seen, "note_if_unseen", after_a_push):
-            self.fork()
-        self.assertEqual(seen.since("me/app", "new-head"), pushed)
-        self.assertIsNone(seen.since("me/app", head))
+        seen.note("me/app", head, pushed)  # a run noted it as pushed two days ago
+        self.assertEqual(self.fork()["pr"]["checks"], "none")
 
     def test_a_pr_whose_checks_cannot_be_read_stays_with_its_checks_unknown_and_needs_nothing(self):
         self.open_sync_pr()
