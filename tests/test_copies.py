@@ -322,7 +322,7 @@ class Search(CopiesCase):
         self.assertEqual(self.found(), set())
         self.assertEqual(self.main("updates", "now"), 0, self.out.getvalue())
         self.assertEqual(self.head(other), before)
-        self.assertEqual(self.head_reads, [])  # no copy of a switched-on fork: GitHub is not asked
+        self.assertEqual(self.head_reads, ["repos/me/app/branches/main"])  # read for the other machines all the same
 
     def test_copies_lists_without_changing_anything(self):
         clone = self.clone("Work/app")

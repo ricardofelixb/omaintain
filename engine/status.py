@@ -160,6 +160,9 @@ def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     total = sum(len(state["needsYou"]) for state in states.values())
     cadence = {"cadence": config.cadence()} if answer["state"] == "ok" else {}
     updates = {**config.updates(), "searched": sync.searched()} if answer["state"] == "ok" else {}
+    if updates:  # each machine kept updated over ssh with what its last push did, null before the first
+        records = sync.load_copies()["machines"]
+        updates["machines"] = [{**machine, "record": records.get(machine["target"])} for machine in updates["machines"]]
     return {**answer, "forks": forks, "needsYouTotal": total, **cadence, **({"updates": updates} if updates else {})}
 
 

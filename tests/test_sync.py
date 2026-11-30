@@ -134,6 +134,8 @@ class FakeGh:
             return (1, "gh: Server Error (HTTP 500)") if self.behind is None else (0, str(self.behind))
         if endpoint == "repos/up/app":
             return 0, "main"
+        if "/branches/" in endpoint and "/protection/" not in endpoint:  # a fork's head, read by the update step
+            return 0, self.case.git("rev-parse", "HEAD", cwd=self.case.origin)  # the default branch, whatever its name
         if "actions/workflows" in endpoint:
             if args[args.index("--jq") + 1] == ".total_count":
                 return 0, str(self.workflows)

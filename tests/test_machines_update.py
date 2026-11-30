@@ -66,7 +66,7 @@ class MachinesCase(CopiesCase):
         path = self.base / "state/omarchy-fork-maintenance/copies.json"
         return json.loads(path.read_text()) if path.exists() else {}
 
-    def calls(self):
+    def ssh_targets(self):
         return self.ssh_calls.read_text().split() if self.ssh_calls.exists() else []
 
     def tools_without(self, target, missing, python=None):
@@ -154,12 +154,12 @@ class Push(MachinesCase):
         self.listed("vps")
         self.moved()
         self.update()
-        self.assertEqual(self.calls(), ["vps"])
+        self.assertEqual(self.ssh_targets(), ["vps"])
         self.update()
-        self.assertEqual(self.calls(), ["vps"])
+        self.assertEqual(self.ssh_targets(), ["vps"])
         self.moved()
         self.update()
-        self.assertEqual(self.calls(), ["vps", "vps"])
+        self.assertEqual(self.ssh_targets(), ["vps", "vps"])
 
     def test_unreachable_is_recorded_and_retried_at_the_next_run(self):
         clone = self.far_clone("vps")
@@ -199,7 +199,7 @@ class Push(MachinesCase):
         self.main("updates", "off")
         self.moved()
         self.update()
-        self.assertEqual((self.head(clone), self.calls()), (before, []))
+        self.assertEqual((self.head(clone), self.ssh_targets()), (before, []))
 
 
 class Add(MachinesCase):
@@ -242,13 +242,13 @@ class Add(MachinesCase):
 
     def test_local_this_machine_the_runner_and_an_invalid_target_are_refused(self):
         here = socket.gethostname().split(".")[0]
-        for target in ("local", here, f"me@{here}", "-oProxyCommand=x", "a b"):
-            self.assertEqual(self.main("updates", "add", target), 2, target)
+        for target in ("local", here, f"me@{here}", "-oProxyCommand=x", "a b", "a;b"):
+            self.assertEqual(self.main("updates", "add", "--", target), 2, target)
             self.assertEqual(len(self.err.getvalue().strip().splitlines()), 1)
         runner.save("box")
         self.assertEqual(self.main("updates", "add", "box"), 2)
         self.assertIn("runs the maintenance", self.err.getvalue())
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.ssh_targets(), [])
         self.assertEqual(self.machines(), [])
 
     def test_remove_takes_the_machine_and_its_record(self):

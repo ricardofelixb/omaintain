@@ -7,15 +7,19 @@ nothing is ever reset, stashed, rebased or force-updated.
 
 One job in, results out: `run(job)` takes {"version": 1, "folders": [...], "tasks": [{"kind": "fork", "slug",
 "branch", "head", "command"}]}. The module uses the standard library alone and imports nothing of the engine, so that
-the same file can be streamed to a machine without the plugin."""
+the same file can be streamed to a machine without the plugin: `python3 - '<job>'` with this file on stdin prints the
+results as one JSON line, the update commands' output under "log"."""
 
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import signal
 import subprocess
+import sys
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = 1
@@ -300,3 +304,22 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
         at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
         results["forks"][slug] = {"head": head, "at": at, "copies": done}
     return results
+
+
+def main(argv: List[str]) -> int:
+    """The job in the one argument done here, its results printed with what the update commands said, and nothing
+    left behind."""
+    with tempfile.TemporaryDirectory() as folder:
+        log = os.path.join(folder, "updates.log")
+        results = run(json.loads(argv[0]), log)
+        try:
+            with open(log, errors="replace") as f:
+                results["log"] = f.read()
+        except OSError:
+            results["log"] = ""
+    print(json.dumps(results))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

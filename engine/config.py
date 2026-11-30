@@ -199,12 +199,35 @@ def set_review(enabled: Optional[bool] = None, rounds: Optional[int] = None, cho
 
 def updates() -> Dict[str, Any]:
     """"Update my machines after a merge" and the folders with the user's clones, for all forks: {"enabled",
-    "folders"}, folders None for the default list."""
+    "folders", "machines"}, folders None for the default list, machines the other machines kept updated over ssh, each
+    {"target"}."""
     held = load().get("updates")
     held = held if isinstance(held, dict) else {}
     folders = held.get("folders")
     ok = isinstance(folders, list) and all(isinstance(folder, str) and not folder_problem(folder) for folder in folders)
-    return {"enabled": held.get("enabled") is not False, "folders": folders if ok else None}
+    return {"enabled": held.get("enabled") is not False, "folders": folders if ok else None, "machines": machines_of(held)}
+
+
+def machines_of(held: Dict[str, Any]) -> List[Dict[str, str]]:
+    listed = held.get("machines")
+    found = [m for m in listed if isinstance(m, dict) and isinstance(m.get("target"), str)] if isinstance(listed, list) else []
+    return [{"target": m["target"]} for m in found]
+
+
+def set_machine(target: str, listed: bool) -> None:
+    """Add a machine to keep updated, or take it out; adding one already there keeps it once."""
+    with transaction():
+        data = load()
+        held = dict(data["updates"]) if isinstance(data.get("updates"), dict) else {}
+        machines = [m for m in machines_of(held) if m["target"] != target or listed]
+        if listed and {"target": target} not in machines:
+            machines.append({"target": target})
+        if machines:
+            held["machines"] = machines
+        else:
+            held.pop("machines", None)
+        data["updates"] = held
+        save(data)
 
 
 def folder_problem(folder: str) -> str:

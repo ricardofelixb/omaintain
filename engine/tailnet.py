@@ -10,6 +10,7 @@ import json
 import shlex
 import socket
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -88,11 +89,26 @@ def shell_path(path: str) -> str:
     return "~/" + shlex.quote(path[2:]) if path.startswith("~/") else shlex.quote(path)
 
 
-def machines(status: Any, aliases: Dict[str, str]) -> List[Dict[str, Any]]:
+OPERATING_SYSTEMS = {"linux": "linux", "macOS": "macos"}  # tailscale's names of the systems a fork's copies are kept on
+
+
+def this_os(status: Any) -> str:
+    node = status.get("Self") if isinstance(status, dict) else None
+    named = str(node.get("OS") or "") if isinstance(node, dict) else ""
+    return OPERATING_SYSTEMS.get(named) or ("macos" if sys.platform == "darwin" else sys.platform)
+
+
+def machines(status: Any, aliases: Dict[str, str], any_os: bool = False) -> List[Dict[str, Any]]:
     """`machines --json`: this machine first, then the Linux peers by name, offline ones included; a runner needs a
-    systemd user session, so phones, Macs and Windows are left out."""
+    systemd user session, so phones, Macs and Windows are left out. `any_os` adds the macOS peers, which can be kept
+    updated, and says each machine's system."""
     here = self_name(status) or socket.gethostname().split(".")[0].lower()
-    peers = sorted((p for p in tailnet_peers(status) if p["os"] == "linux"), key=lambda p: p["name"])
-    return [{"name": here, "target": LOCAL, "online": True, "self": True}] + [
+    kept = OPERATING_SYSTEMS if any_os else {"linux": "linux"}
+    peers = sorted((p for p in tailnet_peers(status) if p["os"] in kept), key=lambda p: p["name"])
+    found = [{"name": here, "target": LOCAL, "online": True, "self": True}] + [
         {"name": p["name"], "target": resolve_ssh(p, aliases), "online": p["online"], "self": False} for p in peers
     ]
+    if any_os:
+        for machine, system in zip(found, [this_os(status)] + [kept[p["os"]] for p in peers]):
+            machine["os"] = system
+    return found
