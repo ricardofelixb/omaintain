@@ -10,21 +10,21 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_tags.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, tags] }
   - id: 2
     description: engine/tags.py and the tag step behind its per fork setting
     verify: python3 -I -m unittest discover -s tests -p 'test_tags.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, tags] }
   - id: 3
     description: Settings defaults, set command, steps obeying settings, cadence and timer rewrite
     verify: python3 -I -m unittest discover -s tests -p 'test_settings.py' -v
     risk: P1
     security: low
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, config] }
   - id: 4
     description: Panel settings card and cadence fields
