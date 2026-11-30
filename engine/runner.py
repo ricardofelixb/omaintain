@@ -8,6 +8,8 @@ Every remote command goes through `run`, so that tests check the commands and th
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import io
 import json
 import os
@@ -18,7 +20,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 from engine import agents, config, github, schedule, tailnet
 
@@ -116,17 +118,46 @@ def editing() -> str:
     return path if inside and os.path.isfile(path) else ""
 
 
-def save(target: str, opened: str = "") -> None:
-    """The runner, and the copy of its instructions open for editing. Choosing a runner names none, so a copy opened
-    before belongs to no runner and what an editor still saves to it goes nowhere."""
-    os.makedirs(config.config_dir(), exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
-    with os.fdopen(fd, "w") as f:
-        json.dump({"runner": target, "editing": opened} if opened else {"runner": target}, f)
-        f.write("\n")
-    os.replace(temp, panel_path())
-    if not opened:
-        shutil.rmtree(edit_dir(), ignore_errors=True)
+@contextlib.contextmanager
+def session() -> Iterator[None]:
+    """Held by every process while it changes the runner or the copy open for editing, or reads them to act on: a
+    switch can't land between an edit's or a save's look at the runner and what it does next."""
+    try:
+        lock = config.locked("panel.lock")
+        lock.__enter__()
+    except config.LockError as error:
+        raise Error(str(error)) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def digest(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def unsent(target: str) -> str:
+    """The copy of this runner's instructions open for editing, when the editor saved what the runner doesn't have
+    yet; '' otherwise."""
+    path = editing() if current() == target else ""
+    return path if path and digest(path) != panel().get("sent") else ""
+
+
+def save(target: str, opened: str = "", sent: str = "") -> None:
+    """The runner, the copy of its instructions open for editing, and the digest of what that copy and the runner
+    last had in common. Choosing a runner names no copy, so one opened before belongs to no runner and what an editor
+    still saves to it goes nowhere."""
+    with session():
+        os.makedirs(config.config_dir(), exist_ok=True)
+        fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
+        with os.fdopen(fd, "w") as f:
+            json.dump({"runner": target, "editing": opened, "sent": sent} if opened else {"runner": target}, f)
+            f.write("\n")
+        os.replace(temp, panel_path())
+        if not opened:
+            shutil.rmtree(edit_dir(), ignore_errors=True)
 
 
 def check(target: str) -> str:
@@ -242,10 +273,10 @@ def use(target: str, say: Callable[[str], None]) -> int:
     if target == tailnet.LOCAL:
         try:
             schedule.keep(config.enabled_slugs())
-        except (schedule.Error, config.ConfigError) as error:
+            save(tailnet.LOCAL)
+        except (Error, schedule.Error, config.ConfigError) as error:
             print(github.redact(str(error)), file=sys.stderr)
             return 1
-        save(tailnet.LOCAL)
         if old == tailnet.LOCAL:
             say("this machine runs the maintenance")
         elif stop_there(old):
@@ -279,10 +310,10 @@ def use(target: str, say: Callable[[str], None]) -> int:
             left = "" if stop_there(old) else still_running(old)
             if not left:
                 say(f"stopped {old}'s timer")
+        save(target)
     except (Error, schedule.Error, config.ConfigError) as error:
         print(github.redact(str(error)), file=sys.stderr)
         return 1
-    save(target)
     named = github.last(user.strip())
     user = named if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", named) else "<user>"
     refused = f"; run sudo loginctl enable-linger {user} there so its timer runs while you are logged out"
@@ -326,23 +357,42 @@ def forward(target: str, args: List[str], data: Optional[bytes] = None, detach: 
 def pull_instructions(target: str) -> str:
     """`instructions edit` with a remote runner: the runner's instructions (its own or the shipped ones) copied to a
     file kept for this runner, which the panel opens and the service sends back on each change; returns its path.
+    A copy holding what the runner doesn't have yet (a save not sent so far, or one that failed) is opened as it is.
     This machine's own instructions are not touched."""
+    with session():
+        waiting = unsent(target)
+    if waiting:
+        return waiting
     code, out = call(target, ["instructions", "show"])
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
-    path = editing()
-    if not path:
-        os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
-        path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
-    agents.write_private(path, out.split("\n\n", 1)[1] if "\n\n" in out else "")
-    save(target, path)
+    with session():  # the fetch took a while: the runner may have changed, or the editor saved
+        if current() != target:
+            raise Error(f"{target} no longer runs the maintenance, so its instructions were not opened")
+        path = unsent(target)
+        if not path:
+            path = editing()
+            if not path:
+                os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
+                path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
+            agents.write_private(path, out.split("\n\n", 1)[1] if "\n\n" in out else "")
+            save(target, path, digest(path))
     return path
 
 
-def edited(target: str) -> bytes:
-    """`instructions put --edited`: what the copy open for editing says now, to send to the runner it came from."""
-    path = editing()
-    if not path:
-        raise Error(f"no instructions are open for {target}: choose Edit instructions again")
-    with open(path, "rb") as f:
-        return f.read()
+def edited(target: str) -> Tuple[str, bytes]:
+    """`instructions put --edited`: the copy of this runner's instructions open for editing and what it says now.
+    Refused when this runner has none open, as when another was chosen since the caller read which one runs."""
+    with session():
+        path = editing() if current() == target else ""
+        if not path:
+            raise Error(f"no instructions are open for {target}: choose Edit instructions again")
+        with open(path, "rb") as f:
+            return path, f.read()
+
+
+def sent(target: str, path: str, data: bytes) -> None:
+    """The runner took this text of that copy: it no longer waits to be sent, unless the editor saved again."""
+    with session():
+        if current() == target and editing() == path:
+            save(target, path, hashlib.sha256(data).hexdigest())

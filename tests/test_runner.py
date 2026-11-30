@@ -406,6 +406,58 @@ class Instructions(RunnerCase):
         self.assertIn("Edit instructions", self.err.getvalue())
         self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
 
+    def meanwhile(self, step, act):
+        """Another process does `act` just before this one's `step` of the engine."""
+        real, done = getattr(runner, step), []
+
+        def late(*args, **kwargs):
+            if not done:
+                done.append(True)
+                act()
+            return real(*args, **kwargs)
+
+        patch = mock.patch.object(runner, step, late)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_save_caught_by_a_switch_to_another_runner_sends_neither_runner_the_others(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")
+        self.editor_saves(opened, "theirs, edited\n")
+        box = self.machine("box")
+        self.meanwhile("edited", lambda: self.edit_on("box", box, "box's\n"))  # after the save chose vps as its runner
+        self.assertEqual(self.panel_sends(), 1)
+        self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
+        self.assertEqual(self.theirs(box).read_text(), "box's\n")
+
+    def test_an_edit_caught_by_a_switch_does_not_bring_the_old_runner_back(self):
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        box = self.machine("box")
+        self.meanwhile("call", lambda: self.use("box"))  # while the edit fetches vps's instructions
+        self.err = io.StringIO()
+        self.assertEqual(self.main("instructions", "edit"), 1)
+        self.assertIn("vps", self.err.getvalue())
+        self.assertEqual(self.panel(), {"runner": "box"})
+        self.assertEqual(os.listdir(runner.edit_dir()) if os.path.isdir(runner.edit_dir()) else [], [])
+
+    def test_edit_again_keeps_what_the_editor_saved_and_the_runner_does_not_have_yet(self):
+        opened = self.edit_on("vps", self.vps, "remote original\n")
+        self.editor_saves(opened, "new unsent work\n")
+        calls = len(self.ssh_calls)
+        self.assertEqual(self.edit(), opened)
+        self.assertEqual(opened.read_text(), "new unsent work\n")
+        self.assertEqual(len(self.ssh_calls), calls)  # so it opens with the runner unreachable too
+
+    def test_edit_again_shows_what_the_runner_has_now_when_nothing_waits_to_be_sent(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")
+        self.theirs(self.vps).write_text("changed there\n")
+        self.assertEqual(self.edit(), opened)
+        self.assertEqual(opened.read_text(), "changed there\n")
+        self.editor_saves(opened, "edited\n")
+        self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
+        self.theirs(self.vps).write_text("changed there again\n")
+        self.assertEqual(self.edit(), opened)  # what was sent no longer waits
+        self.assertEqual(opened.read_text(), "changed there again\n")
+
     def test_a_new_runner_gets_this_machines_own_instructions_not_the_old_runners(self):
         Path(agents.user_instructions()).write_text("mine\n")
         self.edit_on("vps", self.vps, "theirs\n")
