@@ -804,7 +804,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               visible: view.tab !== "machines"
-                && (forks.status !== "ok" || forks.enabledCount === 0 || (view.tab !== "sync" && forks.agent === null))
+                && (forks.status !== "ok" || (view.tab !== "sync" && (forks.enabledCount === 0 || forks.agent === null)))
               width: parent.width
               text: forks.status !== "ok" ? Model.emptyText(forks.status, forks.loading) || forks.message
                 : forks.enabledCount === 0 ? "Switch a fork on first." : "Reading the settings…"
@@ -814,9 +814,10 @@ Panel {
               wrapMode: Text.WordWrap
             }
 
+            // What the forks get is for all of them, so it can be chosen before the first is switched on.
             Column {
-              id: syncTab
-              visible: view.tab === "sync" && forks.status === "ok" && forks.enabledCount > 0
+              id: switchesSide
+              visible: view.tab === "sync" && forks.status === "ok" && forks.settings !== null
               width: parent.width
               spacing: Style.space(10)
 
@@ -826,7 +827,7 @@ Panel {
                 SettingRow {
                   required property var modelData
                   owner: root
-                  width: syncTab.width
+                  width: switchesSide.width
                   title: modelData.title
                   hint: modelData.hint
                   checked: modelData.on
@@ -837,13 +838,20 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 visible: forks.settingNote !== ""
-                width: syncTab.width
+                width: switchesSide.width
                 text: forks.settingNote
                 color: forks.settingFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
               }
+            }
+
+            Column {
+              id: syncTab
+              visible: view.tab === "sync" && forks.status === "ok" && forks.enabledCount > 0
+              width: parent.width
+              spacing: Style.space(10)
 
               NumberField {
                 width: syncTab.width

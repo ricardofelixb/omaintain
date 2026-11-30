@@ -313,7 +313,8 @@ fork keeps its entry.
 ## Settings
 
 The panel's gear turns it to the settings, in the tabs Sync, Agent, Review and Machines. The Sync tab starts with four
-switches, one set for all the switched-on forks, and the same from a terminal:
+switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on, and the
+same from a terminal:
 
 ```sh
 omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>
