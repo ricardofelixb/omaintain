@@ -132,8 +132,8 @@ def needs_you(
     return found
 
 
-def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
-    """What GitHub and the last run say of one switched-on fork."""
+def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """What GitHub and the last run say of one switched-on fork, and what became of its copies on this machine."""
     slug, parent, branch = str(fork["slug"]), str(fork["parent"]), str(fork["defaultBranch"])
     away, pr, chosen = None, None, config.settings(slug)
     if parent and branch and not fork["archived"]:
@@ -145,19 +145,22 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     last, loop = last_run(report, slug), review_of(slug)
     return {
         "behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "review": loop,
-        "needsYou": needs_you(pr, last, loop), "settings": chosen,
+        "needsYou": needs_you(pr, last, loop), "settings": chosen, "updateCommand": config.update_command(slug),
+        "copies": (copies or {}).get(slug),  # left alone or a failed command shows, but needs no one: the fork is fine
     }  # fmt: skip
 
 
 def build(answer: Dict[str, Any], report: Dict[str, Any]) -> Dict[str, Any]:
     """`forks --json` with the state of each switched-on fork added, and how many things need the user."""
     on = [fork for fork in answer["forks"] if fork["enabled"]]
+    held = sync.load_copies()["forks"]
     with ThreadPoolExecutor(PARALLEL) as pool:
-        states = dict(zip((str(fork["slug"]) for fork in on), pool.map(lambda fork: fork_state(fork, report), on)))
+        states = dict(zip((str(fork["slug"]) for fork in on), pool.map(lambda fork: fork_state(fork, report, held), on)))
     forks = [{"review": None, **fork, **states.get(str(fork["slug"]), {})} for fork in answer["forks"]]
     total = sum(len(state["needsYou"]) for state in states.values())
     cadence = {"cadence": config.cadence()} if answer["state"] == "ok" else {}
-    return {**answer, "forks": forks, "needsYouTotal": total, **cadence}
+    updates = {**config.updates(), "searched": sync.folders()} if answer["state"] == "ok" else {}
+    return {**answer, "forks": forks, "needsYouTotal": total, **cadence, **({"updates": updates} if updates else {})}
 
 
 def line(fork: Dict[str, Any]) -> str:

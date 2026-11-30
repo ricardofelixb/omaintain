@@ -10,14 +10,14 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_copies.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: critical, categories: [engine, copies] }
   - id: 2
     description: engine/copies.py, updates config, the run's update step, copies --json, updates on|off|folders|now and set <slug> update-command
     verify: python3 -I -m unittest discover -s tests -p 'test_copies.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: critical, categories: [engine, copies] }
   - id: 3
     description: Panel Updates section, each card's copies line and the per fork update command field, README section

@@ -72,12 +72,18 @@ class CopiesCase(SettingsCase):
     def plugin(self, name="me.app"):
         return self.clone(f".config/omarchy/plugins/{name}")
 
+    def break_fetch(self, path):
+        """The clone's fork no longer reachable: any fetch fails."""
+        self.git("config", "--remove-section", f"url.{self.origin}", cwd=path)
+        self.git("config", f"url.{self.base / 'gone.git'}.insteadOf", URL, cwd=path)
+
     def head(self, path):
         return self.git("rev-parse", "HEAD", cwd=path)
 
     def moved(self):
         """The fork's default branch moves on; returns its new head."""
-        return self.commit_to(self.origin, "new.txt", "new")
+        self.moves = getattr(self, "moves", 0) + 1
+        return self.commit_to(self.origin, "new.txt", f"new {self.moves}")
 
     def update(self, *slugs):
         self.said.clear()
@@ -174,7 +180,7 @@ class Clones(CopiesCase):
 
     def test_a_copy_at_the_head_fetches_nothing(self):
         clone = self.clone("Work/app")
-        self.git("config", f"url.{self.base / 'gone.git'}.insteadOf", URL, cwd=clone)  # a fetch would fail
+        self.break_fetch(clone)
         self.assertEqual(self.update(), [])
         self.assertEqual(self.record(clone)["state"], "current")
         self.assertFalse([line for line in self.said if "~/Work/app" in line])  # nothing changed, nothing said
@@ -182,7 +188,7 @@ class Clones(CopiesCase):
     def test_a_failed_fetch_is_a_warning_and_leaves_the_copy_for_the_next_run(self):
         clone = self.clone("Work/app")
         before = self.head(clone)
-        self.git("config", f"url.{self.base / 'gone.git'}.insteadOf", URL, cwd=clone)
+        self.break_fetch(clone)
         self.moved()
         warnings = self.update()
         self.assertEqual(self.head(clone), before)
@@ -272,7 +278,7 @@ class Search(CopiesCase):
 
 
 class Plugins(CopiesCase):
-    def calls(self):
+    def omarchy_called(self):
         return self.omarchy_calls.read_text().splitlines() if self.omarchy_calls.exists() else []
 
     def test_a_plugin_copy_updates_through_omarchy_and_counts_by_its_head(self):
@@ -280,7 +286,7 @@ class Plugins(CopiesCase):
         head = self.moved()
         with mock.patch.dict(os.environ, {"OMARCHY_EXIT": "1"}):  # the shell's reload failed: the copy still moved
             self.assertEqual(self.update(), [])
-        self.assertEqual(self.calls(), ["plugin update me.app --yes"])
+        self.assertEqual(self.omarchy_called(), ["plugin update me.app --yes"])
         self.assertEqual(self.head(plugin), head)
         self.assertEqual(self.record(plugin)["state"], "updated")
         self.assertIn("me/app: updated ~/.config/omarchy/plugins/me.app", self.said)
@@ -299,13 +305,13 @@ class Plugins(CopiesCase):
     def test_a_plugin_at_the_head_is_not_asked_to_update(self):
         self.plugin()
         self.update()
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.omarchy_called(), [])
 
     def test_a_plugin_whose_name_omarchy_would_refuse_is_left_alone(self):
         plugin = self.plugin("-bad")
         self.moved()
         self.update()
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.omarchy_called(), [])
         self.assertEqual(self.record(plugin)["state"], "left-alone")
 
     def test_one_laptop_no_setup_two_copies_updated(self):

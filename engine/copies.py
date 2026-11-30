@@ -1,0 +1,253 @@
+"""This machine's copies of the switched-on forks, brought to each fork's head.
+
+A copy is a plugin copy, a direct child of Omarchy's plugins folder whose `origin` is the fork, updated with Omarchy's
+own `omarchy plugin update <id> --yes`; or a clone, a git repository in the folders searched with a remote that is the
+fork, fast-forwarded only when it is clean and on the fork's default branch. Any other copy is left alone with why:
+nothing is ever reset, stashed, rebased or force-updated.
+
+One job in, results out: `run(job)` takes {"version": 1, "folders": [...], "tasks": [{"kind": "fork", "slug",
+"branch", "head", "command"}]}. The module uses the standard library alone and imports nothing of the engine, so that
+the same file can be streamed to a machine without the plugin."""
+
+from __future__ import annotations
+
+import datetime
+import os
+import re
+import signal
+import subprocess
+from typing import Any, Dict, List, Optional, Tuple
+
+VERSION = 1
+PLUGINS = "~/.config/omarchy/plugins"
+HOME = "~"  # searched one level down: a `git clone` run in the home folder
+# Omarchy's own work folder first, then the usual homes of clones; each searched DEPTH levels down when it exists.
+DEFAULT_FOLDERS = ["~/Work", "~/Projects", "~/projects", "~/Code", "~/code", "~/src", "~/dev", "~/git", "~/repos", HOME]
+DEPTH = 3
+SKIPPED = {"node_modules"}
+FETCH_TIMEOUT = 60
+PLUGIN_TIMEOUT = 300  # Omarchy's fetch has no timeout of its own
+COMMAND_TIMEOUT = 900
+PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # Omarchy's own, which also refuses ".."
+GITHUB = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+OPERATIONS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
+              ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"))  # fmt: skip
+
+
+def slug_of(url: str) -> Optional[str]:
+    """The GitHub owner/repo a remote URL names, lower case; None for any other URL."""
+    found = GITHUB.match(url.strip())
+    return f"{found.group(1)}/{found.group(2)}".lower() if found else None
+
+
+def git(path: str, *args: str, timeout: float = FETCH_TIMEOUT) -> Tuple[int, str]:
+    """git in a copy, which never prompts: a credential it lacks fails instead of hanging the run."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env.setdefault("GIT_SSH_COMMAND", "ssh -oBatchMode=yes")  # as Omarchy's plugin commands do
+    try:
+        done = subprocess.run(["git", "-C", path, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=timeout, check=False)  # fmt: skip
+    except (OSError, subprocess.SubprocessError) as error:
+        return 127, str(error)
+    return done.returncode, (done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")).strip()
+
+
+def out(path: str, *args: str) -> str:
+    """What a git question answers, '' when it fails."""
+    code, said = git(path, *args)
+    return said if code == 0 else ""
+
+
+def remotes(path: str) -> Dict[str, str]:
+    """Each remote's fork, as its URL in the config says (before any insteadOf rewrite)."""
+    found = {}
+    for line in out(path, "config", "--get-regexp", r"^remote\..*\.url$").splitlines():
+        key, _, url = line.partition(" ")
+        slug = slug_of(url)
+        if slug:
+            found[key[len("remote.") : -len(".url")]] = slug
+    return found
+
+
+def is_clone(path: str) -> bool:
+    """A repository's own folder; a linked worktree, whose .git is a file, is not: its main clone is the copy."""
+    git_dir = os.path.join(path, ".git")
+    return os.path.isdir(git_dir) and not os.path.islink(git_dir)
+
+
+def search(folder: str) -> List[str]:
+    """The clones in a folder, DEPTH levels down (the home folder one), following no symlink, skipping hidden
+    folders and node_modules, and looking no further in a repository."""
+    found: List[str] = []
+    root = os.path.expanduser(folder)
+
+    def visit(path: str, left: int) -> None:
+        try:
+            entries = sorted(os.scandir(path), key=lambda entry: entry.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name.startswith(".") or entry.name in SKIPPED or not entry.is_dir(follow_symlinks=False):
+                continue
+            if os.path.lexists(os.path.join(entry.path, ".git")):
+                if is_clone(entry.path):
+                    found.append(entry.path)
+            elif left > 1:
+                visit(entry.path, left - 1)
+
+    if os.path.isdir(root) and not os.path.islink(root):
+        visit(root, 1 if folder == HOME else DEPTH)
+    return found
+
+
+def find(folders: List[str], slugs: List[str]) -> List[Dict[str, Any]]:
+    """The copies of the forks named: {"fork", "path", "kind", "remotes", "at"}, plugin copies first. A folder met
+    twice (a plugin linked to a clone) counts once, as a plugin copy."""
+    wanted = {slug.lower(): slug for slug in slugs}
+    found: List[Dict[str, Any]] = []
+    seen = set()
+    plugins = os.path.expanduser(PLUGINS)
+    try:
+        names = sorted(os.listdir(plugins))
+    except OSError:
+        names = []
+    candidates = [(os.path.join(plugins, name), "plugin") for name in names]
+    for folder in folders:
+        candidates += [(path, "clone") for path in search(folder)]
+    for path, kind in candidates:
+        real = os.path.realpath(path)
+        if real in seen or not os.path.isdir(os.path.join(path, ".git")):
+            continue
+        held = remotes(path)
+        if kind == "plugin":
+            held = {name: slug for name, slug in held.items() if name == "origin"}
+        forks = [wanted[slug] for slug in held.values() if slug in wanted]
+        if not forks:
+            continue
+        seen.add(real)
+        fork = forks[0]
+        names_ = [name for name, slug in held.items() if wanted.get(slug) == fork]
+        found.append({"fork": fork, "path": path, "kind": kind, "remotes": names_, "at": out(path, "rev-parse", "HEAD")})
+    return found
+
+
+def left_alone(current: str, branch: str, tracked: str, remote: str, operation: str, changed: bool) -> str:
+    """Why a clone can't be fast-forwarded, from git's answers: its branch, the fork's default branch, the remote its
+    branch tracks and the fork's remote, the operation in progress and whether tracked files changed; '' when it can."""
+    if not current:
+        return "not on a branch"
+    if current != branch:
+        return f"on branch {current}"
+    if tracked and tracked != remote:
+        return f"tracks {tracked}"
+    if operation:
+        return f"{operation} in progress"
+    return "uncommitted changes" if changed else ""
+
+
+def operation_of(path: str) -> str:
+    git_dir = os.path.join(path, ".git")
+    return next((name for marker, name in OPERATIONS if os.path.lexists(os.path.join(git_dir, marker))), "")
+
+
+def why(said: str) -> str:
+    """git's own words for a refusal: its first error, else its last line."""
+    lines = said.splitlines()
+    for line in lines:
+        if line.startswith(("error: ", "fatal: ")):
+            return line.split(": ", 1)[1].strip()
+    return lines[-1].strip() if lines else ""
+
+
+def update_clone(copy: Dict[str, Any], branch: str) -> Tuple[str, str]:
+    """(state, reason) of a clone brought to its fork's head by fast-forward only."""
+    path = copy["path"]
+    current = out(path, "symbolic-ref", "--short", "-q", "HEAD")
+    tracked = out(path, "config", f"branch.{current}.remote") if current else ""
+    remote = tracked if tracked in copy["remotes"] else copy["remotes"][0]
+    changed = bool(out(path, "status", "--porcelain", "--untracked-files=no"))
+    reason = left_alone(current, branch, tracked, remote, operation_of(path), changed)
+    if reason:
+        return "left-alone", reason
+    if git(path, "fetch", "--quiet", "--no-tags", remote, branch)[0]:
+        return "failed", "fetch failed"
+    if git(path, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")[0]:
+        return "left-alone", "has commits the fork lacks"
+    code, said = git(path, "merge", "--ff-only", "--quiet", "FETCH_HEAD")
+    return ("updated", "") if code == 0 else ("left-alone", why(said) or "git refused the merge")
+
+
+def update_plugin(copy: Dict[str, Any], head: str) -> Tuple[str, str]:
+    """(state, reason) of a plugin copy after Omarchy's own update, judged by where its HEAD is: Omarchy's shell
+    reload may fail where no shell runs, and the copy is updated all the same."""
+    name = os.path.basename(copy["path"])
+    if not PLUGIN_ID.match(name) or ".." in name:
+        return "left-alone", "not a plugin id Omarchy accepts"
+    try:
+        done = subprocess.run(["omarchy", "plugin", "update", name, "--yes"], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=PLUGIN_TIMEOUT, check=False)  # fmt: skip
+        said = (done.stdout + done.stderr).decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError) as error:
+        said = str(error)
+    if out(copy["path"], "rev-parse", "HEAD") == head:
+        return "updated", ""
+    lines = said.strip().splitlines()
+    return "left-alone", lines[-1].strip() if lines else "omarchy plugin update did not reach the fork's head"
+
+
+def run_command(command: str, path: str, slug: str, log: Optional[str]) -> str:
+    """The fork's update command in a copy that just updated, through the user's login shell: "ok" or its failure.
+    Its output goes to the log, or nowhere without one."""
+    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    try:
+        sink = open(log, "a") if log else open(os.devnull, "w")
+    except OSError as error:
+        return f"update command failed ({error.strerror or error})"
+    with sink:
+        sink.write(f"== {stamp} {slug} {path}: {command}\n")
+        sink.flush()
+        try:
+            process = subprocess.Popen([os.environ.get("SHELL") or "/bin/sh", "-lc", command], cwd=path,
+                                       stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
+                                       start_new_session=True)  # fmt: skip
+        except OSError as error:
+            sink.write(f"== {error}\n")
+            return f"update command failed ({error.strerror or error})"
+        try:
+            code = process.wait(timeout=COMMAND_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)  # the command and anything it started
+            process.wait()
+            sink.write("== timed out\n")
+            return "update command timed out"
+        sink.write(f"== exit {code}\n")
+    return "ok" if code == 0 else f"update command failed (exit {code})"
+
+
+def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """The job's tasks done: {"forks": {slug: {"head", "at", "copies": [{"path", "kind", "state", "reason",
+    "command"}]}}}. `found` is what `find` already said of these forks."""
+    tasks = [task for task in job["tasks"] if task.get("kind") == "fork"]
+    if found is None:
+        found = find(job["folders"], [task["slug"] for task in tasks])
+    results: Dict[str, Any] = {"forks": {}}
+    for task in tasks:
+        slug, head, command = task["slug"], task["head"], task.get("command") or ""
+        done = []
+        for copy in (copy for copy in found if copy["fork"] == slug):
+            ran = None
+            if copy["at"] == head:
+                state, reason = "current", ""
+            elif copy["kind"] == "plugin":
+                state, reason = update_plugin(copy, head)
+            else:
+                state, reason = update_clone(copy, task["branch"])
+            if state == "updated" and command:
+                ran = run_command(command, copy["path"], slug, log)
+            done.append({"path": copy["path"], "kind": copy["kind"], "state": state, "reason": reason, "command": ran})
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        results["forks"][slug] = {"head": head, "at": at, "copies": done}
+    return results

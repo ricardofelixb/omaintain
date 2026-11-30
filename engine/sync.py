@@ -18,7 +18,9 @@ Each fork's settings choose its steps: `sync` (open the sync PR), `merge` (merge
 
 `force` (sync now) treats the sync as due: upstream's news go onto the branch whatever the last merge or push says.
 
-Each run leaves a report, status.json, of what it said of each fork, saved after each one.
+Each run leaves a report, status.json, of what it said of each fork, saved after each one. Then, with "Update my
+machines after a merge" on, this machine's copies of the forks are brought to their heads (engine/copies.py), and
+what became of each is left in copies.json.
 
 Every step is safe to repeat, and safe to race another machine on: GitHub is the lock."""
 
@@ -34,8 +36,9 @@ import subprocess
 import tempfile
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from urllib.parse import quote
 
-from engine import agents, config, github, review, seen, tags
+from engine import agents, config, copies, github, review, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
@@ -43,6 +46,7 @@ TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's 
 # UTC dates between upstream syncs unless the cadence says otherwise: a run earlier in the day than the last merge waits
 SYNC_EVERY = config.DEFAULT_SYNC_DAYS
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
 GRACE = 900  # seconds a commit may go without check runs before having none counts as passing
 OFF = {"disabled_fork", "disabled_inactivity"}  # a workflow's states when GitHub turned it off
@@ -908,8 +912,103 @@ def run_forks(
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run
                 warn(f"{slug}: {type(error).__name__}: {error}")
         unsaved = unsaved or report.save()
+    if not dry:
+        warnings += update_copies(slugs, say, answer)
     unsaved = unsaved or report.save(done=True)
     if unsaved:
         warnings.append(f"can't write the report: {unsaved}")
         say(f"WARN {warnings[-1]}")
+    return warnings
+
+
+def copies_path() -> str:
+    return os.path.join(config.state_dir(), "copies.json")
+
+
+def load_copies() -> Dict[str, Any]:
+    """What the last update step did with each fork's copies on this machine; empty when it can't be read."""
+    try:
+        with open(copies_path()) as f:
+            data = json.load(f)
+        if data["version"] == copies.VERSION and isinstance(data["forks"], dict):
+            return data  # type: ignore[no-any-return]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"version": copies.VERSION, "forks": {}}
+
+
+def folders() -> List[str]:
+    """The folders searched for clones: the user's, else the default list."""
+    return config.updates()["folders"] or copies.DEFAULT_FOLDERS
+
+
+def shown(path: str) -> str:
+    """A path as the user would write it, ~ for the home folder."""
+    home = os.path.expanduser("~")
+    return "~" + path[len(home) :] if path == home or path.startswith(home + os.sep) else path
+
+
+def heads(slugs: List[str], answer: Dict[str, Any], warn: Callable[[str], None]) -> Dict[str, Tuple[str, str]]:
+    """(default branch, head) of each switched-on, unarchived fork named, one GitHub read each."""
+    if answer["state"] != "ok":
+        warn(f"updates: {answer['message']}")
+        return {}
+    listed = {str(f["slug"]): f for f in answer["forks"]}
+    found = {}
+    for slug in slugs:
+        entry = listed.get(slug)
+        if not entry or entry["archived"] or not entry["defaultBranch"]:
+            continue
+        branch = str(entry["defaultBranch"])
+        code, out = github.gh(slug, "api", f"repos/{slug}/branches/{quote(branch, safe='/')}", "--jq", ".commit.sha", json_out=True)
+        if code or not SHA.match(out.strip()):
+            warn(f"{slug}: can't read the head of {branch}: {github.last(out)[:300]}")
+            continue
+        found[slug] = (branch, out.strip())
+    return found
+
+
+def update_copies(slugs: List[str], say: Callable[[str], object], answer: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The run's last step: this machine's copies of the forks named brought to their heads, one line said for each
+    that changed or was left alone, a warning for each that failed. GitHub is read only for a fork with a copy here.
+    Never raises."""
+    warnings: List[str] = []
+
+    def warn(line: str) -> None:
+        line = github.redact(line)
+        say(f"WARN {line}")
+        warnings.append(line)
+
+    try:
+        if not slugs or not config.updates()["enabled"]:
+            return warnings
+        found = copies.find(folders(), slugs)
+        branches = heads(sorted({c["fork"] for c in found}), answer or github.fork_list(()), warn) if found else {}
+        tasks = [{"kind": "fork", "slug": slug, "branch": branch, "head": head, "command": config.update_command(slug)}
+                 for slug, (branch, head) in branches.items()]  # fmt: skip
+        os.makedirs(config.state_dir(), exist_ok=True)
+        job = {"version": copies.VERSION, "folders": folders(), "tasks": tasks}
+        results = copies.run(job, os.path.join(config.state_dir(), "updates.log"), [c for c in found if c["fork"] in branches])
+        for slug, result in results["forks"].items():
+            for copy in result["copies"]:
+                where = shown(copy["path"])
+                if copy["state"] == "updated":
+                    say(github.redact(f"{slug}: updated {where}"))
+                elif copy["state"] == "left-alone":
+                    say(github.redact(f"{slug}: left alone {where}: {copy['reason']}"))
+                elif copy["state"] == "failed":
+                    warn(f"{slug}: failed {where}: {copy['reason']}")
+                if copy["command"] not in (None, "ok"):
+                    warn(f"{slug}: {where}: {copy['command']}")
+        data = load_copies()
+        for slug in slugs:
+            data["forks"].pop(slug, None)  # a fork without a copy here any more shows none
+        data["forks"].update(results["forks"])
+        fd, temp = tempfile.mkstemp(prefix=".copies-", dir=config.state_dir())
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(temp, copies_path())
+    except Exception as error:  # noqa: BLE001 -- the copies going wrong never stops the run
+        warn(f"updates: {type(error).__name__}: {error}")
     return warnings

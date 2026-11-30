@@ -48,7 +48,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import agents, config, github, review, runner, schedule, skills, status, sync, tailnet  # noqa: E402
+from engine import agents, config, copies, github, review, runner, schedule, skills, status, sync, tailnet  # noqa: E402
 
 
 def tuning(command: argparse.ArgumentParser) -> None:
@@ -110,6 +110,12 @@ def parser() -> argparse.ArgumentParser:
     actions.add_parser("install", allow_abbrev=False, help="install the copy, and the timer when a fork is on")
     actions.add_parser("stop", allow_abbrev=False, help="stop the timer, as another machine runs")
     show.add_argument("--json", action="store_true", help="print the answer the panel reads")
+    listing = commands.add_parser("copies", allow_abbrev=False, help="this machine's copies of the switched-on forks")
+    listing.add_argument("--json", action="store_true", help="print the answer the panel reads")
+    updating = commands.add_parser("updates", allow_abbrev=False, help="update this machine's copies after a merge")
+    updating.add_argument("action", choices=("on", "off", "folders", "now", "show"))
+    updating.add_argument("folders", nargs="*", metavar="PATH", help="with folders: where your clones are, or default")
+    updating.add_argument("--fork", metavar="SLUG", help="with now: only this fork's copies")
     commands.add_parser("machines", allow_abbrev=False, help="the machines that can run it").add_argument("--json", action="store_true")
     runner_ = commands.add_parser("runner", allow_abbrev=False, help="the machine that runs the maintenance")
     choices = runner_.add_subparsers(dest="action", required=True)
@@ -173,6 +179,13 @@ def refuse(problem: str) -> int:
 
 def choose(slug: str, name: str, value: str) -> int:
     """`set`: one setting of a fork the config holds, answered with all of its settings."""
+    if name == "update-command":
+        try:
+            config.set_update_command(slug, "" if value == "none" else value)
+            print(json.dumps({"slug": slug, "settings": config.settings(slug), "updateCommand": config.update_command(slug)}))
+        except config.ConfigError as error:
+            return refuse(str(error))
+        return 0
     if value not in ("on", "off"):
         return refuse(f"{value} is not on or off")
     try:
@@ -463,6 +476,43 @@ def list_machines(as_json: bool) -> int:
     return 0
 
 
+def list_copies(as_json: bool) -> int:
+    """`copies`: this machine's copies of the switched-on forks and where each is, changing nothing."""
+    try:
+        found = copies.find(sync.folders(), config.enabled_slugs())
+    except config.ConfigError as error:
+        return refuse(str(error))
+    listed = [{key: copy[key] for key in ("fork", "path", "kind", "at")} for copy in found]
+    print(json.dumps(listed) if as_json else "\n".join(f"{c['fork']}  {c['kind']}  {sync.shown(c['path'])}" for c in listed))
+    return 0
+
+
+def manage_updates(action: str, folders: List[str], only: Optional[str]) -> int:
+    """`updates`: the switch, the folders with the user's clones, or the update step now; answered with the
+    switch and the folders."""
+    if folders and action != "folders" or only and action != "now":
+        return refuse(f"updates {action} takes no {'folders' if folders else '--fork'}")
+    try:
+        if action in ("on", "off"):
+            config.set_updates(enabled=action == "on")
+        elif action == "folders":
+            config.set_updates(folders=None if folders == ["default"] else folders)
+        elif action == "now":
+            slugs = config.enabled_slugs()
+            if only and only not in slugs:
+                return refuse(f"{only}: not switched on")
+            with schedule.run_lock() as free:
+                if not free:
+                    print("another run is going", flush=True)
+                    return 0
+                sync.update_copies([only] if only else slugs, lambda line: print(line, flush=True))
+            return 0
+    except (config.ConfigError, schedule.Error) as error:
+        return refuse(str(error))
+    print(json.dumps({**config.updates(), "searched": sync.folders()}))
+    return 0
+
+
 def choose_runner(action: str, target: str) -> int:
     if action == "use":
         return runner.use(target, lambda line: print(line, flush=True))
@@ -474,7 +524,7 @@ def choose_runner(action: str, target: str) -> int:
 
 
 FORWARDED = ("forks", "enable", "disable", "set", "set-cadence", "set-agent", "set-conventions", "set-review", "agents", "status", "run",
-             "instructions", "models")
+             "instructions", "models", "updates")
 
 
 def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
@@ -553,6 +603,10 @@ def main(argv: List[str]) -> int:
         return 0
     if args.command == "machines":
         return list_machines(args.json)
+    if args.command == "copies":
+        return list_copies(args.json)
+    if args.command == "updates":
+        return manage_updates(args.action, args.folders, args.fork)
     if args.command == "runner":
         return choose_runner(args.action, getattr(args, "target", ""))
     if args.command == "schedule":
