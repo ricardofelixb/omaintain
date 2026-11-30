@@ -13,10 +13,11 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, seen, status
+from engine import agents, config, seen, status
 from support import ROOT, load_entry
 from support import listed as repo_entry
 from test_sync import SyncCase
@@ -194,12 +195,15 @@ class NeedsYou(StatusCase):
         )
         self.assertEqual(answer["needsYouTotal"], 1)
 
-    def test_a_conflict_and_any_other_warning_from_the_last_run(self):
-        self.write_report(warnings=["upstream conflicts with the fork in README", "reading the workflows failed"])
+    def test_the_agents_failure_and_a_missing_agent_are_kinds_of_their_own(self):
+        stuck = "upstream sync conflicts in README: the agent didn't resolve them (PR #1)"
+        none = "upstream sync conflicts in README: no agent is installed to resolve them"
+        self.write_report(warnings=[stuck, none, "reading the workflows failed"])
         self.assertEqual(
             self.fork()["needsYou"],
             [
-                {"kind": "conflict", "text": "upstream conflicts with the fork in README"},
+                {"kind": "agent-stuck", "text": stuck},
+                {"kind": "no-agent", "text": none},
                 {"kind": "warning", "text": "reading the workflows failed"},
             ],
         )
@@ -216,6 +220,50 @@ class NeedsYou(StatusCase):
         self.assertEqual((self.fork()["needsYou"], self.answer()["needsYouTotal"]), ([], 0))
         self.write_report(warnings=["a", "b"])
         self.assertEqual(self.answer()["needsYouTotal"], 2)
+
+
+class Agent(StatusCase):
+    """The agent of a claimed conflict: null without one, else since when, its log and whether it still has time."""
+
+    def agent(self, **fields):
+        since = (self.clock - datetime.timedelta(hours=fields.pop("hours", 1))).isoformat()
+        return {"pr": 1, "head": "abc", "since": since, "log": fields.pop("log", ""), "claim": True, **fields}
+
+    def test_no_agent_is_null(self):
+        self.write_report()
+        self.assertIsNone(self.fork()["agent"])
+        self.write_report(agent=None)
+        self.assertIsNone(self.fork()["agent"])
+
+    def test_an_agent_within_its_time_is_working(self):
+        self.write_report(agent=self.agent(hours=1, log="/state/agents/me-app.log"))
+        self.assertEqual(
+            self.fork()["agent"],
+            {"since": (self.clock - datetime.timedelta(hours=1)).isoformat(), "log": "/state/agents/me-app.log", "working": True},
+        )
+
+    def test_an_agent_past_its_time_is_not(self):
+        self.write_report(agent=self.agent(hours=7))
+        self.assertFalse(self.fork()["agent"]["working"])
+
+    def test_an_agent_that_pushed_its_merge_is_gone_from_the_row(self):
+        self.write_report(agent=self.agent(claim=False))
+        self.assertIsNone(self.fork()["agent"])
+
+    def test_a_report_with_a_broken_agent_says_none(self):
+        self.write_report(agent="x")
+        self.assertIsNone(self.fork()["agent"])
+        self.write_report(agent={"claim": True, "since": 5})
+        self.assertIsNone(self.fork()["agent"])
+
+
+class Installed(StatusCase):
+    def test_agents_json_lists_the_installed_presets(self):
+        out = io.StringIO()
+        found = [{"id": "claude", "name": "Claude Code", "path": "/x/claude"}]
+        with mock.patch.object(agents, "installed", lambda: found), redirect_stdout(out):
+            self.assertEqual(load_entry().main(["agents", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue()), found)
 
 
 class LastRun(StatusCase):
