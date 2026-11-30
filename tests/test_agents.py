@@ -350,6 +350,33 @@ class Choice(SyncCase):
         self.assertEqual(list(here.iterdir()), [])  # nothing a file name said was run
         self.assertIn("me/app: started the custom command on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
+    def test_a_plain_shell_command_resolves_and_pushes_a_scratch_conflict(self):
+        """The custom command proven end to end on the bare repos: the engine claims, the command it would start runs
+        as started (its cwd and env), gets each value as one argument, merges upstream and pushes the branch."""
+        self.login_shell()
+        names = ("$(touch pwned)", "a'b.md", "two words.md")
+        script = (
+            'p=$1 c=$2 b=$3; shift 3; cd "$c" || exit 1; printf "%s\\0" "$p" "$c" "$b" "$@" > "$p.args"; '
+            'git merge -q --no-edit upstream/main; for f in "$@"; do printf "both lines\\n" > "$f"; git add -- "$f"; done; '
+            'git commit -q --no-edit && git push -q origin "HEAD:$b"'
+        )
+        command = f"sh -c '{script}' resolve {{prompt}} {{checkout}} {{branch}} {{files}}"
+        self.assertEqual(self.main("set-agent", "--custom", command), 0, self.err)
+        self.conflict(*names)
+        self.assertEqual(self.run_forks(), [])
+        ((argv, kwargs),) = self.spawned
+        done = subprocess.run(["/bin/sh", "-c", argv[0][2]], cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        prompt, checkout = self.agent_dir() / "me-app.prompt.md", self.agent_dir() / "me-app"
+        got = Path(f"{prompt}.args").read_text().split("\0")[:-1]
+        self.assertEqual(got, [str(prompt), str(checkout), "sync/upstream", *names])
+        self.assertFalse((checkout / "pwned").exists() or Path(kwargs["cwd"], "pwned").exists())
+        tip = self.git("rev-parse", "refs/heads/sync/upstream", cwd=self.origin)
+        theirs = self.git("rev-parse", "refs/heads/main", cwd=self.upstream)
+        self.assertEqual(self.git("merge-base", "--is-ancestor", theirs, tip, cwd=self.origin), "")
+        for name in names:
+            self.assertEqual(self.git("show", f"{tip}:{name}", cwd=self.origin), "both lines")
+
     def test_file_names_reach_the_command_byte_for_byte(self):
         """git's names as git has them: leading blanks kept, bytes that aren't UTF-8 kept."""
         self.login_shell()
