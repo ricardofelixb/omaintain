@@ -80,6 +80,8 @@ class Switch(Case):
         self.assertTrue(self.held()["forks"]["me/app"]["enabled"])  # everything else is kept
         self.assertEqual(self.main("status", "--json"), 0, self.err)
         self.assertIs(json.loads(self.out)["conventions"], True)
+        self.assertEqual(self.main("forks", "--json"), 0, self.err)
+        self.assertIs(json.loads(self.out)["conventions"], True)  # the panel's first, light listing says it too
         self.assertEqual(self.main("set-conventions", "off"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"conventions": False})
         self.assertIs(self.held()["conventions"], False)

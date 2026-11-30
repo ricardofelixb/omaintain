@@ -375,7 +375,7 @@ class Job:
             facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, listed[0].number if listed else None, where, lacks_base, self.fork.parent)
             agents.private(prompt_path)
             with open(prompt_path, "w") as f:
-                f.write(agents.prompt(facts, agents.instructions()))
+                f.write(agents.prompt(facts, agents.instructions(), agents.conventions()))
             env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
             agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn)
         except (agents.Error, OSError, ValueError) as error:
