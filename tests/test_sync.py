@@ -65,6 +65,8 @@ class FakeGh:
                     "head": args[args.index("--head") + 1],
                     "base": args[args.index("--base") + 1],
                     "title": args[args.index("--title") + 1],
+                    "draft": "--draft" in args,
+                    "body": args[args.index("--body") + 1] if "--body" in args else "",
                 }
             )
             if self.races:
@@ -74,6 +76,11 @@ class FakeGh:
             for pr in self.prs:
                 if pr["number"] == int(args[2]):
                     pr["title"] = args[args.index("--title") + 1]
+            return 0, ""
+        if args[:2] == ("pr", "ready"):
+            for pr in self.prs:
+                if pr["number"] == int(args[2]):
+                    pr["draft"] = False
             return 0, ""
         if args[:2] == ("pr", "merge"):
             return self.merge(args)
@@ -97,6 +104,8 @@ class FakeGh:
         if not found:
             return 1, f"Pull request #{args[2]} is already merged"
         pr = found[0]
+        if pr.get("draft"):
+            return 1, "Pull request is still a draft"
         origin, git = self.case.origin, self.case.git
         base, head = self.case.tip(pr["base"]), self.case.tip(pr["head"])
         if "--match-head-commit" in args and args[args.index("--match-head-commit") + 1] != head:
