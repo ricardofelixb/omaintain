@@ -112,7 +112,8 @@ def printable(name: str) -> str:
 
 # Bash's builtins and reserved words. A placeholder is a value only as an argument of a program: these read their
 # arguments as names, numbers or code (let, declare, printf -v, test -v, eval, [[ -eq ]]), where a subscript in a file
-# name upstream chose, x[$(cmd)], runs cmd however it is quoted. cd and echo only take their arguments as text.
+# name upstream chose, x[$(cmd)], runs cmd however it is quoted. cd and echo only take their arguments as text, and so
+# does printf after a literal format that is no option: -v names a variable, its subscript evaluated.
 SHELL_WORDS = frozenset(
     ". : [ alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo "
     "enable eval exec exit export false fc fg getopts hash help history jobs kill let local logout mapfile popd printf "
@@ -120,7 +121,8 @@ SHELL_WORDS = frozenset(
     "umask unalias unset wait ! [[ ]] case coproc do done elif else esac fi for function if in select then time until "
     "while { }".split()
 )
-TEXT_BUILTINS = frozenset({"cd", "echo"})
+TEXT_BUILTINS = frozenset({"cd", "echo", "printf"})
+EXPANDS = re.compile(r"[$`{}*?\[\]]")  # a program's name that braces, a glob or a parameter could make a builtin's
 LEADING = frozenset({"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "exec", "command"})
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[|\+?=)")
 
@@ -134,10 +136,13 @@ class Frame:
         self.word: Optional[int] = None  # where the word being read began
         self.program: Optional[bool] = None  # the simple command's program takes values as text; None before it
         self.redirect = self.options = self.sticky = False
+        self.name, self.arguments = "", 0
 
     def value_here(self) -> bool:
         """Whether the word being read is a value: an argument of a program, or the file of a redirection."""
-        return self.ok and not self.sticky and (self.redirect or bool(self.program))
+        if not self.ok or self.sticky:
+            return False
+        return self.redirect or bool(self.program) and not (self.name == "printf" and self.arguments == 0)
 
     def end_word(self, text: str, at: int) -> None:
         if self.word is None:
@@ -145,17 +150,22 @@ class Frame:
         raw, self.word = text[self.word : at], None
         if self.redirect:
             self.redirect = False
+        elif self.program is not None:
+            self.arguments += 1
+            if self.name == "printf" and self.arguments == 1 and (raw.startswith("-") or EXPANDS.search(raw)):
+                self.program = False  # an option, or a format that isn't literal
         elif self.program is None:
             plain = re.sub(r"[\\'\"]", "", raw)
             if raw in LEADING:
                 self.options = raw in ("time", "exec", "command")
             elif not (self.options and raw.startswith("-")) and not ASSIGNMENT.match(raw):
-                self.program = "$" not in raw and "`" not in raw and (plain not in SHELL_WORDS or plain in TEXT_BUILTINS)
+                self.program = not EXPANDS.search(raw) and (plain not in SHELL_WORDS or plain in TEXT_BUILTINS)
+                self.name, self.arguments = plain, 0
                 self.sticky = self.sticky or plain == "case"  # its patterns' ) can't be told from a subshell's
 
     def end_command(self, text: str, at: int) -> None:
         self.end_word(text, at)
-        self.program, self.redirect, self.options = None, False, False
+        self.program, self.redirect, self.options, self.name = None, False, False, ""
 
 
 def placeholders(text: str) -> List[Tuple[re.Match[str], bool, bool]]:

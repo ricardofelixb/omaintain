@@ -40,6 +40,8 @@ ACCEPTED = (
     "if my-job {files}; then my-job {prompt}; fi",
     "my-job --file={prompt} -- {files} | cat",
     "my-job <(cat {prompt}) {files}",
+    "printf '%s\\n' {prompt} {files} {pr}; my-job {prompt}",
+    "printf '%d %b %q\\n' {files} {files} {files} >/dev/null; my-job {prompt}",
 )
 
 
@@ -358,6 +360,14 @@ class Choice(SyncCase):
             "{prompt} --go",
             "$(cat {prompt}) --go",
             "exec {files} {prompt}",
+            "echo {prompt}; {l,}et {files}",
+            "{let,/bin/true} {files}; my-job {prompt}",
+            "l?t {files}; my-job {prompt}",
+            "[l]et {files}; my-job {prompt}",
+            "printf {files}; my-job {prompt}",
+            "printf -v x {files}; my-job {prompt}",
+            "printf -- {files}; my-job {prompt}",
+            "printf \"$(cat {prompt})\" {files}",
         ):
             self.assertEqual(self.main("set-agent", "--custom", command), 2, command)
             self.assertIn("argument of a program", self.err, command)
@@ -366,7 +376,7 @@ class Choice(SyncCase):
 
     def test_hostile_file_names_run_nothing_in_any_command_set_agent_takes(self):
         """Each accepted placement run by bash with names that are code in every shell context we know of."""
-        names = ["x[$(touch pwned)]", "$(touch pwned)", "`touch pwned`", "-v", "a[$(touch pwned)]", "'; touch pwned; '"]
+        names = ["x[$(touch pwned)]", "-v", "a[$(touch pwned)]", "$(touch pwned)", "`touch pwned`", "'; touch pwned; '"]
         bin_dir, checkout = self.base / "job-bin", self.base / "checkout"
         bin_dir.mkdir()
         checkout.mkdir()
