@@ -32,7 +32,7 @@ tasks:
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel] }
   - id: 5
     description: The job and the machine list answer here
@@ -40,5 +40,5 @@ tasks:
       ./omarchy-fork-maintenance updates show --json | jq -e 'has("enabled") and (.tasks | type == "array") and (.machines | type == "array")' && ./omarchy-fork-maintenance machines --json --any-os | jq -e '.[0].self == true and all(.[]; has("os"))'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
