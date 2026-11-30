@@ -73,9 +73,14 @@ are replaced by their values, each shell-quoted (write them bare, outside your o
 | `{pr}`       | the draft PR's number                          |
 | `{files}`    | the conflicting files, one argument each       |
 
-Any other `{name}` is refused; `${NAME}` is the shell's. Write each placeholder bare, as a word of its own or inside
-`$( )`: inside quotes, backticks or `${...}` it is refused, since its value is already quoted. The values come from repos you don't control (upstream picks
-the file names), so they are quoted and never run, whatever they hold. The command itself is yours and runs as you,
+Any other `{name}` is refused; `${NAME}` is the shell's. Write each placeholder bare, as an argument of a program or the file
+of a redirection, at the top or inside `$( )`, `<( )` or a subshell; its value is already quoted. Anywhere the shell
+would read a value as code or as a number it is refused: in quotes, backticks, `${...}`, `$(( ))`, `(( ))`, `[[ ]]`,
+an assignment, a command's name, or the arguments of a shell builtin other than `cd` and `echo` (`let`, `declare`,
+`printf -v`, `test -v` and `eval` evaluate theirs, so a file named `x[$(cmd)]` would run `cmd`). Call `/usr/bin/printf`
+rather than the builtin. What a program you hand a value to does with it is up to that program. The values come from
+repos you don't control (upstream picks the file names), so they are quoted and never run by the command line,
+whatever they hold. The command itself is yours and runs as you,
 like a cron line you wrote; it is only ever read from your config.
 
 A preset wrapped in a sandbox that can write only the clone and Claude's own state:

@@ -110,35 +110,127 @@ def printable(name: str) -> str:
     return os.fsencode(name).decode("utf-8", "replace").replace("\n", "\\n")
 
 
-def placeholders(text: str) -> List[Tuple[re.Match[str], bool]]:
-    """Each {name} in a command line and whether it is written bare: in the shell's code, at the top or inside $( ),
-    not inside quotes, backticks, ${...} or after a backslash, where a quoted value would arrive wrong."""
-    found: List[Tuple[re.Match[str], bool]] = []
-    stack, i = ["code"], 0
+# Bash's builtins and reserved words. A placeholder is a value only as an argument of a program: these read their
+# arguments as names, numbers or code (let, declare, printf -v, test -v, eval, [[ -eq ]]), where a subscript in a file
+# name upstream chose, x[$(cmd)], runs cmd however it is quoted. cd and echo only take their arguments as text.
+SHELL_WORDS = frozenset(
+    ". : [ alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo "
+    "enable eval exec exit export false fc fg getopts hash help history jobs kill let local logout mapfile popd printf "
+    "pushd pwd read readarray readonly return set shift shopt source suspend test times trap true type typeset ulimit "
+    "umask unalias unset wait ! [[ ]] case coproc do done elif else esac fi for function if in select then time until "
+    "while { }".split()
+)
+TEXT_BUILTINS = frozenset({"cd", "echo"})
+LEADING = frozenset({"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "exec", "command"})
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[|\+?=)")
+
+
+class Frame:
+    """One context of the command line: shell code (the top, a subshell, $( ) or <( )), a quote, backticks, ${...} or
+    arithmetic. ok: every context around it lets a placeholder be a value."""
+
+    def __init__(self, kind: str, ok: bool) -> None:
+        self.kind, self.ok, self.depth = kind, ok, 0
+        self.word: Optional[int] = None  # where the word being read began
+        self.program: Optional[bool] = None  # the simple command's program takes values as text; None before it
+        self.redirect = self.options = self.sticky = False
+
+    def value_here(self) -> bool:
+        """Whether the word being read is a value: an argument of a program, or the file of a redirection."""
+        return self.ok and not self.sticky and (self.redirect or bool(self.program))
+
+    def end_word(self, text: str, at: int) -> None:
+        if self.word is None:
+            return
+        raw, self.word = text[self.word : at], None
+        if self.redirect:
+            self.redirect = False
+        elif self.program is None:
+            plain = re.sub(r"[\\'\"]", "", raw)
+            if raw in LEADING:
+                self.options = raw in ("time", "exec", "command")
+            elif not (self.options and raw.startswith("-")) and not ASSIGNMENT.match(raw):
+                self.program = "$" not in raw and "`" not in raw and (plain not in SHELL_WORDS or plain in TEXT_BUILTINS)
+                self.sticky = self.sticky or plain == "case"  # its patterns' ) can't be told from a subshell's
+
+    def end_command(self, text: str, at: int) -> None:
+        self.end_word(text, at)
+        self.program, self.redirect, self.options = None, False, False
+
+
+def placeholders(text: str) -> List[Tuple[re.Match[str], bool, bool]]:
+    """Each {name} in a command line; whether it is a value there, an argument of a program or a redirection's file in
+    shell code, so that its quoted value arrives as one argument and is never read as code; and whether it is in code
+    at all (not in quotes or after a backslash), where an unknown name is a mistake rather than text."""
+    found: List[Tuple[re.Match[str], bool, bool]] = []
+    stack, i = [Frame("code", True)], 0
     while i < len(text):
-        top, two = stack[-1], text[i : i + 2]
+        top, char, two = stack[-1], text[i], text[i : i + 2]
+        code = top.kind == "code"
+        if code and top.word is None and not char.isspace() and char not in ";&|<>()":
+            if char == "#":
+                break  # a comment: nothing after it runs
+            top.word = i
         match = PLACEHOLDER.match(text, i)
         if match:
-            found.append((match, top == "code"))
+            found.append((match, code and top.value_here(), top.kind in ("code", "arith")))
             i = match.end()
-        elif text[i] == "\\" and top not in ("'",):
+            continue
+        quoted = top.kind in ("'", "$'")
+        if char == "\\" and top.kind != "'":
             escaped = PLACEHOLDER.match(text, i + 1)
             if escaped:
-                found.append((escaped, False))
+                found.append((escaped, False, False))
             i = escaped.end() if escaped else i + 2
-        elif top == "'" or top == "$'":
-            stack.pop() if text[i] == "'" else None
+        elif quoted:
+            stack.pop() if char == "'" else None
             i += 1
-        elif top in ("code", '"', "${") and two in ("$(", "${", "$'") and not (top == '"' and two == "$'"):
-            stack.append("code" if two == "$(" else two)
+        elif top.kind == '"' and char == '"' or top.kind == "`" and char == "`" or top.kind == "${" and char == "}":
+            stack.pop()
+            i += 1
+        elif text.startswith("$((", i) or (code and two == "((" and top.word is None and top.program is None) or two == "$[":
+            stack.append(Frame("arith" if two != "$[" else "$[", False))
+            i += 3 if text.startswith("$((", i) else 2
+        elif two in ("$(", "<(", ">(") and top.kind not in ("'", "$'"):
+            stack.append(Frame("code", (top.value_here() if code else top.ok) and top.kind in ("code", '"')))
             i += 2
-        elif top == "code" and text[i] in "'\"`(":
-            stack.append("code" if text[i] == "(" else text[i])
+        elif two in ("${", "$'") and top.kind != '"' or two == "${" or char in "`\"'" and top.kind != '"' or char == "`":
+            kind = two if two in ("${", "$'") else char
+            stack.append(Frame(kind, code and top.value_here() and kind == '"'))
+            i += len(kind)
+        elif top.kind in ("arith", "$["):
+            if char in "([":
+                top.depth += 1
+            elif char in ")]" and top.depth:
+                top.depth -= 1
+            elif char == "]" and top.kind == "$[" or two == "))" and top.kind == "arith":
+                stack.pop()
+                i += 1 if char == "]" else 2
+                continue
             i += 1
-        elif top == '"' and text[i] == "`":
-            stack.append("`")
+        elif not code:
             i += 1
-        elif (top, text[i]) in (('"', '"'), ("`", "`"), ("${", "}")) or (top == "code" and text[i] == ")" and len(stack) > 1):
+        elif char.isspace():
+            top.end_word(text, i)
+            i += 1
+        elif char in ";&|" and not (char == "&" and text.startswith(">", i + 1)):
+            top.end_command(text, i)
+            i += 1
+        elif char in "<>&":
+            digits = top.word is not None and text[top.word : i].isdigit()
+            top.word = None if digits else top.word
+            top.end_word(text, i)
+            while i < len(text) and text[i] in "<>&|":
+                i += 1
+            top.redirect = True
+        elif char == "(":
+            # a subshell where a command begins; else an array or a function: no values there
+            starts = top.word is None and top.program is None and not top.options
+            stack.append(Frame("code", top.ok and not top.sticky and starts))
+            top.word = None
+            i += 1
+        elif char == ")" and len(stack) > 1:
+            top.end_command(text, i)
             stack.pop()
             i += 1
         else:
@@ -152,14 +244,17 @@ def custom_problem(text: str) -> str:
         return "the command is empty"
     if len(text.splitlines()) != 1 or text != text.splitlines()[0] or "\0" in text:
         return "the command must be one line without NULs"
-    found = [(match.group(1), bare) for match, bare in placeholders(text)]
-    unknown = [name for name, bare in found if bare and name not in PLACEHOLDERS]
+    found = [(match.group(1), value, code) for match, value, code in placeholders(text)]
+    unknown = [name for name, _, code in found if code and name not in PLACEHOLDERS]
     if unknown:
         return f"{{{unknown[0]}}} is not a placeholder; they are " + ", ".join(f"{{{name}}}" for name in PLACEHOLDERS)
-    quoted = [name for name, bare in found if not bare and name in PLACEHOLDERS]
-    if quoted:
-        return f"{{{quoted[0]}}} is inside quotes, backticks or ${{...}}: write placeholders bare, each value is quoted for you"
-    if "prompt" not in [name for name, _ in found]:
+    misplaced = [name for name, value, _ in found if not value and name in PLACEHOLDERS]
+    if misplaced:
+        return (
+            f"{{{misplaced[0]}}} is not written bare as an argument of a program (it is in quotes, arithmetic, [[ ]], "
+            "an assignment, a command's name or a shell builtin's arguments): each value is quoted for you"
+        )
+    if "prompt" not in [name for name, _, _ in found]:
         return "the command needs {prompt}, the prompt file"
     return ""
 
@@ -189,8 +284,8 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> 
         return " ".join(refs)
 
     pieces, at = [], 0
-    for match, bare in placeholders(preset.command):
-        if bare and match.group(1) in PLACEHOLDERS:
+    for match, is_value, _ in placeholders(preset.command):
+        if is_value and match.group(1) in PLACEHOLDERS:
             pieces += [preset.command[at : match.start()], value(match.group(1))]
             at = match.end()
     text = "".join(pieces) + preset.command[at:]

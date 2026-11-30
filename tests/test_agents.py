@@ -25,6 +25,23 @@ from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
 
+# Commands set-agent takes: every placeholder an argument of a program or a redirection's file.
+ACCEPTED = (
+    "my-job {prompt} {files} {pr} {fork}",
+    "cd {checkout} && my-job {prompt} {files}",
+    "echo {files} >/dev/null; my-job {prompt}",
+    'my-job "$(cat {prompt})" {files}',
+    "( my-job {prompt} {files} )",
+    "{ my-job {prompt} {files}; }",
+    "FOO=1 my-job {prompt} {files}",
+    "exec my-job {prompt} {files}",
+    "my-job {pr} {files} < {prompt}",
+    "my-job {files} 2>&1 >{prompt}.out < {prompt}",
+    "if my-job {files}; then my-job {prompt}; fi",
+    "my-job --file={prompt} -- {files} | cat",
+    "my-job <(cat {prompt}) {files}",
+)
+
 
 class Agents(SyncCase):
     def login_shell(self, *tools):
@@ -308,13 +325,62 @@ class Choice(SyncCase):
 
     def test_set_agent_custom_takes_placeholders_written_bare_and_inside_a_command_substitution(self):
         self.login_shell()
-        for command in (
+        for command in ACCEPTED + (
             'pi -p "$(cat {prompt})"',
             "job --files {files} -- {prompt} 'literal {braces}' \"it's\" \\' {checkout}",
             "job $( (cat {prompt}) ) {fork}",
             *(preset.command for preset in agents.PRESETS),
         ):
             self.assertEqual(agents.custom_problem(command), "", command)
+
+    def test_set_agent_custom_refuses_a_placeholder_the_shell_would_evaluate(self):
+        """Arithmetic, [[ ]], assignments and builtins such as let, declare, printf -v or eval read a value as code:
+        a subscript in a file name upstream chose, x[$(cmd)], runs cmd even quoted."""
+        self.login_shell()
+        for command in (
+            "printf '%s\\n' $(({files})) {prompt}",
+            "my-job $(({files})) {prompt}",
+            "my-job {prompt} $(( $(echo {files}) ))",
+            "my-job {prompt} $[{pr}]",
+            "(( {pr} )); my-job {prompt}",
+            "[[ {pr} -eq 1 ]] && my-job {prompt}",
+            "[ {pr} -eq 1 ] && my-job {prompt}",
+            "let {pr}; my-job {prompt}",
+            "declare -i n={pr}; my-job {prompt}",
+            "printf -v {files} x; my-job {prompt}",
+            "command -p let {pr}; my-job {prompt}",
+            "eval {files}; my-job {prompt}",
+            "x={files} my-job {prompt}",
+            "a[{files}]=1; my-job {prompt}",
+            "a=( {files} ); my-job {prompt}",
+            "for f in {files}; do my-job {prompt}; done",
+            "case {files} in *) my-job {prompt};; esac",
+            "{prompt} --go",
+            "$(cat {prompt}) --go",
+            "exec {files} {prompt}",
+        ):
+            self.assertEqual(self.main("set-agent", "--custom", command), 2, command)
+            self.assertIn("argument of a program", self.err, command)
+            self.assertEqual(len(self.err.splitlines()), 1, self.err)
+        self.assertNotIn("agent", config.load())
+
+    def test_hostile_file_names_run_nothing_in_any_command_set_agent_takes(self):
+        """Each accepted placement run by bash with names that are code in every shell context we know of."""
+        names = ["x[$(touch pwned)]", "$(touch pwned)", "`touch pwned`", "-v", "a[$(touch pwned)]", "'; touch pwned; '"]
+        bin_dir, checkout = self.base / "job-bin", self.base / "checkout"
+        bin_dir.mkdir()
+        checkout.mkdir()
+        (bin_dir / "my-job").write_text('#!/bin/sh\nexit 0\n')
+        (bin_dir / "my-job").chmod(0o755)
+        facts = agents.Facts("me/app", "main", "main", "abc", names, "sync/upstream", 7, str(checkout), parent="up/app")
+        prompt = self.base / "prompt.md"
+        prompt.write_text("hi\n")
+        for text in ACCEPTED:
+            self.assertEqual(agents.custom_problem(text), "", text)
+            line = agents.command(agents.Preset("custom", "the custom command", "", text), str(prompt), facts)
+            env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+            subprocess.run(["bash", "-c", line], cwd=checkout, env=env, capture_output=True, check=False)
+            self.assertFalse((checkout / "pwned").exists(), text)
 
     def test_a_stored_custom_command_with_a_quoted_placeholder_warns_and_claims_nothing(self):
         self.login_shell("claude")
@@ -395,7 +461,7 @@ class Choice(SyncCase):
     def test_a_placeholder_without_a_value_is_an_empty_argument(self):
         preset = agents.Preset("custom", "the custom command", "", "job {pr} {files}")
         facts = agents.Facts("me/app", "main", "main", "abc", [], "sync/upstream", None, "/c", parent="up/app")
-        shell = agents.command(preset._replace(command="printf '<%s>' {pr} {files}"), "/p", facts)
+        shell = agents.command(preset._replace(command="/usr/bin/printf '<%s>' {pr} {files}"), "/p", facts)
         self.assertEqual(subprocess.check_output(["/bin/sh", "-c", shell], text=True), "<>")
 
     def test_shell_braces_that_are_no_placeholder_are_left_as_they_are(self):
@@ -403,7 +469,7 @@ class Choice(SyncCase):
         self.assertTrue(agents.command(preset, "/p q").endswith('job "${__ofm_prompt_0}" ${HOME} {a,b} { x; }'))
 
     def test_a_value_runs_nothing_even_inside_quotes_set_agent_refuses(self):
-        template = "printf '<%s>' {files} \"{files}\" \"$(printf %s {files})\" '{files}' {prompt}"
+        template = "/usr/bin/printf '<%s>' {files} \"{files}\" \"$(/usr/bin/printf %s {files})\" '{files}' {prompt}"
         name = "$(touch pwned)`touch pwned2`"
         facts = agents.Facts("me/app", "main", "main", "abc", [name], "sync/upstream", None, "/c")
         shell = agents.command(agents.Preset("custom", "the custom command", "", template), "/p", facts)
