@@ -3,6 +3,7 @@ what needs the user."""
 
 # pyright: basic
 
+import datetime
 import io
 import json
 import sys
@@ -83,10 +84,27 @@ class PullRequest(StatusCase):
         self.gh.runs[head] = ["completed success CI", "in_progress null Slow"]
         self.assertEqual(self.fork()["pr"]["checks"], "pending")
 
-    def test_a_commit_without_check_runs_has_none(self):
+    def test_a_commit_without_check_runs_has_none_once_it_is_old_enough_to_have_had_some(self):
         head = self.open_sync_pr()
         self.gh.runs[head] = []
+        self.clock += datetime.timedelta(hours=1)
         self.assertEqual(self.fork()["pr"]["checks"], "none")
+
+    def test_a_required_check_that_has_not_started_on_a_new_push_is_pending(self):
+        head = self.open_sync_pr()
+        self.gh.required = ["CI"]
+        self.gh.runs[head] = []
+        self.assertEqual(self.fork()["pr"]["checks"], "pending")
+
+    def test_a_pr_whose_checks_cannot_be_read_stays_with_its_checks_unknown_and_needs_nothing(self):
+        self.open_sync_pr()
+        self.gh.checks_down = True
+        answer = self.answer()
+        pr = next(f for f in answer["forks"] if f["slug"] == "me/app")["pr"]
+        self.assertEqual(
+            pr, {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "checks": "unknown", "failed": []}
+        )
+        self.assertEqual(answer["needsYouTotal"], 0)
 
     def test_only_the_required_checks_count_when_the_branch_requires_some(self):
         head = self.open_sync_pr()

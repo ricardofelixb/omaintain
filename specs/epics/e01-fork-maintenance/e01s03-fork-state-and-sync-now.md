@@ -48,7 +48,7 @@ the last entry of forks not in this run.
 
 `omarchy-fork-maintenance status --json` prints the `forks --json` fields and, per switched-on fork, `behind` (from
 the compare API; `null` when it fails), `pr` (`null` or `{"number", "url", "draft", "checks": "passed" | "failed" |
-"pending" | "none", "failed": [names]}`, using e01s02's rules for which checks count), `lastRun` (from the report) and
+"pending" | "none" | "unknown", "failed": [names]}`, using e01s02's rules for which checks count; `unknown` when the PR is known but reading its checks failed, which adds no needs-you row), `lastRun` (from the report) and
 `needsYou`: a list of `{"kind", "text"}` with kinds `checks-failed`, `conflict` and `warning`, from the PR's checks and
 the last run's warnings. `needsYouTotal` sums them.
 

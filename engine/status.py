@@ -31,18 +31,21 @@ def behind(slug: str, branch: str, parent: str) -> Optional[int]:
 
 
 def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
-    """The open sync PR with the state of its checks (passed, failed, pending, or none without any that count);
-    None when there is none or GitHub can't say."""
+    """The open sync PR with the state of its checks (passed, failed, pending, none without any that count, or
+    unknown when GitHub can't say); None when there is none or the list can't be read."""
     try:
         prs = job.prs()
-        if not prs:
-            return None
-        pr = prs[0]
-        runs = job.relevant(pr.head)
-        state, failed = job.judge(pr.head, runs) if runs else ("none", [])
     except sync.Failed:
         return None
-    checks = "none" if state == "missing" else state
+    if not prs:
+        return None
+    pr = prs[0]
+    try:
+        runs = job.relevant(pr.head)
+        state, failed = job.judge(pr.head, runs)  # empty runs too: the grace period of a new push is judge's to give
+    except sync.Failed:
+        return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": "unknown", "failed": []}
+    checks = "none" if state == "missing" or (state == "passed" and not runs) else state
     return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": checks, "failed": failed}
 
 

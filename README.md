@@ -80,8 +80,8 @@ omarchy-fork-maintenance status --json
 
 prints what `forks --json` does and, for each switched-on fork, `behind` (commits upstream has that the fork lacks;
 `null` when GitHub can't say, as when the compare of a large gap times out), `pr` (`null` or `number`, `url`, `draft`,
-`checks` as `passed`, `failed`, `pending` or `none`, and the `failed` names), `lastRun` and `needsYou` (a list of
-`{kind, text}`, kind being `checks-failed`, `conflict` or `warning`), and `needsYouTotal` over all forks.
+`checks` as `passed`, `failed`, `pending`, `none`, or `unknown` when the PR is known but its checks can't be read, and
+the `failed` names), `lastRun` and `needsYou` (a list of `{kind, text}`, kind being `checks-failed`, `conflict` or `warning`), and `needsYouTotal` over all forks.
 
 Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run
 per fork (a dry run writes none):

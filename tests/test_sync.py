@@ -41,6 +41,7 @@ class FakeGh:
         self.workflow_states = []  # "state name" per workflow
         self.pushes = []  # when GitHub's events say the sync branch was pushed, as it prints them
         self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
+        self.checks_down = False  # reading the checks of a commit fails
         self.behind = 0  # how many commits upstream has that the fork lacks; None when the compare fails
         self.races = False  # another machine opens the PR first
         self.down = False
@@ -125,6 +126,8 @@ class FakeGh:
             if self.required is None:
                 return 1, "gh: Branch not protected (HTTP 404)"
             return 0, "\n".join(self.required)
+        if self.checks_down:
+            return 1, "gh: Server Error (HTTP 502)"
         sha = endpoint.split("/commits/")[1].split("/")[0]
         if endpoint.split("?")[0].endswith("/status"):
             lines = self.statuses.get(sha, [])
