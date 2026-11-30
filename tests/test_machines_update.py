@@ -114,7 +114,8 @@ class Due(unittest.TestCase):
     HEADS = {"me/app": {"branch": "main", "head": "b" * 40}}
 
     def record(self, head="b" * 40, reached=True, error="", copies=()):
-        forks = {"me/app": {"head": head, "copies": [{"path": "~/app", "state": state} for state in copies]}}
+        forks = {"me/app": {"head": head, "copies": [
+            {"path": "~/app", "kind": "clone", "state": state, "reason": "", "command": None} for state in copies]}}
         return {"at": "t", "reached": reached, "error": error, "forks": forks}
 
     def test_which_machines_a_run_pushes_to(self):
@@ -128,6 +129,12 @@ class Due(unittest.TestCase):
         }
         listed = ["current", "moved", "off", "failed", "left", "fetch", "new"]
         self.assertEqual(sync.due(listed, self.HEADS, records), ["moved", "off", "failed", "fetch", "new"])
+
+    def test_a_malformed_record_is_pushed_to_again(self):
+        records = {"bad": {"at": "t", "reached": True, "error": "", "forks": {"me/app": "bad"}},
+                   "copy": self.record(copies=["updated"])}
+        records["copy"]["forks"]["me/app"]["copies"][0] = "bad"
+        self.assertEqual(sync.due(["bad", "copy"], self.HEADS, records), ["bad", "copy"])
 
     def test_no_head_known_pushes_nothing(self):
         self.assertEqual(sync.due(["new"], {}, {}), [])
@@ -209,6 +216,22 @@ class Push(MachinesCase):
         self.update()
         self.assertEqual(self.head(clone), head)
         self.assertEqual(self.ssh_targets(), ["vps", "vps"])
+
+    def test_a_malformed_answer_is_a_failed_push_and_the_next_machine_is_still_pushed_to(self):
+        clone = self.far_clone("vps")
+        other = self.far_clone("mac")
+        self.listed("vps", "mac")
+        self.tools_without("vps", "python3", python='#!/bin/sh\necho \'{"forks": {"me/app": "bad"}}\'\n')
+        head = self.moved()
+        self.assertEqual(self.update(), ["vps: its answer can't be read"])
+        record = self.held()["machines"]["vps"]
+        self.assertEqual((record["error"], record["forks"]), ("its answer can't be read", {}))
+        self.assertEqual(self.head(other), head)
+        for tool in (self.far / "vps/bin").iterdir():
+            tool.unlink()
+        (self.far / "vps/bin").rmdir()
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.head(clone), head)
 
     def test_updates_off_pushes_nothing(self):
         clone = self.far_clone("vps")

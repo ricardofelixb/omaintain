@@ -1011,7 +1011,7 @@ def counted(forks: Dict[str, Any]) -> str:
     for result in forks.values():
         for copy in result.get("copies") or []:
             states[copy["state"]] = states.get(copy["state"], 0) + 1
-    parts = [(states[state], state.replace("-", " ")) for state in ("updated", "current", "left-alone", "failed") if state in states]
+    parts = [(states[state], state.replace("-", " ")) for state in COPY_STATES if state in states]
     if not parts:
         return "no copies of the forks"
     first = f"{parts[0][0]} {'copy' if parts[0][0] == 1 else 'copies'} {parts[0][1]}"
@@ -1084,24 +1084,37 @@ PUSH_TIMEOUT = 20 * 60  # seconds a listed machine has to update its copies
 def due(listed: List[str], heads_: Dict[str, Any], records: Dict[str, Any]) -> List[str]:
     """The machines listed that a run pushes to: none while no head is known; else each never reached, unreachable
     or failed the last time, a copy there included, or whose last push brought a fork to another head than its head
-    now. A copy left alone waits for the fork's next head."""
+    now. A copy left alone waits for the fork's next head. A record of another shape is a failed push."""
     if not heads_:
         return []
     found = []
     for target in listed:
         record = records.get(target)
-        got = record.get("forks") if isinstance(record, dict) and isinstance(record.get("forks"), dict) else {}
-        moved = any((got.get(slug) or {}).get("head") != head.get("head") for slug, head in heads_.items())
-        failed = any(copy.get("state") == "failed" for fork in got.values() for copy in _copies_of(fork))
-        if not isinstance(record, dict) or record.get("reached") is not True or record.get("error") or moved or failed:
+        if not isinstance(record, dict) or not well_formed(record.get("forks")):
+            found.append(target)
+            continue
+        got = record["forks"]
+        moved = any(slug not in got or got[slug]["head"] != head.get("head") for slug, head in heads_.items())
+        failed = any(copy["state"] == "failed" for fork in got.values() for copy in fork["copies"])
+        if record.get("reached") is not True or record.get("error") or moved or failed:
             found.append(target)
     return found
 
 
-def _copies_of(fork: Any) -> List[Dict[str, Any]]:
-    """A recorded fork's copies, as far as a machine's answer gave them."""
-    copies_ = fork.get("copies") if isinstance(fork, dict) else None
-    return [copy for copy in copies_ if isinstance(copy, dict)] if isinstance(copies_, list) else []
+COPY_STATES = ("updated", "current", "left-alone", "failed")
+
+
+def well_formed(forks: Any) -> bool:
+    """Whether forks another machine answered have the shape `engine/copies.py` prints, so reading them can't fail."""
+    def copy_ok(copy: Any) -> bool:
+        return (isinstance(copy, dict) and copy.get("state") in COPY_STATES
+                and all(isinstance(copy.get(key), str) for key in ("path", "kind", "reason"))
+                and (copy.get("command") is None or isinstance(copy.get("command"), str)))  # fmt: skip
+
+    return isinstance(forks, dict) and all(
+        isinstance(slug, str) and isinstance(fork, dict) and isinstance(fork.get("head"), str)
+        and isinstance(fork.get("copies"), list) and all(copy_ok(copy) for copy in fork["copies"])
+        for slug, fork in forks.items())  # fmt: skip
 
 
 def push(say: Callable[[str], object], warn: Callable[[str], None]) -> None:
@@ -1128,7 +1141,7 @@ def push_to(target: str, work: Dict[str, Any], say: Callable[[str], object], war
             results = json.loads(lines[0]) if lines else None
         except ValueError:
             pass
-    error = "" if isinstance(results, dict) and isinstance(results.get("forks"), dict) else (
+    error = "" if isinstance(results, dict) and well_formed(results.get("forks")) else (
         f"{github.last(out.strip())[:300] or 'no answer'}" if code else "its answer can't be read")
     reached = code != runner.UNREACHABLE
 
@@ -1136,7 +1149,7 @@ def push_to(target: str, work: Dict[str, Any], say: Callable[[str], object], war
         before = data["machines"].get(target)
         before = before if isinstance(before, dict) else {}
         held = {"at": at, "reached": reached, "error": "" if not reached else error,
-                "forks": results["forks"] if not error else before.get("forks") or {},
+                "forks": results["forks"] if not error else before["forks"] if well_formed(before.get("forks")) else {},
                 "lastReached": at if reached else before.get("lastReached")}
         if not reached:
             held["unreachableSince"] = before.get("unreachableSince") if before.get("reached") is False else at
