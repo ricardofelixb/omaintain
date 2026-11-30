@@ -241,6 +241,22 @@ class Search(CopiesCase):
         self.assertEqual(self.found(), {("me/app", str(path), "clone") for path in found})
         self.assertTrue(hidden)
 
+    def test_a_clone_with_remotes_for_two_switched_on_forks_is_a_copy_of_each(self):
+        two = self.base / "two.git"
+        self.git("clone", "-q", "--bare", str(self.origin), str(two), cwd=self.base)
+        clone = self.clone("Work/app", url="https://github.com/me/one.git")
+        self.git("remote", "add", "two", "https://github.com/me/two.git", cwd=clone)
+        self.git("config", f"url.{two}.insteadOf", "https://github.com/me/two.git", cwd=clone)
+        self.git("config", "branch.main.remote", "two", cwd=clone)
+        head = self.commit_to(two, "two.txt", "two\n")
+        found = copies.find([str(self.home / "Work")], ["me/one", "me/two"])
+        self.assertEqual(sorted((c["fork"], c["remotes"]) for c in found), [("me/one", ["origin"]), ("me/two", ["two"])])
+        tasks = [{"kind": "fork", "slug": slug, "branch": "main", "head": tip, "command": ""}
+                 for slug, tip in (("me/one", self.tip("main")), ("me/two", head))]  # fmt: skip
+        done = copies.run({"version": 1, "folders": [str(self.home / "Work")], "tasks": tasks})["forks"]
+        self.assertEqual([c["state"] for c in done["me/two"]["copies"]], ["updated"])
+        self.assertEqual(self.head(clone), head)
+
     def test_a_clone_inside_a_clone_is_not_looked_for(self):
         outer = self.clone("Work/app")
         self.clone("Work/app/vendor/app")
