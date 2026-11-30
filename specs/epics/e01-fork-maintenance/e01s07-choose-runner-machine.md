@@ -96,7 +96,10 @@ save): a save goes only to the runner its copy was opened for, and no switch or 
 or a reset given before a switch and arriving after it, sees another id and is refused, leaving the new choice, its
 copy and its runner's instructions alone. `runner use` and `instructions reset`
 remove those copies and the entry, so an editor left open across them saves to a file nothing watches or sends: it
-can change neither another runner's instructions nor this machine's. (The first design copied to the local override
+can change neither another runner's instructions nor this machine's. A digest beside the copy says which text of it
+the runner has, written at the fetch and after each save that arrived; `runner use` first puts an open copy that
+says something else, as after a save to an unreachable runner, in `$XDG_STATE_HOME/omarchy-fork-maintenance/unsent/`
+and names that file in its last line, so no edit is lost to a switch. (The first design copied to the local override
 path, which every editor shared; the second refreshed an open copy from the runner, which could write over a save.)
 
 #### ADDED: R5 Panel

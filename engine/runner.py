@@ -9,6 +9,7 @@ Every remote command goes through `run`, so that tests check the commands and th
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 from engine import agents, config, github, schedule, tailnet
@@ -97,6 +99,11 @@ def edit_dir() -> str:
     return os.path.join(config.state_dir(), "edit")
 
 
+def unsent_dir() -> str:
+    """Where an edit its runner did not get is kept when a machine is chosen, which removes the copies open."""
+    return os.path.join(config.state_dir(), "unsent")
+
+
 def panel() -> dict:
     try:
         with open(panel_path()) as f:
@@ -161,6 +168,43 @@ def save(target: str, opened: str = "") -> None:
         os.replace(temp, panel_path())
         if not opened:
             shutil.rmtree(edit_dir(), ignore_errors=True)
+
+
+def sent_mark(path: str) -> str:
+    """Beside a copy open for editing: the digest of the text of it that its runner has."""
+    return os.path.join(os.path.dirname(path), "sent")
+
+
+def mark_sent(path: str, text: bytes) -> None:
+    agents.write_private(sent_mark(path), hashlib.sha256(text).hexdigest())
+
+
+def choose(target: str) -> str:
+    """A new choice of a runner, saved. The copy open for editing goes with the others unless it says what its runner
+    does not have, as when the runner was unreachable or the choice came before the panel sent it: that text is put
+    in a folder of its own first, and its path returned; '' when nothing was left to send."""
+    with session():
+        old, path, kept = current(), editing(), ""
+        if path:
+            with open(path, "rb") as f:
+                text = f.read()
+            try:
+                with open(sent_mark(path)) as f:
+                    there = f.read()
+            except OSError:
+                there = ""
+            if hashlib.sha256(text).hexdigest() != there:
+                os.makedirs(unsent_dir(), mode=0o700, exist_ok=True)
+                name = f"{re.sub(r'[^A-Za-z0-9_.-]', '_', old)}-{time.strftime('%Y%m%d-%H%M%S')}-"
+                fd, kept = tempfile.mkstemp(prefix=name, suffix=".md", dir=unsent_dir())  # mode 0600
+                with os.fdopen(fd, "wb") as f:
+                    f.write(text)
+        save(target)
+        return kept
+
+
+def unsent(old: str, kept: str) -> str:
+    return f"; {old} did not get your edit of its instructions, kept in {kept}" if kept else ""
 
 
 def check(target: str) -> str:
@@ -276,16 +320,16 @@ def use(target: str, say: Callable[[str], None]) -> int:
     if target == tailnet.LOCAL:
         try:
             schedule.keep(config.enabled_slugs())
-            save(tailnet.LOCAL)
-        except (Error, schedule.Error, config.ConfigError) as error:
+            kept = unsent(old, choose(tailnet.LOCAL))
+        except (Error, schedule.Error, config.ConfigError, OSError) as error:
             print(github.redact(str(error)), file=sys.stderr)
             return 1
         if old == tailnet.LOCAL:
             say("this machine runs the maintenance")
         elif stop_there(old):
-            say(f"this machine runs the maintenance; {old}'s timer is stopped")
+            say(f"this machine runs the maintenance; {old}'s timer is stopped{kept}")
         else:
-            say(f"this machine runs the maintenance; {still_running(old)}")
+            say(f"this machine runs the maintenance; {still_running(old)}{kept}")
         return 0
     if not valid(target):
         print(f"{target!r} is not an ssh host", file=sys.stderr)
@@ -310,17 +354,18 @@ def use(target: str, say: Callable[[str], None]) -> int:
         say("stopped this machine's timer")
         left = ""
         if old not in (tailnet.LOCAL, target):
-            left = "" if stop_there(old) else still_running(old)
-            if not left:
+            if stop_there(old):
                 say(f"stopped {old}'s timer")
-        save(target)
-    except (Error, schedule.Error, config.ConfigError) as error:
+            else:
+                left = f"; {still_running(old)}"
+        left += unsent(old, choose(target))
+    except (Error, schedule.Error, config.ConfigError, OSError) as error:
         print(github.redact(str(error)), file=sys.stderr)
         return 1
     named = github.last(user.strip())
     user = named if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", named) else "<user>"
     refused = f"; run sudo loginctl enable-linger {user} there so its timer runs while you are logged out"
-    say(f"{target} runs the maintenance{refused if code and user else ''}{f'; {left}' if left else ''}")
+    say(f"{target} runs the maintenance{refused if code and user else ''}{left}")
     return 0
 
 
@@ -334,8 +379,8 @@ def call(target: str, args: List[str], data: Optional[bytes] = None, stream: boo
     if detach:
         engine = (
             'o=$(mktemp -d) || exit 1; systemd-run --user --collect --quiet --wait -p "StandardOutput=file:$o/out" '
-            f'-p "StandardError=file:$o/err" -- {engine}; s=$?; cat "$o/out" 2>/dev/null; cat "$o/err" >&2 2>/dev/null; '
-            'rm -rf "$o"; exit $s'
+            f'-p "StandardError=file:$o/err" -- {engine}; s=$?; cat "$o/out" 2>/dev/null; '
+            'cat "$o/err" >&2 2>/dev/null; rm -rf "$o"; exit $s'
         )
     else:
         engine = f"exec {engine}"
@@ -382,7 +427,9 @@ def pull_instructions(target: str) -> str:
         if not path:  # else another edit opened one meanwhile
             os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
             path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
-            agents.write_private(path, out.split("\n\n", 1)[1] if "\n\n" in out else "")
+            text = out.split("\n\n", 1)[1] if "\n\n" in out else ""
+            agents.write_private(path, text)
+            mark_sent(path, text.encode())
             save(target, path)
     return path
 
@@ -396,7 +443,11 @@ def send_edited(target: str, args: List[str]) -> int:
         if not path:
             raise Error(f"no instructions are open for {target}: choose Edit instructions again")
         with open(path, "rb") as f:
-            return forward(target, args, f.read())
+            text = f.read()
+        code = forward(target, args, text)
+        if not code:
+            mark_sent(path, text)
+        return code
 
 
 def reset_instructions(chosen: Tuple[str, str], args: List[str]) -> int:

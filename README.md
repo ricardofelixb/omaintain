@@ -230,9 +230,10 @@ there of another version is replaced first, so plugin updates reach it. An unrea
 back to that runner. Choosing "Edit instructions" again opens that same copy as it is, never written over, so no
 save to it is lost. This machine's own instructions are left as they are. Choosing a machine or resetting the
 instructions removes those copies: an editor still open on one saves to a file nothing reads, so choose "Edit
-instructions" again afterwards. A switch waits for a save that is on its way to the runner, and a reset
-that a switch overtook is refused. The
-bar badge of a remote runner is read when the panel opens and once per run interval.
+instructions" again afterwards. An edit its runner did not get, as when it was unreachable, is not removed with
+them: choosing a machine puts it under `$XDG_STATE_HOME/omarchy-fork-maintenance/unsent/` and says where. A switch
+waits for a save that is on its way to the runner, and a reset that a switch overtook is refused. The bar badge of a
+remote runner is read when the panel opens and once per run interval.
 
 ## Development
 

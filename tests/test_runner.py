@@ -538,6 +538,48 @@ class Instructions(RunnerCase):
         self.assertEqual(self.theirs(box).read_text(), "box's\n")
         self.assertEqual(self.panel(), {"runner": "box", "editing": str(new[0])})
 
+    def unsent(self):
+        """The edits kept because their runner did not get them, as {path: text}."""
+        folder = self.desk / "state/omarchy-fork-maintenance/unsent"
+        return {path: path.read_text() for path in folder.iterdir()} if folder.is_dir() else {}
+
+    def test_choosing_this_machine_keeps_an_edit_the_unreachable_runner_did_not_get(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")
+        self.editor_saves(opened, "edited while the vps is down\n")
+        self.down.add("vps")
+        self.assertEqual(self.panel_sends(), 2)
+        self.out = io.StringIO()
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertEqual(list(self.unsent().values()), ["edited while the vps is down\n"])
+        kept = next(iter(self.unsent()))
+        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
+        answer = self.out.getvalue().splitlines()[-1]  # the line the panel shows
+        self.assertIn(f"vps did not get your edit of its instructions, kept in {kept}", answer)
+        self.assertFalse(os.path.isdir(runner.edit_dir()))
+
+    def test_choosing_another_runner_keeps_an_edit_the_panel_had_not_sent_yet(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")
+        self.editor_saves(opened, "saved a moment before the switch\n")
+        box = self.machine("box")
+        self.out = io.StringIO()
+        self.assertEqual(self.use("box"), 0, self.err.getvalue())
+        self.assertEqual(list(self.unsent().values()), ["saved a moment before the switch\n"])
+        self.assertIn(str(next(iter(self.unsent()))), self.out.getvalue().splitlines()[-1])
+        self.assertFalse(self.theirs(box).exists())  # it is vps's text, and goes to no other machine
+        self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
+
+    def test_choosing_a_machine_removes_a_copy_whose_runner_has_what_it_says(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())  # opened and never changed
+        opened = self.edit()
+        self.editor_saves(opened, "theirs, edited\n")
+        self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
+        self.out = io.StringIO()
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertEqual(self.unsent(), {})
+        self.assertNotIn("edit", self.out.getvalue())
+        self.assertFalse(os.path.isdir(runner.edit_dir()))
+
     def test_a_new_runner_gets_this_machines_own_instructions_not_the_old_runners(self):
         Path(agents.user_instructions()).write_text("mine\n")
         self.edit_on("vps", self.vps, "theirs\n")
