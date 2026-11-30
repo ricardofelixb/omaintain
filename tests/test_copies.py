@@ -180,6 +180,17 @@ class Clones(CopiesCase):
         self.assertEqual((self.head(free), self.record(free)["state"]), (head, "updated"))
         self.assertEqual((free / "notes.txt").read_text(), "mine\n")
 
+    def test_an_ignored_file_the_fork_now_tracks_leaves_it_alone_and_keeps_the_file(self):
+        clone = self.clone("Work/app")
+        before = self.head(clone)
+        (clone / ".git/info/exclude").write_text("new.txt\n")
+        (clone / "new.txt").write_text("secret\n")
+        self.moved()  # adds a tracked new.txt, which a default fast-forward would write over the ignored one
+        self.update()
+        self.assertEqual((clone / "new.txt").read_text(), "secret\n")
+        self.assertEqual((self.head(clone), self.record(clone)["state"]), (before, "left-alone"))
+        self.assertIn("untracked", self.record(clone)["reason"])
+
     def test_a_copy_at_the_head_fetches_nothing(self):
         clone = self.clone("Work/app")
         self.break_fetch(clone)
@@ -315,6 +326,20 @@ class Plugins(CopiesCase):
         self.assertEqual((plugin / "README").read_text(), "mine\n")
         self.assertEqual(self.head(plugin), before)
         self.assertEqual((self.record(plugin)["state"], self.record(plugin)["reason"]), ("left-alone", "uncommitted changes"))
+
+    def test_a_plugin_with_an_ignored_file_the_fork_now_tracks_is_left_alone_before_omarchy_runs(self):
+        plugin = self.plugin()
+        before = self.head(plugin)
+        (plugin / ".git/info/exclude").write_text("new.txt\n")
+        (plugin / "new.txt").write_text("secret\n")
+        self.moved()  # Omarchy's fast-forward would write over it, and its rollback would then delete it
+        with mock.patch.dict(os.environ, {"OMARCHY_INVALID": "yes"}):
+            self.update()
+        self.assertEqual(self.omarchy_called(), [])
+        self.assertEqual((plugin / "new.txt").read_text(), "secret\n")
+        self.assertEqual(self.head(plugin), before)
+        self.assertEqual(self.record(plugin)["state"], "left-alone")
+        self.assertIn("new.txt", self.record(plugin)["reason"])
 
     def test_a_plugin_at_the_head_is_not_asked_to_update(self):
         self.plugin()
