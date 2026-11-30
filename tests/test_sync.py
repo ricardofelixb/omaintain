@@ -27,11 +27,20 @@ TOKEN = "ghp_" + "a1B2c3D4" * 5
 
 
 class FakeGh:
-    """GitHub as the engine meets it: the sync pull requests of one repo, backed by its bare origin."""
+    """GitHub as the engine meets it: the pull requests and check runs of one repo, backed by its bare origin."""
 
-    def __init__(self):
+    def __init__(self, case):
+        self.case = case
         self.prs = []  # the open ones
         self.merged = []  # when each merged one was, as GitHub prints it
+        self.runs = {}  # "status conclusion name" per check run, by commit
+        self.default_runs = ["in_progress null"]  # for a commit not in runs: CI is still going
+        self.statuses = {}  # "state context" per commit status, by commit
+        self.required = None  # the checks main's protection requires; None when it has no protection
+        self.workflows = 0  # how many workflows the repo has
+        self.workflow_states = []  # "state name" per workflow
+        self.pushes = []  # when GitHub's events say the sync branch was pushed, as it prints them
+        self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
         self.races = False  # another machine opens the PR first
         self.down = False
         self.notice = ""  # what gh prints after the URL, as on a gh that has news for its user
@@ -45,7 +54,7 @@ class FakeGh:
         if args[:2] == ("pr", "list") and args[args.index("--state") + 1] == "merged":
             return 0, json.dumps([{"mergedAt": at} for at in self.merged])
         if args[:2] == ("pr", "list"):
-            return 0, json.dumps([{"number": p["number"], "title": p["title"]} for p in self.prs])
+            return 0, json.dumps([self.listed(p) for p in self.prs])
         if args[:2] == ("pr", "create"):
             self.number += 1
             self.prs.append(
@@ -59,7 +68,62 @@ class FakeGh:
             if self.races:
                 return 1, "a pull request for branch already exists"
             return 0, f"https://github.com/{slug}/pull/{self.number}{self.notice}"
+        if args[:2] == ("pr", "edit"):
+            for pr in self.prs:
+                if pr["number"] == int(args[2]):
+                    pr["title"] = args[args.index("--title") + 1]
+            return 0, ""
+        if args[:2] == ("pr", "merge"):
+            return self.merge(args)
+        if args[0] == "api":
+            return self.api(args)
         return 1, f"unexpected gh {' '.join(args)}"
+
+    def listed(self, pr):
+        return {
+            "number": pr["number"],
+            "title": pr["title"],
+            "headRefOid": pr.get("oid") or self.case.tip(pr["head"]),
+            "baseRefName": pr["base"],
+            "isCrossRepository": pr["number"] in self.cross_repo,
+        }
+
+    def merge(self, args):
+        found = [p for p in self.prs if p["number"] == int(args[2])]
+        if not found:
+            return 1, f"Pull request #{args[2]} is already merged"
+        pr = found[0]
+        origin, git = self.case.origin, self.case.git
+        base, head = self.case.tip(pr["base"]), self.case.tip(pr["head"])
+        if "--match-head-commit" in args and args[args.index("--match-head-commit") + 1] != head:
+            return 1, "Head branch was modified. Review and try the merge again."
+        tree = git("rev-parse", f"{head}^{{tree}}", cwd=origin)
+        merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", f"Merge pull request #{pr['number']}", cwd=origin)
+        git("update-ref", f"refs/heads/{pr['base']}", merge, cwd=origin)
+        if "--delete-branch" in args:
+            git("update-ref", "-d", f"refs/heads/{pr['head']}", cwd=origin)
+        self.prs.remove(pr)
+        self.merged.append(self.case.clock.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        return 0, ""
+
+    def api(self, args):
+        endpoint = next(a for a in args if a.startswith("repos/"))
+        if "actions/workflows" in endpoint:
+            if args[args.index("--jq") + 1] == ".total_count":
+                return 0, str(self.workflows)
+            return 0, "\n".join(self.workflow_states)
+        if "/events" in endpoint:
+            return 0, "\n".join(self.pushes)
+        if endpoint.endswith("/protection/required_status_checks"):
+            if self.required is None:
+                return 1, "gh: Branch not protected (HTTP 404)"
+            return 0, "\n".join(self.required)
+        sha = endpoint.split("/commits/")[1].split("/")[0]
+        if endpoint.split("?")[0].endswith("/status"):
+            lines = self.statuses.get(sha, [])
+            return 0, "\n".join(lines if "--paginate" in args else lines[:30])  # a page holds 30
+        runs = self.runs.get(sha, self.default_runs)
+        return 0, "\n".join(f"{number} {run}" for number, run in enumerate(runs, 1))  # a later run has a higher id
 
 
 class SyncCase(unittest.TestCase):
@@ -83,7 +147,7 @@ class SyncCase(unittest.TestCase):
         self.cloned = []  # the slugs a remote was asked for
         self.listing = [repo_entry("me/app", "up/app")]
         self.account_calls = []
-        self.gh = FakeGh()
+        self.gh = FakeGh(self)
         for patch in (
             mock.patch.dict(os.environ, self.env),
             mock.patch.object(github, "gh", self.gh),
@@ -193,7 +257,7 @@ class Sync(SyncCase):
         self.said.clear()
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.refs(), len(self.creates()), len(self.gh.prs)), (before, 1, 1))
-        self.assertEqual(self.said, ["me/app: nothing to sync"])
+        self.assertEqual(self.said, ["me/app: sync PR #1 waits for its checks"])
 
     def test_a_fork_without_news_is_left_alone(self):
         self.assertEqual(self.run_forks(), [])
@@ -289,6 +353,19 @@ class Sync(SyncCase):
         with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears):
             self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.tip("sync/upstream"), self.creates()), (before, []))
+        self.assertIn("me/app: new upstream commits wait for the weekly sync", self.said)  # a PR now open holds its branch
+
+    def test_a_pr_that_appears_before_the_first_push_leaves_the_branch_to_it(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        prepare = sync.Job.prepare
+
+        def prepare_then_a_pr_appears(job):
+            prepare(job)
+            self.gh.prs.append({"number": 7, "head": "sync/upstream", "base": "main", "title": sync.TITLE, "oid": "0" * 40})
+
+        with mock.patch.object(sync.Job, "prepare", prepare_then_a_pr_appears), mock.patch.object(sync.Job, "merge"):
+            self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.has_branch("sync/upstream"), self.creates()), (False, []))
         self.assertIn("me/app: nothing to sync", self.said)
 
     def upstream_tip(self):
@@ -353,7 +430,13 @@ class Sync(SyncCase):
         self.commit_to(self.upstream, "a.txt", "1")
         self.gh.down = True
         before = self.refs()
-        self.assertEqual(self.run_forks(), ["me/app: gh pr list failed (exit 127): gh: command not found"])
+        self.assertEqual(
+            self.run_forks(),  # each step says what it couldn't read, once
+            [
+                "me/app: reading the workflows of me/app failed (exit 127): gh: command not found",
+                "me/app: gh pr list failed (exit 127): gh: command not found",
+            ],
+        )
         self.assertEqual(self.refs(), before)
 
     def test_gh_output_is_shown_without_tokens(self):
@@ -361,9 +444,9 @@ class Sync(SyncCase):
         down = lambda slug, *args, **kwargs: (1, f"HTTP 401 for {TOKEN}")  # noqa: E731
         with mock.patch.object(github, "gh", down):
             warnings = self.run_forks()
-        self.assertEqual(len(warnings), 1)
+        self.assertTrue(warnings)
         self.assertNotIn(TOKEN, " ".join(self.said + warnings))
-        self.assertIn("[redacted]", warnings[0])
+        self.assertTrue(all("[redacted]" in warning for warning in warnings), warnings)
 
     def test_a_fork_that_is_gone_from_the_account_or_has_no_parent_is_a_warning(self):
         config.set_enabled("me/gone", True)
@@ -477,7 +560,7 @@ class Entry(SyncCase):
         (self.base / "blocked").write_text("a file where the folder should go")
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "blocked/state")}):
             self.assertEqual(self.main("run"), 1)
-        self.assertTrue(self.out.getvalue().startswith("WARN me/app: can't prepare "), self.out.getvalue())
+        self.assertTrue(self.out.getvalue().startswith("WARN can't open "), self.out.getvalue())  # the run lock can't be taken
 
     def test_run_dry_run_changes_nothing(self):
         self.commit_to(self.upstream, "a.txt", "1")

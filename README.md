@@ -9,10 +9,20 @@ commits as a merge commit. You never clone or list anything yourself.
 
 - The widget shows a fork icon and how many forks are switched on.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
-- The PR is left open for you to merge. An open sync PR is never touched again, and a new one is opened only when
-  the last merged sync is at least 7 days old (UTC dates).
+- The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
+  branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
+  A new PR is opened only when the last merged sync is at least 7 days old (UTC dates).
+- A push restarts a PR's checks, so upstream's news go onto an open PR only once it has gone 7 days without a push;
+  the fork's own new commits go on at once.
+- A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.
 - If another machine opens the sync PR in the instant between the engine's last check and its push, that PR can receive
   the newer upstream commits; it is the same sync content and nothing is lost or overwritten.
+- GitHub keeps no push time for a branch, so the week is counted from the push event GitHub lists for it, else from
+  the first time this machine saw the branch at that commit: a PR first seen by a machine can hold upstream's news a
+  week more, never less.
+- A commit pushed to your default branch in the instant just before the merge is merged without its checks having run
+  on it, as on GitHub for any repo that doesn't require branches to be up to date; your CI runs on the default branch
+  afterwards.
 - A merge that conflicts is reported as a `WARN` line naming the files, and nothing is pushed.
 - The engine never force-pushes, never touches a branch other than `sync/upstream`, and never stores a token.
 
@@ -21,6 +31,7 @@ commits as a merge commit. You never clone or list anything yourself.
 - [`gh`](https://cli.github.com/) 2.81 or newer (older ones can't print `gh auth status --json`; the engine pushes through `gh auth git-credential`), signed in to
   github.com. If it isn't, the panel says so and its "Sign in to GitHub" button opens `gh auth login` in a terminal.
 - `git`
+- a systemd user session, for the schedule
 - `python3` 3.9 or newer (standard library only)
 
 ## Switching forks on
@@ -49,7 +60,18 @@ omarchy-fork-maintenance run --dry-run            # clone and merge, say what wo
 
 Each fork is cloned into a throwaway directory under `$XDG_STATE_HOME/omarchy-fork-maintenance/work/`, removed
 afterwards. Every output line starts with the fork's name; failures start with `WARN`, and the exit code is 1 when
-anything warned. There is no schedule yet: the engine runs only when you ask.
+anything warned. Only one run goes at a time on a machine; a second prints `another run is going`.
+
+## Schedule
+
+Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`, that runs the engine every
+6 hours (with `Persistent=true`, so a run missed while the machine slept happens at wake-up); switching the last one
+off removes it. The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
+`VERSION` differs. `journalctl --user -u omarchy-fork-maintenance` holds each run's lines.
+
+```sh
+omarchy-fork-maintenance schedule show --json   # {"installed", "active", "next", "version"}
+```
 
 ## Development
 

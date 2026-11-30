@@ -19,9 +19,13 @@ def config_dir() -> str:
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), NAME)
 
 
+def state_dir() -> str:
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), NAME)
+
+
 def work_dir() -> str:
     """Where a run's throwaway clones go."""
-    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), NAME, "work")
+    return os.path.join(state_dir(), "work")
 
 
 def path() -> str:
