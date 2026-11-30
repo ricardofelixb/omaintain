@@ -256,6 +256,14 @@ class Search(CopiesCase):
         done = copies.run({"version": 1, "folders": [str(self.home / "Work")], "tasks": tasks})["forks"]
         self.assertEqual([c["state"] for c in done["me/two"]["copies"]], ["updated"])
         self.assertEqual(self.head(clone), head)
+        # both forks move to the same commit: the second sees the folder the first already brought there
+        later = self.commit_to(two, "later.txt", "later\n")
+        self.git("push", "-q", str(self.origin), f"{later}:refs/heads/main", cwd=two)
+        tasks = [dict(task, head=later) for task in reversed(tasks)]
+        found = copies.find([str(self.home / "Work")], ["me/one", "me/two"])
+        done = copies.run({"version": 1, "folders": [], "tasks": tasks}, found=found)["forks"]
+        self.assertEqual([c["state"] for c in done["me/two"]["copies"]], ["updated"])
+        self.assertEqual([c["state"] for c in done["me/one"]["copies"]], ["current"])
 
     def test_a_clone_inside_a_clone_is_not_looked_for(self):
         outer = self.clone("Work/app")

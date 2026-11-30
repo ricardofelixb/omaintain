@@ -108,8 +108,9 @@ def search(folder: str) -> List[str]:
 
 
 def find(folders: List[str], slugs: List[str]) -> List[Dict[str, Any]]:
-    """The copies of the forks named: {"fork", "path", "kind", "remotes", "at"}, plugin copies first. A folder met
-    twice (a plugin linked to a clone) counts once, as a plugin copy."""
+    """The copies of the forks named: {"fork", "path", "kind", "remotes", "at"}, plugin copies first. A clone with
+    remotes for two of them is a copy of each. A folder met twice for a fork (a plugin linked to a clone) counts once
+    for it, as a plugin copy."""
     wanted = {slug.lower(): slug for slug in slugs}
     found: List[Dict[str, Any]] = []
     seen = set()
@@ -123,18 +124,19 @@ def find(folders: List[str], slugs: List[str]) -> List[Dict[str, Any]]:
         candidates += [(path, "clone") for path in search(folder)]
     for path, kind in candidates:
         real = os.path.realpath(path)
-        if real in seen or not os.path.isdir(os.path.join(path, ".git")):
+        if not os.path.isdir(os.path.join(path, ".git")):
             continue
         held = remotes(path)
         if kind == "plugin":
             held = {name: slug for name, slug in held.items() if name == "origin"}
-        forks = [wanted[slug] for slug in held.values() if slug in wanted]
-        if not forks:
-            continue
-        seen.add(real)
-        fork = forks[0]
-        names_ = [name for name, slug in held.items() if wanted.get(slug) == fork]
-        found.append({"fork": fork, "path": path, "kind": kind, "remotes": names_, "at": out(path, "rev-parse", "HEAD")})
+        at = ""
+        for fork in dict.fromkeys(wanted[slug] for slug in held.values() if slug in wanted):
+            if (real, fork) in seen:
+                continue
+            seen.add((real, fork))
+            at = at or out(path, "rev-parse", "HEAD")
+            names_ = [name for name, slug in held.items() if wanted.get(slug) == fork]
+            found.append({"fork": fork, "path": path, "kind": kind, "remotes": names_, "at": at})
     return found
 
 
@@ -275,17 +277,20 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
     if found is None:
         found = find(job["folders"], [task["slug"] for task in tasks])
     results: Dict[str, Any] = {"forks": {}}
+    moved: Dict[str, str] = {}  # where a folder that is a copy of two forks went when the first one updated it
     for task in tasks:
         slug, head, command = task["slug"], task["head"], task.get("command") or ""
         done = []
         for copy in (copy for copy in found if copy["fork"] == slug):
-            ran = None
-            if copy["at"] == head:
+            ran, real = None, os.path.realpath(copy["path"])
+            if moved.get(real, copy["at"]) == head:
                 state, reason = "current", ""
             elif copy["kind"] == "plugin":
                 state, reason = update_plugin(copy, task["branch"], head)
             else:
                 state, reason = update_clone(copy, task["branch"])
+            if state == "updated":
+                moved[real] = head
             if state == "updated" and command:
                 ran = run_command(command, copy["path"], slug, log)
             done.append({"path": copy["path"], "kind": copy["kind"], "state": state, "reason": reason, "command": ran})
