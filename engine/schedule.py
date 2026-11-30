@@ -13,6 +13,7 @@ import fcntl
 import os
 import shutil
 import tempfile
+import threading
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from engine import config, github
@@ -142,20 +143,51 @@ def installed() -> bool:
     return all(os.path.exists(os.path.join(unit_dir(), name)) for name in (SERVICE, TIMER))
 
 
+_held = threading.local()  # how deep this thread is in timer_lock, which may be asked for again inside itself
+
+
+@contextlib.contextmanager
+def timer_lock() -> Iterator[None]:
+    """Held across everything that reads the cadence and applies it to the timer, in every process: a refresh that
+    read the old hours can't write them over a change made meanwhile. Waits for its turn; asking again inside it
+    is free."""
+    depth = getattr(_held, "depth", 0)
+    if depth:
+        _held.depth = depth + 1
+        try:
+            yield
+        finally:
+            _held.depth -= 1
+        return
+    try:
+        os.makedirs(config.state_dir(), exist_ok=True)
+        lock = open(os.path.join(config.state_dir(), "timer.lock"), "a")
+    except OSError as error:
+        raise Error(f"can't open the timer lock in {config.state_dir()}: {error}") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _held.depth = 1
+        try:
+            yield
+        finally:
+            _held.depth = 0
+
+
 def keep(slugs: List[str]) -> None:
     """Bring the schedule in step with the switches: with any fork on, the engine's copy, the units and the started
     timer; with none, no timer and no units."""
-    if slugs:
-        install_copy()
-        write_units()
-        call("daemon-reload")
-        call("enable", "--now", TIMER)
-    elif installed():
-        call("disable", "--now", TIMER)
-        for name in (SERVICE, TIMER):
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(unit_dir(), name))
-        call("daemon-reload")
+    with timer_lock():
+        if slugs:
+            install_copy()
+            write_units()
+            call("daemon-reload")
+            call("enable", "--now", TIMER)
+        elif installed():
+            call("disable", "--now", TIMER)
+            for name in (SERVICE, TIMER):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(unit_dir(), name))
+            call("daemon-reload")
 
 
 def unapplied_path() -> str:
@@ -187,23 +219,25 @@ def apply_units() -> None:
 def retime() -> None:
     """The installed timer runs at the hours the config says now: rewritten, and restarted when it changed or an
     earlier change didn't take."""
-    if installed():
-        if write_units():
-            mark_unapplied()
-        if unapplied():
-            apply_units()
+    with timer_lock():
+        if installed():
+            if write_units():
+                mark_unapplied()
+            if unapplied():
+                apply_units()
 
 
 def refresh() -> None:
     """A newer engine than the installed copy brings the copy and the units up to date."""
-    if installed():
-        copied = install_copy()
-        if write_units():
-            mark_unapplied()
-        if unapplied():
-            apply_units()
-        elif copied:
-            call("daemon-reload")
+    with timer_lock():
+        if installed():
+            copied = install_copy()
+            if write_units():
+                mark_unapplied()
+            if unapplied():
+                apply_units()
+            elif copied:
+                call("daemon-reload")
 
 
 def show() -> Dict[str, Any]:

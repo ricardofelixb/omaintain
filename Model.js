@@ -152,3 +152,21 @@ function savedText(answer) {
   if (!chosen) return ""
   return "Saved: " + SETTINGS.map(function(row) { return row.name + " " + (chosen[row.name] ? "on" : "off") }).join(", ")
 }
+
+// The note of a finished change: any failure shows the engine's words (or a plain one when it said none), and only a
+// clean exit shows what was saved.
+function changeAnswer(exitCode, out, err) {
+  var words = String(err || "").trim()
+  if (exitCode !== 0 || words !== "") return { failed: true, note: words || "Could not save the change." }
+  try {
+    var answer = JSON.parse(String(out))
+    if (answer.settings) return { failed: false, note: savedText(answer) }
+    if (answer.syncEveryDays !== undefined)
+      return {
+        failed: false,
+        note: "Saved: sync every " + plural(answer.syncEveryDays, "day") + ", run every " + plural(answer.runEveryHours, "hour")
+      }
+  } catch (failure) {
+  }
+  return { failed: false, note: "" }
+}

@@ -27,6 +27,7 @@ Item {
     property bool cadenceFailed: false
     // Which control the change in flight came from, so that its answer shows beside that control.
     property bool cadenceChange: false
+    property var pending: ({ exit: null, out: null, err: null })
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -107,6 +108,7 @@ Item {
         if (!ready || settingProcess.running || switchProcess.running || listProcess.running)
             return ;
         cadenceChange = forCadence;
+        pending = ({ exit: null, out: null, err: null });
         if (forCadence) {
             cadenceNote = "";
             cadenceFailed = false;
@@ -116,6 +118,22 @@ Item {
         }
         settingProcess.command = [helperPath()].concat(command);
         settingProcess.running = true;
+    }
+
+    function settled(part, value) {
+        pending[part] = value;
+        if (pending.exit === null || pending.out === null || pending.err === null)
+            return ;
+        const answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
+        pending = ({ exit: null, out: null, err: null });
+        if (cadenceChange) {
+            cadenceNote = answer.note;
+            cadenceFailed = answer.failed;
+        } else {
+            settingNote = answer.note;
+            settingFailed = answer.failed;
+        }
+        Qt.callLater(function() { root.refresh(true) });
     }
 
     function setSetting(slug, name, on) {
@@ -242,38 +260,20 @@ Item {
 
         running: false
         command: []
+        // Exit and the two streams arrive in no fixed order: the answer is chosen once all three are in, and a
+        // failure (the exit code, or the engine's words on stderr) wins over the saved values on stdout.
         onExited: function(exitCode) {
-            const failed = exitCode !== 0 && String(settingErrors.text || "").trim() !== "";
-            if (root.cadenceChange) {
-                root.cadenceFailed = failed;
-                if (failed)
-                    root.cadenceNote = String(settingErrors.text).trim();
-            } else {
-                root.settingFailed = failed;
-                if (failed)
-                    root.settingNote = String(settingErrors.text).trim();
-            }
-            Qt.callLater(function() { root.refresh(true) });
+            root.settled("exit", exitCode);
         }
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: {
-                try {
-                    const answer = JSON.parse(String(text));
-                    if (answer.settings)
-                        root.settingNote = Model.savedText(answer);
-                    else if (answer.syncEveryDays !== undefined)
-                        root.cadenceNote = "Saved: sync every " + Model.plural(answer.syncEveryDays, "day") + ", run every " + Model.plural(answer.runEveryHours, "hour");
-                } catch (failure) {
-                }
-            }
+            onStreamFinished: root.settled("out", text)
         }
 
         stderr: StdioCollector {
-            id: settingErrors
-
             waitForEnd: true
+            onStreamFinished: root.settled("err", text)
         }
     }
 }

@@ -6,6 +6,7 @@ import datetime
 import io
 import json
 import sys
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -167,6 +168,52 @@ class Upgrade(SettingsCase):
             self.assertEqual(self.main("forks", "--json"), 0)
         self.assertEqual(json.loads(self.out.getvalue())["state"], "ok")
         self.assertIn("WARN schedule", self.err.getvalue())
+
+
+class Races(SettingsCase):
+    def test_a_refresh_that_read_the_old_hours_cannot_overwrite_a_cadence_change(self):
+        self.main("enable", "me/app")
+        entered, release = threading.Event(), threading.Event()
+        real, refresher = schedule.timer_text, []
+
+        def slow(hours=None):
+            text = real(hours)
+            if threading.current_thread() is refresher[0] and not entered.is_set():
+                entered.set()
+                release.wait(5)
+            return text
+
+        def refresh():
+            with redirect_stderr(io.StringIO()):
+                schedule.refresh()
+
+        with mock.patch.object(schedule, "timer_text", slow):
+            refresher.append(threading.Thread(target=refresh))
+            refresher[0].start()
+            self.assertTrue(entered.wait(5))
+            changer = threading.Thread(target=lambda: config_cadence(self.entry, "12"))
+            changer.start()
+            changer.join(0.5)  # it has to wait for the refresh
+            release.set()
+            refresher[0].join(5)
+            changer.join(5)
+        self.assertEqual(config.cadence()["runEveryHours"], 12)
+        self.assertIn("OnCalendar=*-*-* 00/12:00:00\n", self.timer())
+
+    def test_a_malformed_config_gets_the_commands_own_answer_not_a_traceback(self):
+        self.main("enable", "me/app")
+        self.config_file().write_text("{ not json")
+        self.assertEqual(self.main("status", "--json"), 0)
+        self.assertEqual(json.loads(self.out.getvalue())["state"], "error")
+        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 2)
+        self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
+        self.assertEqual(self.main("set", "me/app", "tags", "on"), 2)
+        self.assertEqual(self.main("forks", "--json"), 0)
+
+
+def config_cadence(entry, hours):
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        return entry.main(["set-cadence", "--run-hours", hours])
 
 
 class Cadence(SettingsCase):

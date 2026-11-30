@@ -133,12 +133,12 @@ def whole(text: Optional[str]) -> Optional[int]:
 def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
     """`set-cadence`: validated and saved, then the timer rewritten and restarted when its hours changed."""
     try:
-        config.set_cadence(whole(sync_days), whole(run_hours))
+        with schedule.timer_lock():  # the save and the timer's rewrite are one step against a refresh
+            config.set_cadence(whole(sync_days), whole(run_hours))
+            print(json.dumps(config.cadence()))
+            schedule.retime()
     except config.ConfigError as error:
         return refuse(str(error))
-    print(json.dumps(config.cadence()))
-    try:
-        schedule.retime()
     except schedule.Error as error:  # the values are saved; the timer is what to fix
         print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
         return 1
@@ -155,6 +155,8 @@ def upgrade() -> None:
         schedule.refresh()
     except schedule.Error as error:  # what was asked still gets its answer
         print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+    except config.ConfigError:
+        pass  # the command reads the config itself and says what is wrong with it
 
 
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
