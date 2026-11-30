@@ -176,11 +176,30 @@ def update_clone(copy: Dict[str, Any], branch: str) -> Tuple[str, str]:
         return "failed", "fetch failed"
     if git(path, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")[0]:
         return "left-alone", "has commits the fork lacks"
-    code, said = git(path, "merge", "--ff-only", "--quiet", "FETCH_HEAD")
+    code, said = git(path, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", "FETCH_HEAD")
     return ("updated", "") if code == 0 else ("left-alone", why(said) or "git refused the merge")
 
 
-def update_plugin(copy: Dict[str, Any], head: str) -> Tuple[str, str]:
+def in_the_way(path: str, target: str) -> str:
+    """The first untracked file, ignored ones too, that a fast-forward to `target` would write over or delete; ''
+    when none. Git's own fast-forward overwrites ignored files, and Omarchy's cannot be told not to."""
+    code, said = git(path, "diff", "--name-status", "--no-renames", "-z", "HEAD", target)
+    fields = said.split("\0") if code == 0 else []
+    pairs = list(zip(fields[::2], fields[1::2]))
+    gone = {name for status, name in pairs if status == "D"}
+    for name in (name for status, name in pairs if status == "A"):
+        if os.path.lexists(os.path.join(path, name)):
+            return name
+        parts = name.split("/")[:-1]
+        for depth in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:depth])
+            where = os.path.join(path, prefix)
+            if prefix not in gone and (os.path.islink(where) or os.path.lexists(where) and not os.path.isdir(where)):
+                return prefix
+    return ""
+
+
+def update_plugin(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, str]:
     """(state, reason) of a plugin copy after Omarchy's own update, judged by where its HEAD is: Omarchy's shell
     reload may fail where no shell runs, and the copy is updated all the same."""
     name = os.path.basename(copy["path"])
@@ -189,6 +208,11 @@ def update_plugin(copy: Dict[str, Any], head: str) -> Tuple[str, str]:
     # Omarchy rolls back a version that fails its validation with `reset --hard`, which would take the user's changes.
     if out(copy["path"], "status", "--porcelain", "--untracked-files=no"):
         return "left-alone", "uncommitted changes"
+    if git(copy["path"], "fetch", "--quiet", "--no-tags", "origin", branch)[0]:
+        return "failed", "fetch failed"
+    blocking = in_the_way(copy["path"], "FETCH_HEAD")
+    if blocking:
+        return "left-alone", f"untracked {blocking} would be overwritten"
     try:
         done = subprocess.run(["omarchy", "plugin", "update", name, "--yes"], stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=PLUGIN_TIMEOUT, check=False)  # fmt: skip
@@ -245,7 +269,7 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
             if copy["at"] == head:
                 state, reason = "current", ""
             elif copy["kind"] == "plugin":
-                state, reason = update_plugin(copy, head)
+                state, reason = update_plugin(copy, task["branch"], head)
             else:
                 state, reason = update_clone(copy, task["branch"])
             if state == "updated" and command:
