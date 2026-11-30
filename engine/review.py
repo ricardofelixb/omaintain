@@ -154,6 +154,19 @@ def wrap(cmd: str, done: str, slug: str, engine: str = ENTRY) -> str:
     return f"(\n{cmd}\n); echo $? > {shlex.quote(done)}; exec {shlex.quote(engine)} step {shlex.quote(slug)}"
 
 
+def summary() -> Dict[str, Any]:
+    """What status says of the review: its settings, and whose review instructions are in use."""
+    try:
+        held = config.review()
+    except config.ConfigError:
+        held = {"enabled": True, "rounds": config.DEFAULT_REVIEW_ROUNDS, "agent": {}}  # status reports the broken config
+    try:
+        whose = agents.instructions_in_use(review=True)[0]
+    except (OSError, ValueError):
+        whose = "user"
+    return {**held, "agent": held["agent"] or None, "instructions": whose}
+
+
 # -- files
 
 
