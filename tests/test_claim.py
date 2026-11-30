@@ -12,14 +12,15 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from copy import copy
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, github, review, seen, sync
-from support import load_entry
-from test_sync import SyncCase
+from engine import agents, config, github, review, seen, status, sync
+from support import listed, load_entry
+from test_sync import FakeGh, SyncCase
 
 UTC = datetime.timezone.utc
 FAR = datetime.datetime(2031, 1, 5, tzinfo=UTC)  # long after any commit these tests make
@@ -51,6 +52,30 @@ class ClaimCase(SyncCase):
         """The fork and upstream change the same line; returns upstream's tip."""
         self.commit_to(self.origin, "README", "the fork's line\n")
         return self.commit_to(self.upstream, "README", "their line\n")
+
+    def another_conflict(self):
+        other = copy(self)
+        other.base = self.base / "other"
+        other.base.mkdir()
+        other.build("main", "main")
+        other.conflict()
+        config.set_enabled("me/other", True)
+        self.listing.append(listed("me/other", "up/other"))
+        remote, gh, fake = github.remote_url, github.gh, FakeGh(other)
+        urls = {"me/other": str(other.origin), "up/other": str(other.upstream)}
+        for patch in (
+            mock.patch.object(github, "remote_url", lambda slug: urls[slug] if slug in urls else remote(slug)),
+            mock.patch.object(github, "gh", lambda slug, *a, **k: (fake if slug in urls else gh)(slug, *a, **k)),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def keep_agent_running(self):
+        """Use a real, harmless child so a later run can see the process start and exit."""
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.terminate)
+        return child
 
     def claimed_run(self):
         """A run that claims a conflict; returns (upstream's tip, the claim)."""
@@ -86,6 +111,23 @@ class ClaimCase(SyncCase):
 
 class Claim(ClaimCase):
     # -- the claim
+
+    def test_a_second_fork_waits_for_the_first_resolver_to_exit(self):
+        self.advance(0)
+        self.conflict()
+        self.another_conflict()
+        child = self.keep_agent_running()
+        with mock.patch.object(sync, "spawn", side_effect=[child, None]) as spawn:
+            self.assertEqual(self.run_forks(slugs=("me/other", "me/app")), [])
+            self.assertEqual([Path(c.kwargs["cwd"]).name for c in spawn.call_args_list], ["me-app"])
+            self.assertEqual(status.agent_of(self.report(), "me/other"), {"waiting": True})
+            self.assertEqual(self.run_forks(slugs=("me/other",)), [])
+            self.assertEqual(spawn.call_count, 1)
+            child.terminate()
+            child.wait()
+            self.assertEqual(self.run_forks(slugs=("me/app", "me/other")), [])
+            self.assertEqual([Path(c.kwargs["cwd"]).name for c in spawn.call_args_list], ["me-app", "me-other"])
+            self.assertFalse(status.agent_of(self.report(), "me/other").get("waiting"))
 
     def test_a_conflict_is_claimed_with_a_draft_pr_and_an_agent_is_started(self):
         theirs, claim = self.claimed_run()
@@ -494,6 +536,23 @@ class ReviewClaim(ClaimCase):
 
     def verdict(self, text):
         (self.agent_dir() / "me-app.verdict.md").write_text(text)
+
+    def test_a_reviewer_waits_for_a_resolver_on_another_fork(self):
+        self.claimed_run()
+        self.agent_pushes()
+        self.another_conflict()
+        config.set_review(enabled=False)
+        child = self.keep_agent_running()
+        with mock.patch.object(sync, "spawn", return_value=child) as spawn:
+            self.assertEqual(self.run_forks(slugs=("me/other",)), [])
+            self.assertEqual(self.run_forks(), [])
+            self.assertEqual(spawn.call_count, 1)
+            self.assertTrue(status.review_of("me/app")["waiting"])
+        child.terminate()
+        child.wait()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.loop()["phase"], "reviewing")
+        self.assertFalse(status.review_of("me/app").get("waiting"))
 
     def test_the_claim_says_review_on_and_the_resolver_is_told_to_leave_the_draft(self):
         _, claim = self.claimed_run()
