@@ -22,6 +22,7 @@ Item {
     property var report: null
     readonly property int badgeCount: Model.badgeTotal(report, forks)
     property bool runStarted: false
+    property bool detailedQueued: false
     readonly property int enabledCount: Model.enabledCount(forks)
 
     function reportPath() {
@@ -40,11 +41,18 @@ Item {
         refresh();
     }
 
-    // A listing in flight is already on its way to a fresh answer, so asking again waits for it. The bar's first
-    // listing is light; the panel asks for the state of each fork, which reads GitHub.
+    // The bar's first listing is light; the panel asks for the state of each fork, which reads GitHub. A detailed
+    // ask that finds a listing or a switch in flight waits for it and runs when it ends, as the light one's answer
+    // lacks that state.
     function refresh(detailed) {
-        if (!ready || listProcess.running || switchProcess.running)
+        if (!ready)
             return ;
+        if (listProcess.running || switchProcess.running) {
+            if (detailed)
+                detailedQueued = true;
+            return ;
+        }
+        detailedQueued = false;
         loading = true;
         listProcess.command = [helperPath(), detailed ? "status" : "forks", "--json"];
         listProcess.running = true;
@@ -130,6 +138,8 @@ Item {
         // stream ends and exit only clears the spinner.
         onExited: function(exitCode) {
             root.loading = false;
+            if (root.detailedQueued)
+                Qt.callLater(function() { root.refresh(true) });
         }
 
         stdout: StdioCollector {
@@ -153,7 +163,7 @@ Item {
             root.busySlug = "";
             if (exitCode !== 0)
                 root.error = String(switchErrors.text || "").trim() || "Could not change the switch.";
-            else
+            if (exitCode === 0 || root.detailedQueued)
                 Qt.callLater(function() { root.refresh(true) });
         }
 
