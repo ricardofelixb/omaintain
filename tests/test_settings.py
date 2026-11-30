@@ -1,0 +1,222 @@
+"""Each fork's settings choose what a run does with it; the cadence is one setting for all forks and moves the timer."""
+
+# pyright: basic
+
+import datetime
+import io
+import json
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import config, schedule
+from support import load_entry
+from test_sync import JAN_5, SyncCase
+
+TIMER = "omarchy-fork-maintenance.timer"
+
+
+class SettingsCase(SyncCase):
+    def setUp(self):
+        super().setUp()
+        self.entry = load_entry()
+        self.out, self.err = io.StringIO(), io.StringIO()
+        self.calls = []
+        patch = mock.patch.object(schedule, "systemctl", lambda *args: self.calls.append(args) or (0, ""))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def main(self, *argv):
+        self.out.truncate(0), self.out.seek(0), self.err.truncate(0), self.err.seek(0)
+        with redirect_stdout(self.out), redirect_stderr(self.err):
+            return self.entry.main(list(argv))
+
+    def config_file(self):
+        return self.base / "config/omarchy-fork-maintenance/config.json"
+
+    def timer(self):
+        return (self.base / "config/systemd/user" / TIMER).read_text()
+
+    def open_sync_pr(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        return self.tip("sync/upstream")
+
+    def status_fork(self):
+        self.main("status", "--json")
+        return next(f for f in json.loads(self.out.getvalue())["forks"] if f["slug"] == "me/app")
+
+
+class Settings(SettingsCase):
+    def test_a_fork_switched_on_for_the_first_time_syncs_and_merges_but_does_not_tag(self):
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False})
+
+    def test_a_config_without_settings_reads_as_the_defaults(self):
+        self.config_file().write_text(json.dumps({"version": 1, "forks": {"me/app": {"enabled": True}}}))
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False})
+        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
+
+    def test_what_was_chosen_is_kept_when_the_fork_is_switched_off_and_on(self):
+        self.assertEqual(self.main("set", "me/app", "tags", "on"), 0)
+        self.assertEqual(self.main("set", "me/app", "merge", "off"), 0)
+        config.set_enabled("me/app", False)
+        config.set_enabled("me/app", True)
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": False, "tags": True})
+
+    def test_set_answers_with_the_forks_settings(self):
+        self.assertEqual(self.main("set", "me/app", "sync", "off"), 0)
+        self.assertEqual(json.loads(self.out.getvalue()), {"slug": "me/app", "settings": {"sync": False, "merge": True, "tags": False}})
+
+    def test_set_refuses_what_it_does_not_know_with_one_line_and_exit_2(self):
+        for argv in (("me/app", "agent", "on"), ("me/app", "tags", "maybe"), ("me/other", "tags", "on")):
+            self.assertEqual(self.main("set", *argv), 2)
+            self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
+        self.assertEqual(config.settings("me/app"), {"sync": True, "merge": True, "tags": False})
+
+    def test_status_carries_the_settings_of_a_switched_on_fork(self):
+        self.main("set", "me/app", "tags", "on")
+        self.assertEqual(self.status_fork()["settings"], {"sync": True, "merge": True, "tags": True})
+
+    def test_with_sync_off_no_pr_is_opened_and_with_verbose_the_run_says_so(self):
+        self.main("set", "me/app", "sync", "off")
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.has_branch("sync/upstream"), self.creates()), (False, []))
+        self.assertNotIn("me/app: sync is off: upstream's news not merged", self.said)
+        self.assertEqual(self.run_forks(verbose=True), [])
+        self.assertIn("me/app: sync is off: upstream's news not merged", self.said)
+
+    def test_with_sync_off_an_open_pr_is_still_tended_but_gets_nothing_from_upstream(self):
+        head = self.open_sync_pr()
+        self.main("set", "me/app", "sync", "off")
+        mine = self.commit_to(self.origin, "mine.txt", "fork")
+        theirs = self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        parents = self.merge_parents("sync/upstream")
+        self.assertIn(mine, parents)
+        self.assertNotIn(theirs, self.git("rev-list", self.tip("sync/upstream"), cwd=self.origin).split())
+        self.assertNotEqual(self.tip("sync/upstream"), head)
+
+    def test_with_sync_off_sync_now_says_nothing_was_merged(self):
+        self.main("set", "me/app", "sync", "off")
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertFalse(self.has_branch("sync/upstream"))
+        self.assertIn("me/app: sync is off; nothing merged from upstream", self.said)
+
+    def test_with_merge_off_the_pr_stays_open_and_status_shows_it_as_ready(self):
+        head = self.open_sync_pr()
+        self.main("set", "me/app", "merge", "off")
+        self.assertEqual(self.status_fork()["pr"]["checks"], "pending")
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((len(self.gh.prs), [c for c in self.gh.calls if c[:2] == ("pr", "merge")]), (1, []))
+        self.assertEqual(self.status_fork()["pr"]["checks"], "ready")
+
+    def test_with_merge_on_status_shows_passed_and_the_pr_is_merged(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.status_fork()["pr"]["checks"], "passed")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.gh.prs, [])
+
+    def test_with_merge_off_failed_checks_are_still_a_warning_and_verbose_says_what_was_skipped(self):
+        head = self.open_sync_pr()
+        self.main("set", "me/app", "merge", "off")
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.run_forks(verbose=True), [])
+        self.assertIn("me/app: merge is off: sync PR #1 left for you to merge", self.said)
+        self.gh.runs[head] = ["completed failure CI"]
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: CI"])
+
+    def test_a_shorter_sync_cadence_makes_the_next_sync_due_sooner(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.gh.merged.append("2026-01-05T09:00:00Z")
+        self.clock = JAN_5 + datetime.timedelta(days=3)
+        self.assertEqual(self.run_forks(), [])
+        self.assertFalse(self.has_branch("sync/upstream"))
+        self.assertEqual(self.main("set-cadence", "--sync-days", "3"), 0)
+        self.assertEqual(self.run_forks(), [])
+        self.assertTrue(self.has_branch("sync/upstream"))
+
+
+class Cadence(SettingsCase):
+    def setUp(self):
+        super().setUp()
+        self.main("enable", "me/app")
+        self.calls.clear()
+
+    def test_the_timer_text_for_six_twenty_four_and_one_hours(self):
+        self.assertIn("OnCalendar=*-*-* 00/6:00:00\n", schedule.timer_text(6))
+        self.assertIn("OnCalendar=daily\n", schedule.timer_text(24))
+        self.assertIn("OnCalendar=*-*-* 00/1:00:00\n", schedule.timer_text(1))
+        self.assertIn("every 12 hours", schedule.timer_text(12))
+        self.assertIn("Persistent=true\n", schedule.timer_text(24))
+
+    def test_the_default_is_every_six_hours_and_every_seven_days(self):
+        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
+
+    def test_runs_every_twelve_hours_move_the_timer(self):
+        self.assertEqual(self.main("set-cadence", "--run-hours", "12"), 0)
+        self.assertIn("OnCalendar=*-*-* 00/12:00:00\n", self.timer())
+        self.assertEqual(self.calls, [("daemon-reload",), ("restart", TIMER)])
+        self.assertEqual(json.loads(self.out.getvalue()), {"syncEveryDays": 7, "runEveryHours": 12})
+        self.assertEqual(config.cadence()["runEveryHours"], 12)
+
+    def test_runs_every_day_are_daily(self):
+        self.assertEqual(self.main("set-cadence", "--run-hours", "24"), 0)
+        self.assertIn("OnCalendar=daily\n", self.timer())
+
+    def test_both_values_are_saved_together_and_a_run_with_the_same_hours_leaves_the_timer_be(self):
+        self.assertEqual(self.main("set-cadence", "--sync-days", "14", "--run-hours", "6"), 0)
+        self.assertEqual(config.cadence(), {"syncEveryDays": 14, "runEveryHours": 6})
+        self.assertEqual(self.calls, [])
+
+    def test_a_value_out_of_bounds_is_refused_with_one_line_and_nothing_is_saved(self):
+        for argv in (
+            ("--sync-days", "0"),
+            ("--sync-days", "31"),
+            ("--sync-days", "x"),
+            ("--run-hours", "5"),
+            ("--run-hours", "0"),
+            ("--run-hours", "25"),
+            ("--sync-days", "10", "--run-hours", "7"),
+        ):
+            self.assertEqual(self.main("set-cadence", *argv), 2, argv)
+            self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
+        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
+        self.assertEqual(self.calls, [])
+
+    def test_the_bounds_themselves_are_accepted(self):
+        for argv in (("--sync-days", "1"), ("--sync-days", "30"), ("--run-hours", "1"), ("--run-hours", "24")):
+            self.assertEqual(self.main("set-cadence", *argv), 0, argv)
+
+    def test_a_value_the_config_holds_wrong_reads_as_the_default(self):
+        data = json.loads(self.config_file().read_text())
+        self.config_file().write_text(json.dumps({**data, "syncEveryDays": 99, "runEveryHours": True}))
+        self.assertEqual(config.cadence(), {"syncEveryDays": 7, "runEveryHours": 6})
+
+    def test_with_no_timer_installed_the_values_are_saved_and_systemctl_is_not_asked(self):
+        self.main("disable", "me/app")
+        self.calls.clear()
+        self.assertEqual(self.main("set-cadence", "--run-hours", "8"), 0)
+        self.assertEqual((config.cadence()["runEveryHours"], self.calls), (8, []))
+
+    def test_a_timer_that_cannot_be_restarted_is_said_with_exit_1_after_the_values_are_saved(self):
+        with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom") if args[0] == "restart" else (0, "")):
+            self.assertEqual(self.main("set-cadence", "--run-hours", "3"), 1)
+        self.assertIn("WARN schedule", self.err.getvalue())
+        self.assertEqual(config.cadence()["runEveryHours"], 3)
+
+    def test_status_carries_the_cadence(self):
+        self.main("set-cadence", "--sync-days", "9")
+        self.main("status", "--json")
+        self.assertEqual(json.loads(self.out.getvalue())["cadence"], {"syncEveryDays": 9, "runEveryHours": 6})
+
+
+if __name__ == "__main__":
+    unittest.main()

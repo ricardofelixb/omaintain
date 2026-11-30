@@ -229,8 +229,8 @@ class SyncCase(unittest.TestCase):
     def refs(self):
         return self.git("for-each-ref", cwd=self.origin)
 
-    def run_forks(self, dry=False, slugs=("me/app",), now=False):
-        return sync.run_forks(list(slugs), dry, self.said.append, **({"force": True} if now else {}))
+    def run_forks(self, dry=False, slugs=("me/app",), now=False, verbose=False):
+        return sync.run_forks(list(slugs), dry, self.said.append, force=now, verbose=verbose)
 
     def report_path(self):
         return self.base / "state/omarchy-fork-maintenance/status.json"

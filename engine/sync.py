@@ -118,7 +118,7 @@ class Job:
         if self.settings[setting]:
             return False
         if self.verbose:
-            self.log(f"{setting} is off: {what} skipped")
+            self.log(f"{setting} is off: {what}")
         return True
 
     def warn(self, line: str) -> None:
@@ -180,7 +180,7 @@ class Job:
         if off and self.force:
             self.log("sync is off; nothing merged from upstream")
         elif off and self.verbose:
-            self.log("sync is off: upstream's news skipped")
+            self.log("sync is off: upstream's news not merged")
         news = int(self.must("rev-list", "--count", f"{base}..{theirs}"))
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
@@ -334,7 +334,7 @@ class Job:
             self.log(f"sync PR #{number} waits for its checks")
         elif not self.current(pr):
             self.log(f"sync PR #{number} waits: it lacks the newest commits of {self.base}")
-        elif self.skipped("merge", f"sync PR #{number} is left for you to merge"):
+        elif self.skipped("merge", f"sync PR #{number} left for you to merge"):
             return
         elif self.dry:
             self.log(f"would merge PR #{number}")
