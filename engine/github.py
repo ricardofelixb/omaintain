@@ -57,9 +57,9 @@ def account(*args: str, json_out: bool = False) -> Tuple[int, str]:
     return run("gh", *args, json_out=json_out)
 
 
-def gh(slug: str, *args: str) -> Tuple[int, str]:
+def gh(slug: str, *args: str, json_out: bool = False) -> Tuple[int, str]:
     """gh on one repo: GH_REPO names it for every command, `api` included."""
-    return run("gh", *args, env={"GH_REPO": slug})
+    return run("gh", *args, env={"GH_REPO": slug}, json_out=json_out)
 
 
 def remote_url(slug: str) -> str:

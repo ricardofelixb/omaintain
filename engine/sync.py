@@ -144,7 +144,7 @@ class Job:
     def due(self) -> bool:
         """Whether a sync is due: the fork's last one, the merge of its latest sync PR as GitHub has it, is
         SYNC_EVERY days old, or there was none."""
-        code, out = github.gh(self.fork.slug, "pr", "list", "--state", "merged", "--head", BRANCH, "--json", "mergedAt")
+        code, out = github.gh(self.fork.slug, "pr", "list", "--state", "merged", "--head", BRANCH, "--json", "mergedAt", json_out=True)
         try:
             merged = [datetime.datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")) for pr in json.loads(out)]
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -166,7 +166,7 @@ class Job:
 
     def prs(self) -> List[int]:
         """The numbers of the open sync PRs."""
-        code, out = github.gh(self.fork.slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", "number,title")
+        code, out = github.gh(self.fork.slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", "number,title", json_out=True)
         try:
             return [int(pr["number"]) for pr in json.loads(out)]
         except (ValueError, KeyError, TypeError):

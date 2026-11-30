@@ -38,7 +38,7 @@ class FakeGh:
         self.calls = []
         self.number = 0
 
-    def __call__(self, slug, *args):
+    def __call__(self, slug, *args, json_out=False):
         self.calls.append(args)
         if self.down:
             return 127, "gh: command not found"
@@ -358,7 +358,7 @@ class Sync(SyncCase):
 
     def test_gh_output_is_shown_without_tokens(self):
         self.commit_to(self.upstream, "a.txt", "1")
-        down = lambda slug, *args: (1, f"HTTP 401 for {TOKEN}")  # noqa: E731
+        down = lambda slug, *args, **kwargs: (1, f"HTTP 401 for {TOKEN}")  # noqa: E731
         with mock.patch.object(github, "gh", down):
             warnings = self.run_forks()
         self.assertEqual(len(warnings), 1)
@@ -392,6 +392,29 @@ class Sync(SyncCase):
         with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "", "GIT_COMMITTER_NAME": ""}):  # git refuses an empty one
             self.assertEqual(self.run_forks(), [])
         self.assertEqual(len(self.gh.prs), 1)
+
+
+class RealGh(unittest.TestCase):
+    """`gh` as a program on the PATH: a list that succeeded is its stdout, whatever it notices on stderr."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        bin_dir = Path(temp.name) / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text("#!/bin/sh\necho '[]'\necho 'A new release of gh is available' >&2\n")
+        gh.chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.job = sync.Job(sync.Fork("me/app", "up/app"), temp.name, False, lambda line: None, lambda line: None)
+
+    def test_no_open_sync_pr_is_none_even_when_gh_notices_something_on_stderr(self):
+        self.assertEqual(self.job.prs(), [])
+
+    def test_no_merged_sync_pr_is_due_even_when_gh_notices_something_on_stderr(self):
+        self.assertTrue(self.job.due())
 
 
 class Entry(SyncCase):
