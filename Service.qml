@@ -40,6 +40,8 @@ Item {
     property var listings: ({})
     property var listingQueue: []
     property string listingRunner: ""
+    // Bumped each time the listings are forgotten: an answer asked for before is not kept.
+    property int listingRound: 0
     // The skill folders are brought in step with the switch when the widget loads, which is also after a plugin
     // update, each time the panel opens and when another runner is chosen: by the first listing after, which says
     // whether the switch is on. Off takes back the copies still recorded here, as on brings them.
@@ -47,6 +49,9 @@ Item {
     property string skillsNext: ""
     // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
     property string changeTarget: ""
+    // Changes asked for while another command runs, run in order after it: a model then an effort picked fast both land.
+    property var changeQueue: []
+    property bool changing: false  // from its start to its answer: `running` turns true only once the process starts
     property var pending: ({ exit: null, out: null, err: null })
     property var listing: ({ exit: null, out: null, err: null })
     // The runner the listing and the switch in flight were asked of: an answer that arrives after another machine was
@@ -118,6 +123,7 @@ Item {
         message = "";
         error = "";
         forgetListings();
+        changeQueue = [];  // asked of the machine before
         refresh(true);
     }
 
@@ -151,6 +157,7 @@ Item {
         loading = false;
         if (listedRunner === runner)
             apply(answer.out, answer.err);
+        Qt.callLater(function() { root.nextChange() });
         if (detailedQueued)
             Qt.callLater(function() { root.refresh(true) });
     }
@@ -207,8 +214,19 @@ Item {
 
     // A change asks the engine, which checks it; its answer or its one-line reason is shown as it comes.
     function change(command, target) {
-        if (!ready || settingProcess.running || switchProcess.running || listProcess.running)
+        if (!ready)
             return ;
+        changeQueue = changeQueue.concat([{ command: command, target: target }]);
+        nextChange();
+    }
+
+    function nextChange() {
+        if (!ready || changeQueue.length === 0 || changing || settingProcess.running || switchProcess.running || listProcess.running)
+            return ;
+        changing = true;
+        const command = changeQueue[0].command;
+        const target = changeQueue[0].target;
+        changeQueue = changeQueue.slice(1);
         changeTarget = target;
         pending = ({ exit: null, out: null, err: null });
         note(target, { failed: false, note: "" });
@@ -222,10 +240,14 @@ Item {
             return ;
         const answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
         pending = ({ exit: null, out: null, err: null });
+        changing = false;
         note(changeTarget, answer);
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
-        Qt.callLater(function() { root.refresh(true) });
+        if (changeQueue.length > 0)
+            Qt.callLater(function() { root.nextChange() });  // the last one's answer is listed
+        else
+            Qt.callLater(function() { root.refresh(true) });
     }
 
     function note(target, answer) {
@@ -287,6 +309,7 @@ Item {
     function forgetListings() {
         listings = ({});
         listingQueue = [];
+        listingRound++;
     }
 
     // Each role's harness is listed once, one listing at a time.
@@ -308,6 +331,7 @@ Item {
         modelsProcess.preset = listingQueue[0];
         listingQueue = listingQueue.slice(1);
         listingRunner = runner;
+        modelsProcess.round = listingRound;
         modelsProcess.waiting = true;
         modelsProcess.command = [helperPath(), "models", "--json", modelsProcess.preset];
         modelsProcess.running = true;
@@ -609,6 +633,7 @@ Item {
                 root.error = String(switchErrors.text || "").trim() || "Could not change the switch.";
             if (exitCode === 0 || root.detailedQueued)
                 Qt.callLater(function() { root.refresh(true) });
+            Qt.callLater(function() { root.nextChange() });
         }
 
         stdout: StdioCollector {
@@ -682,6 +707,7 @@ Item {
         id: modelsProcess
 
         property string preset: ""
+        property int round: 0
         property bool waiting: false // until its answer is read, which may come after it exits
 
         running: false
@@ -691,7 +717,7 @@ Item {
         stdout: StdioCollector {
             waitForEnd: true
             onStreamFinished: {
-                if (root.listingRunner === root.runner && root.listings[modelsProcess.preset] === "listing") {
+                if (root.listingRunner === root.runner && modelsProcess.round === root.listingRound && root.listings[modelsProcess.preset] === "listing") {
                     var copy = Object.assign({}, root.listings);
                     copy[modelsProcess.preset] = Model.listingOf(text);
                     root.listings = copy;
