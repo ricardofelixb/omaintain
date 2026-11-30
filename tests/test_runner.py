@@ -149,7 +149,7 @@ class Use(RunnerCase):
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
         self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
         self.assertIn("sent this machine's config to vps", self.out.getvalue().splitlines())
-        self.assertEqual(self.main("set", "me/app", "merge", "off"), 0, self.err.getvalue())
+        self.assertEqual(self.main("set", "merge", "off"), 0, self.err.getvalue())
 
     def test_a_target_with_this_engine_already_is_not_said_to_get_a_copy(self):
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
@@ -277,16 +277,16 @@ class Forwarding(RunnerCase):
         self.out, self.err = io.StringIO(), io.StringIO()
 
     def test_a_panel_command_runs_on_the_runner(self):
-        self.assertEqual(self.main("set", "me/app", "tags", "on"), 0, self.err.getvalue())
+        self.assertEqual(self.main("set", "tags", "on"), 0, self.err.getvalue())
         self.assertEqual(json.loads(self.out.getvalue())["settings"]["tags"], True)
         held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
-        self.assertTrue(held["forks"]["me/app"]["tags"])
-        self.assertNotIn("tags", config.load()["forks"]["me/app"])  # this machine's config is untouched
+        self.assertTrue(held["settings"]["tags"])
+        self.assertNotIn("settings", config.load())  # this machine's config is untouched
         self.assertEqual(len(self.ssh_calls), 1)
 
     def test_every_argument_arrives_as_it_was_given(self):
         slug = "me/it's $(touch pwned) `id`"
-        self.assertEqual(self.main("set", slug, "sync", "off"), 2)
+        self.assertEqual(self.main("set", slug, "update-command", "make"), 2)
         self.assertEqual(self.err.getvalue().strip(), f"{slug} is not switched on yet; switch it on first")
         self.assertFalse(any(self.base.rglob("pwned")))
 
@@ -305,7 +305,7 @@ class Forwarding(RunnerCase):
     def test_an_older_engine_there_is_replaced_before_the_command_runs(self):
         engine = self.vps / ".local/share/omarchy-fork-maintenance"
         (engine / "VERSION").write_text("0.0.1\n")
-        self.assertEqual(self.main("set", "me/app", "merge", "off"), 0, self.err.getvalue())
+        self.assertEqual(self.main("set", "merge", "off"), 0, self.err.getvalue())
         self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
         self.assertEqual(len(self.ssh_calls), 3)  # refused as stale, copied, then run
         self.assertIn("tar -xf -", self.ssh_calls[1][1])
@@ -318,15 +318,15 @@ class Forwarding(RunnerCase):
 
     def test_a_runner_that_chose_a_runner_of_its_own_still_runs_what_it_is_sent(self):
         (self.vps / ".config/omarchy-fork-maintenance/panel.json").write_text('{"runner": "box"}\n')
-        self.assertEqual(self.main("set", "me/app", "tags", "on"), 0, self.err.getvalue())
+        self.assertEqual(self.main("set", "tags", "on"), 0, self.err.getvalue())
         held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
-        self.assertTrue(held["forks"]["me/app"]["tags"])
+        self.assertTrue(held["settings"]["tags"])
 
     def test_the_timer_runs_on_the_machine_it_is_on(self):
         start = schedule.service_text().split("ExecStart=", 1)[1].splitlines()[0]
         self.assertTrue(start.endswith(" --here run"), start)
-        self.assertEqual(self.main("--here", "set", "me/app", "tags", "on"), 0, self.err.getvalue())
-        self.assertTrue(config.load()["forks"]["me/app"]["tags"])  # this machine's, though vps is the runner
+        self.assertEqual(self.main("--here", "set", "tags", "on"), 0, self.err.getvalue())
+        self.assertTrue(config.load()["settings"]["tags"])  # this machine's, though vps is the runner
         self.assertEqual(self.ssh_calls, [])
 
     def test_the_machines_and_the_runner_choice_stay_here(self):

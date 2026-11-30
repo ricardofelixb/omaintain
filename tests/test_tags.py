@@ -18,7 +18,7 @@ from test_sync import UTC, SyncCase
 class Tags(SyncCase):
     def setUp(self):
         super().setUp()
-        config.set_setting("me/app", "tags", True)
+        config.set_setting("tags", True)
 
     def ready(self):
         self.gh.default_runs = ["completed success"]
@@ -40,7 +40,7 @@ class Tags(SyncCase):
         self.assertIn("me/app: tagged v2026.105.1", self.said)
 
     def test_a_fork_with_tags_off_gets_none(self):
-        config.set_setting("me/app", "tags", False)
+        config.set_setting("tags", False)
         self.ready()
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.tags(), [])
