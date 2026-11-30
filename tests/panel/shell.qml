@@ -100,9 +100,39 @@ ShellRoot {
     function() {
       expect(calls(), ["enable owner/pending", "enable saved", "status --json", "run --fork owner/pending --now", "status --json"],
         "sync now works after the enable is saved")
+      since = calls().length  // keep the saved enable in the stand-in engine's log
+      forks.refresh(true)
+      forks.setSetting("merge", false)
+      expect(forks.canSync("owner/pending"), false, "disable sync while the setting is queued behind a listing")
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls().slice(since), ["status --json", "set merge off", "merge saved", "status --json"],
+        "no run with a setting still queued")
+      expect(forks.canSync("owner/pending"), true, "allow sync once the setting saves")
+      since = calls().length
+      forks.setSetting("tags", false)
+      expect(forks.canSync("owner/pending"), false, "disable sync while the setting is saving")
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(forks.canSync("owner/pending"), false, "keep sync disabled when the setting fails")
+      forks.syncNow("owner/pending")
+      forks.setSetting("tags", false)
+    },
+    function() {
+      expect(calls().slice(since), ["set tags off", "status --json", "set tags off", "status --json"],
+        "no run while saving or after the failed save")
+      expect(forks.canSync("owner/pending"), true, "allow sync after the retry saves")
+      since = calls().length
+      forks.syncNow("owner/pending")
+    },
+    function() {
+      expect(calls().slice(since), ["run --fork owner/pending --now", "status --json"], "sync now works after the retry")
     },
   ]
   property int step: 0
+  property int since: 0
   property var shown: []  // each value the settings took since it was emptied
   property var shownForks: []
 
