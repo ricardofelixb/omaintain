@@ -32,7 +32,7 @@ tasks:
       ./omarchy-fork-maintenance copies --json | jq -e 'type == "array" and all(.[]; has("fork") and has("path") and (.kind == "plugin" or .kind == "clone"))'
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
   - id: 5
     description: Omarchy's plugin update still takes an id and --yes
@@ -40,5 +40,5 @@ tasks:
       if command -v omarchy >/dev/null; then omarchy plugin update --help | grep -q -- '\[id\] \[--yes\]'; fi
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [live] }
