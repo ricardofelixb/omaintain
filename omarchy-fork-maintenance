@@ -4,11 +4,13 @@ checks pass.
 
   omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
   omarchy-fork-maintenance enable|disable <slug>   switch a fork on or off; the first on starts the schedule
-  omarchy-fork-maintenance set <slug> <sync|merge|tags> <on|off>
+  omarchy-fork-maintenance set <slug> <sync|merge|tags|agent> <on|off>
                                                    choose what the maintenance does with a switched-on fork
   omarchy-fork-maintenance set-cadence [--sync-days N] [--run-hours H]
                                                    days between upstream syncs (1-30), hours between runs
                                                    (1, 2, 3, 4, 6, 8, 12, 24); moves the timer
+  omarchy-fork-maintenance set-agent <id> | set-agent --custom '<command>'
+  omarchy-fork-maintenance instructions show|edit|reset
   omarchy-fork-maintenance run [--dry-run] [--verbose] [--fork <slug> [--now]]
                                                    tend the switched-on forks (or the one named) now; --now
                                                    syncs that fork at once, whatever the week says
@@ -51,6 +53,12 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--fork", metavar="SLUG", help="tend only this fork")
     run.add_argument("--now", action="store_true", help="with --fork: sync it now, without waiting for the week")
     commands.add_parser("agents", allow_abbrev=False, help="the AI harnesses installed here").add_argument("--json", action="store_true")
+    agent = commands.add_parser("set-agent", allow_abbrev=False, help="choose the agent for all forks")
+    choice = agent.add_mutually_exclusive_group(required=True)
+    choice.add_argument("preset", nargs="?")
+    choice.add_argument("--custom", metavar="COMMAND")
+    instructions = commands.add_parser("instructions", allow_abbrev=False, help="manage the agent's instructions")
+    instructions.add_argument("action", choices=("show", "edit", "reset"))
     state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
     state.add_argument("--json", action="store_true", help="print the answer the panel reads")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
@@ -124,6 +132,42 @@ def choose(slug: str, name: str, value: str) -> int:
     return 0
 
 
+def choose_agent(preset: Optional[str], custom: Optional[str]) -> int:
+    """`set-agent`: a preset installed here or a custom command a run can start, answered with the agent's state."""
+    found = agents.installed()
+    try:
+        if custom is not None:
+            problem = agents.custom_problem(custom)
+            if problem:
+                return refuse(problem)
+            config.set_agent({"custom": custom})
+        else:
+            if preset not in {agent["id"] for agent in found}:
+                return refuse(f"the chosen agent {preset} is not installed")
+            config.set_agent({"preset": preset})
+    except (config.ConfigError, OSError) as error:
+        return refuse(str(error))
+    print(json.dumps(agents.summary(found)))
+    return 0
+
+
+def instructions(action: str) -> int:
+    """`instructions`: edit prints the user's file (a copy of the shipped one at first), reset removes it, show prints
+    whose is in use, where, and what it says."""
+    try:
+        if action == "edit":
+            print(agents.edit_instructions())
+        elif action == "reset":
+            agents.reset_instructions()
+        else:
+            source, path = agents.instructions_in_use()
+            print(f"{source}: {path}\n")
+            print(agents.instructions(), end="")
+    except (OSError, ValueError) as error:
+        return refuse(str(error))
+    return 0
+
+
 def whole(text: Optional[str]) -> Optional[int]:
     """A cadence value from the command line: None when absent."""
     if text is not None and not (text.isascii() and text.isdigit()):
@@ -146,7 +190,7 @@ def cadence(sync_days: Optional[str], run_hours: Optional[str]) -> int:
     return 0
 
 
-UPGRADES = ("forks", "status", "set", "set-cadence")  # what the panel runs, from its own checkout
+UPGRADES = ("forks", "status", "set", "set-cadence", "set-agent", "instructions")  # what the panel runs, from its own checkout
 
 
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
@@ -217,6 +261,7 @@ def run(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int
 def show_status(as_json: bool) -> int:
     answer = status.build(forks_answer(), sync.load_report())
     if as_json:
+        answer["agent"] = agents.summary(agents.installed())
         print(json.dumps(answer))
         return 0
     if answer["state"] != "ok":
@@ -252,6 +297,10 @@ def main(argv: List[str]) -> int:
         return choose(args.slug, args.setting, args.value)
     if args.command == "set-cadence":
         return cadence(args.sync_days, args.run_hours)
+    if args.command == "set-agent":
+        return choose_agent(args.preset, args.custom)
+    if args.command == "instructions":
+        return instructions(args.action)
     if args.command == "status":
         return show_status(args.json)
     if args.command == "agents":

@@ -5,7 +5,11 @@ agent works in a checkout of the fork the engine makes for it, not in one of the
 that checkout's config, so its `git push` and `gh` need nothing else. It is started through the user's login shell, so
 that a harness installed through mise, npm or the like is found as in a terminal, and detached from the run: under
 systemd in a unit of its own, which the service's end doesn't stop. The prompt is the facts of the conflict followed by
-the shipped instructions, prompts/fork-conflicts.md.
+the instructions: the user's own, fork-conflicts.md beside the config, else the shipped prompts/fork-conflicts.md.
+
+The agent is the one the user chose (`set-agent`), a preset or a custom command of their own, else the first installed
+preset. Each placeholder in a command is replaced by its value shell-quoted, a list of files by each one quoted: the
+values come from repos the user doesn't control.
 
 The flags are those of each harness's version on 2026-11-29; a harness that renames them breaks its preset until the
 table is updated."""
@@ -17,7 +21,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from engine import config, github
 
@@ -30,7 +34,7 @@ class Preset(NamedTuple):
     id: str
     name: str
     binary: str  # what the login shell finds it as
-    command: str  # {prompt} is the prompt file, shell-quoted
+    command: str  # {prompt} is the prompt file, shell-quoted; a custom command has the other PLACEHOLDERS too
 
 
 PRESETS = (  # the order they are tried in: the first installed one is the agent
@@ -40,6 +44,9 @@ PRESETS = (  # the order they are tried in: the first installed one is the agent
     Preset("agy", "Antigravity", "agy", 'agy -p --dangerously-skip-permissions "$(cat {prompt})"'),
     Preset("gemini", "Gemini", "gemini", 'gemini --yolo -p "$(cat {prompt})"'),
 )
+CUSTOM = "custom"  # the id of the user's own command
+PLACEHOLDERS = ("prompt", "checkout", "fork", "upstream", "branch", "pr", "files")
+PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}")  # ${NAME} is the shell's
 SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 
@@ -54,6 +61,7 @@ class Facts(NamedTuple):
     pr: Optional[int]
     checkout: str
     lacks_base: bool = False  # the branch lacks the fork's default branch's newest commits
+    parent: str = ""  # upstream's owner/repo
 
 
 def login_shell() -> str:
@@ -79,14 +87,133 @@ def first() -> Optional[Preset]:
     return next((p for p in PRESETS if p.id in found), None)
 
 
-def command(preset: Preset, prompt_path: str) -> str:
-    return preset.command.format(prompt=shlex.quote(prompt_path))
+def chosen() -> Optional[Preset]:
+    """The agent a run starts: the custom command, the chosen preset, else the first installed one; None when there is
+    none. An Error says why the chosen one can't start."""
+    choice = config.agent()
+    if CUSTOM in choice:
+        problem = custom_problem(choice[CUSTOM])
+        if problem:
+            raise Error(f"the custom agent command can't start: {problem}")
+        return Preset(CUSTOM, "the custom command", "", choice[CUSTOM])
+    if "preset" in choice:
+        found = {a["id"] for a in installed()}
+        preset = next((p for p in PRESETS if p.id == choice["preset"] and p.id in found), None)
+        if not preset:
+            raise Error(f"the chosen agent {choice['preset']} is not installed")
+        return preset
+    return first()
+
+
+def custom_problem(text: str) -> str:
+    """Why a custom command can't be the agent, '' when it can."""
+    if not text.strip():
+        return "the command is empty"
+    if len(text.splitlines()) != 1 or text != text.splitlines()[0] or "\0" in text:
+        return "the command must be one line without NULs"
+    names = PLACEHOLDER.findall(text)
+    unknown = [name for name in names if name not in PLACEHOLDERS]
+    if unknown:
+        return f"{{{unknown[0]}}} is not a placeholder; they are " + ", ".join(f"{{{name}}}" for name in PLACEHOLDERS)
+    if "prompt" not in names:
+        return "the command needs {prompt}, the prompt file"
+    return ""
+
+
+def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None) -> str:
+    """The agent's command line, each placeholder replaced by its value shell-quoted: {files} by each file quoted, a
+    value that isn't known by an empty argument."""
+    if preset.id != CUSTOM:
+        return preset.command.replace("{prompt}", shlex.quote(prompt_path))
+    values: Dict[str, Sequence[str]] = {"prompt": [prompt_path]}
+    if facts:
+        values.update(
+            checkout=[facts.checkout], fork=[facts.slug], upstream=[facts.parent], branch=[facts.branch],
+            pr=[str(facts.pr) if facts.pr else ""], files=facts.files,
+        )  # fmt: skip
+
+    # Quote only in a context we control. Putting shell-quoted data directly inside a user's double quotes
+    # (or backticks) can make metacharacters active again. The template sees only variable expansions.
+    bindings: Dict[str, str] = {}
+
+    def value(match: re.Match[str]) -> str:
+        name = match.group(1)
+        refs = []
+        for index, part in enumerate(values.get(name, [""])):
+            key = f"__ofm_{name}_{index}"
+            bindings[key] = shlex.quote(part)
+            refs.append(f'"${{{key}}}"')
+        return " ".join(refs)
+
+    text = PLACEHOLDER.sub(value, preset.command)
+    return "".join(f"{key}={word}; " for key, word in bindings.items()) + text
+
+
+def shipped_instructions() -> str:
+    """The shipped instructions, which the installed copy carries next to engine/."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", "fork-conflicts.md")
+
+
+def user_instructions() -> str:
+    return os.path.join(config.config_dir(), "fork-conflicts.md")
+
+
+def own_instructions() -> str:
+    """The user's instructions, '' when they have none: no file, or one with nothing in it. One that can't be read is
+    an OSError or a ValueError, not a reason to fall back on the shipped ones."""
+    try:
+        with open(user_instructions(), encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return ""
+    return text if text.strip() else ""
+
+
+def instructions_in_use() -> Tuple[str, str]:
+    """("user" | "shipped", the path of the instructions a run gives the agent)."""
+    return ("user", user_instructions()) if own_instructions() else ("shipped", shipped_instructions())
 
 
 def instructions() -> str:
-    """The shipped instructions, which the installed copy carries next to engine/."""
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", "fork-conflicts.md")) as f:
+    """The instructions a run gives the agent: the user's own, else the shipped ones."""
+    own = own_instructions()
+    if own:
+        return own
+    with open(shipped_instructions(), encoding="utf-8") as f:
         return f.read()
+
+
+def edit_instructions() -> str:
+    """The user's instructions file, a copy of the shipped one when they have none yet; returns where it is."""
+    path = user_instructions()
+    if not own_instructions():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copyfile(shipped_instructions(), path)
+    return path
+
+
+def reset_instructions() -> None:
+    """Back to the shipped instructions: the user's file is removed."""
+    try:
+        os.unlink(user_instructions())
+    except FileNotFoundError:
+        pass
+
+
+def summary(found: List[Dict[str, str]]) -> Dict[str, Any]:
+    """What status says of the agent: the choice a run makes (the first installed preset when the user made none),
+    the installed presets, and whose instructions are in use."""
+    try:
+        choice = config.agent()
+    except config.ConfigError:
+        choice = {}  # status already reports the broken config
+    if not choice and found:
+        choice = {"preset": found[0]["id"]}
+    try:
+        whose = instructions_in_use()[0]
+    except (OSError, ValueError):
+        whose = "user"  # there, but unreadable: a run says why
+    return {"chosen": choice or None, "installed": found, "instructions": whose}
 
 
 def prompt(facts: Facts, text: str) -> str:

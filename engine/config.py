@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 NAME = "omarchy-fork-maintenance"
 VERSION = 1
-SETTINGS = {"sync": True, "merge": True, "tags": False}  # what each fork does, until the user says otherwise
+SETTINGS = {"sync": True, "merge": True, "tags": False, "agent": True}  # what each fork does, until the user says otherwise
 SYNC_DAYS = (1, 30)  # the days between upstream syncs the user may choose
 RUN_HOURS = (1, 2, 3, 4, 6, 8, 12, 24)  # the hours between runs: each maps onto one OnCalendar expression
 DEFAULT_SYNC_DAYS = 7
@@ -109,7 +109,7 @@ def enabled_slugs() -> List[str]:
 
 
 def settings(slug: str) -> Dict[str, bool]:
-    """What a fork does: the three settings, the default for each the config doesn't hold."""
+    """What a fork does: its settings, the default for each the config doesn't hold."""
     entry = load()["forks"].get(slug)
     held = entry if isinstance(entry, dict) else {}
     return {name: held[name] if isinstance(held.get(name), bool) else default for name, default in SETTINGS.items()}
@@ -124,6 +124,25 @@ def cadence() -> Dict[str, int]:
         "syncEveryDays": days if days_ok else DEFAULT_SYNC_DAYS,
         "runEveryHours": hours if type(hours) is int and hours in RUN_HOURS else DEFAULT_RUN_HOURS,
     }
+
+
+def agent() -> Dict[str, str]:
+    """The agent the user chose for all forks: {"preset": id} or {"custom": command}; {} for none, or one the config
+    holds wrong, which leaves the first installed preset."""
+    held = load().get("agent")
+    if isinstance(held, dict) and len(held) == 1:
+        ((kind, value),) = held.items()
+        if kind in ("preset", "custom") and isinstance(value, str) and value:
+            return {kind: value}
+    return {}
+
+
+def set_agent(choice: Dict[str, str]) -> None:
+    """Save the agent's choice, checked by its caller, keeping everything else."""
+    with transaction():
+        data = load()
+        data["agent"] = choice
+        save(data)
 
 
 def save(data: Dict[str, Any]) -> None:

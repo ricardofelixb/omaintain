@@ -11,6 +11,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -18,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, sync
+from engine import agents, config, schedule, sync
 from support import ROOT, load_entry
 from test_sync import SyncCase
 
@@ -28,8 +29,7 @@ UTC = datetime.timezone.utc
 class Agents(SyncCase):
     def login_shell(self, *tools):
         """A login shell that finds only the given tools, as a user's would through mise, npm or the like."""
-        bin_dir = self.base / "bin"
-        bin_dir.mkdir(exist_ok=True)
+        bin_dir = Path(tempfile.mkdtemp(dir=self.base))
         for tool in tools:
             (bin_dir / tool).write_text("#!/bin/sh\n")
             (bin_dir / tool).chmod(0o755)
@@ -194,9 +194,11 @@ class Agents(SyncCase):
             agents.start("echo hi", str(self.base), str(self.base / "state" / "x.log"), {}, spawn=boom)
 
 
-class Choice(Agents):
+class Choice(SyncCase):
     """The agent the user chose, the custom command and the instructions they edited, as a run and the commands meet
     them."""
+
+    login_shell = Agents.login_shell
 
     def setUp(self):
         super().setUp()
@@ -204,6 +206,7 @@ class Choice(Agents):
         self.entry = load_entry()
         for patch in (
             mock.patch.object(sync, "spawn", lambda *a, **k: self.spawned.append((a, k))),
+            mock.patch.object(schedule, "systemctl", lambda *args: (0, "")),
             mock.patch.dict(os.environ, {"INVOCATION_ID": ""}),
         ):
             patch.start()
@@ -241,6 +244,7 @@ class Choice(Agents):
         self.login_shell("claude", "pi")
         self.assertEqual(self.main("set-agent", "pi"), 0, self.err)
         self.assertEqual(json.loads(self.base.joinpath("config/omarchy-fork-maintenance/config.json").read_text())["agent"], {"preset": "pi"})
+        self.assertEqual(json.loads(self.out)["chosen"], {"preset": "pi"})  # the panel's answer
         self.conflict()
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
@@ -287,7 +291,7 @@ class Choice(Agents):
 
     def test_the_custom_command_gets_each_placeholder_as_one_quoted_argument(self):
         self.login_shell()
-        names = ("$(touch pwned)", "a'b.md")
+        names = ('"quoted".md', "$(touch pwned)", "a'b.md")
         command = "my-job --task {prompt} --files {files} --fork {fork} --upstream {upstream} --branch {branch} --pr {pr} --in {checkout}"
         self.assertEqual(self.main("set-agent", "--custom", command), 0, self.err)
         self.conflict(*names)
@@ -313,11 +317,24 @@ class Choice(Agents):
     def test_a_placeholder_without_a_value_is_an_empty_argument(self):
         preset = agents.Preset("custom", "the custom command", "", "job {pr} {files}")
         facts = agents.Facts("me/app", "main", "main", "abc", [], "sync/upstream", None, "/c", parent="up/app")
-        self.assertEqual(agents.command(preset, "/p", facts), "job '' ")
+        shell = agents.command(preset._replace(command="printf '<%s>' {pr} {files}"), "/p", facts)
+        self.assertEqual(subprocess.check_output(["/bin/sh", "-c", shell], text=True), "<>")
 
     def test_shell_braces_that_are_no_placeholder_are_left_as_they_are(self):
         preset = agents.Preset("custom", "the custom command", "", "job {prompt} ${HOME} {a,b} { x; }")
-        self.assertEqual(agents.command(preset, "/p q"), "job '/p q' ${HOME} {a,b} { x; }")
+        self.assertTrue(agents.command(preset, "/p q").endswith('job "${__ofm_prompt_0}" ${HOME} {a,b} { x; }'))
+
+    def test_a_value_runs_nothing_whatever_quotes_the_user_put_around_it(self):
+        template = "printf '<%s>' {files} \"{files}\" \"$(printf %s {files})\" '{files}' {prompt}"
+        name = "$(touch pwned)`touch pwned2`"
+        facts = agents.Facts("me/app", "main", "main", "abc", [name], "sync/upstream", None, "/c")
+        shell = agents.command(agents.Preset("custom", "the custom command", "", template), "/p", facts)
+        here = self.base / "here"
+        here.mkdir()
+        out = subprocess.check_output(["/bin/sh", "-c", shell], cwd=here, text=True)
+        self.assertEqual(list(here.iterdir()), [])
+        self.assertTrue(out.startswith(f"<{name}>"), out)  # unquoted, as the README shows: one argument
+        self.assertIn(f"<{name}>", out[len(name) + 2 :])  # inside $( ) too
 
     # -- the instructions
 
