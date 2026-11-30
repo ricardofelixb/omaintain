@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sys
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -155,6 +156,24 @@ class Schedule(SyncCase):
         self.calls.clear()
         self.main("forks", "--json")
         self.assertEqual((self.calls, (self.copy / "engine/sync.py").read_text()), ([], "# edited\n"))
+
+    def test_a_listing_that_finds_a_run_going_leaves_a_waiter_that_updates_the_copy_after_it(self):
+        self.main("enable", "me/app")
+        (self.copy / "VERSION").write_text("0.0.1\n")
+        with mock.patch.object(self.entry.subprocess, "Popen") as popen, schedule.run_lock() as free:
+            self.assertTrue(free)
+            self.assertEqual(self.main("forks", "--json"), 0)  # a timer run holds the lock
+            self.assertEqual((self.copy / "VERSION").read_text(), "0.0.1\n")
+            command = popen.call_args.args[0]
+            self.assertEqual(command[2:], ["schedule", "refresh"])
+            waiter = threading.Thread(target=self.main, args=("schedule", "refresh"))
+            waiter.start()
+            waiter.join(0.5)
+            self.assertTrue(waiter.is_alive())  # it waits for the run
+            self.assertEqual((self.copy / "VERSION").read_text(), "0.0.1\n")
+        waiter.join(10)  # the run is over
+        self.assertFalse(waiter.is_alive())
+        self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
 
     def test_a_dry_run_changes_no_schedule(self):
         self.main("enable", "me/app")

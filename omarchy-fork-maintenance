@@ -7,6 +7,7 @@ checks pass.
   omarchy-fork-maintenance run [--dry-run] [--fork <slug>]
                                                    tend the switched-on forks (or the one named) now
   omarchy-fork-maintenance schedule show [--json]  whether the timer is installed and running, and its next run
+  omarchy-fork-maintenance schedule refresh        after any run, bring the timer's installed copy up to date
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -33,7 +35,9 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="clone and merge, but only say what would be pushed")
     run.add_argument("--fork", metavar="SLUG", help="tend only this fork")
     schedule_ = commands.add_parser("schedule", allow_abbrev=False, help="the timer that runs the engine")
-    show = schedule_.add_subparsers(dest="action", required=True).add_parser("show", allow_abbrev=False)
+    actions = schedule_.add_subparsers(dest="action", required=True)
+    show = actions.add_parser("show", allow_abbrev=False)
+    actions.add_parser("refresh", allow_abbrev=False, help="wait for any run, then update the installed copy")
     show.add_argument("--json", action="store_true", help="print the answer the panel reads")
     return top
 
@@ -105,14 +109,33 @@ def tend(dry: bool, only: Optional[str]) -> int:
 
 def refresh_schedule() -> None:
     """The panel runs the plugin's checkout, which a plugin update replaces, while the timer runs the installed copy,
-    which can't tell it is stale. So a listing from a newer checkout brings the copy and the units up to date, unless
-    a run is going; a failure is said on stderr and leaves the listing alone."""
+    which can't tell it is stale. So a listing from a newer checkout brings the copy and the units up to date. While a
+    run is going the copy can't be swapped, so a detached `schedule refresh` waits for the run to end and does it. A
+    failure is said on stderr and leaves the listing alone."""
     try:
         with schedule.run_lock() as free:
-            if free and config.enabled_slugs():
+            if not free:
+                subprocess.Popen(
+                    [sys.executable, os.path.realpath(__file__), "schedule", "refresh"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            elif config.enabled_slugs():
+                schedule.refresh()
+    except (schedule.Error, config.ConfigError, OSError) as error:
+        print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+
+
+def wait_and_refresh() -> int:
+    """`schedule refresh`: once no run is going, bring the installed copy and the units up to date."""
+    try:
+        with schedule.run_lock(wait=True):
+            if config.enabled_slugs():
                 schedule.refresh()
     except (schedule.Error, config.ConfigError) as error:
         print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def run(dry: bool, only: Optional[str]) -> int:
@@ -146,7 +169,7 @@ def main(argv: List[str]) -> int:
     if args.command == "run":
         return run(args.dry_run, args.fork)
     if args.command == "schedule":
-        return show_schedule(args.json)
+        return wait_and_refresh() if args.action == "refresh" else show_schedule(args.json)
     return switch(args.slug, args.command == "enable")
 
 

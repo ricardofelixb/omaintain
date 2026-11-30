@@ -179,8 +179,9 @@ def show() -> Dict[str, Any]:
 
 
 @contextlib.contextmanager
-def run_lock() -> Iterator[bool]:
-    """Held for the length of a run: False when another run on this machine holds it."""
+def run_lock(wait: bool = False) -> Iterator[bool]:
+    """Held for the length of a run: False when another run on this machine holds it, unless `wait` holds on until
+    that run is over."""
     try:
         os.makedirs(config.state_dir(), exist_ok=True)
         held = open(run_lock_path(), "a")
@@ -188,7 +189,7 @@ def run_lock() -> Iterator[bool]:
         raise Error(f"can't open {run_lock_path()}: {error}") from None
     with held:
         try:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(held, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except OSError:
             yield False
             return
