@@ -197,6 +197,70 @@ def set_review(enabled: Optional[bool] = None, rounds: Optional[int] = None, cho
         save(data)
 
 
+def updates() -> Dict[str, Any]:
+    """"Update my machines after a merge" and the folders with the user's clones, for all forks: {"enabled",
+    "folders"}, folders None for the default list."""
+    held = load().get("updates")
+    held = held if isinstance(held, dict) else {}
+    folders = held.get("folders")
+    ok = isinstance(folders, list) and all(isinstance(folder, str) and not folder_problem(folder) for folder in folders)
+    return {"enabled": held.get("enabled") is not False, "folders": folders if ok else None}
+
+
+def folder_problem(folder: str) -> str:
+    """Why a folder can't be searched for clones; '' when it can."""
+    if not (folder == "~" or folder.startswith(("~/", "/"))) or not folder.isprintable():
+        return f"{folder!r} is not a folder: give a path that starts with ~/ or /"
+    return ""
+
+
+UNSET = object()
+
+
+def set_updates(enabled: Optional[bool] = None, folders: Any = UNSET) -> None:
+    """Save the switch or the folders, keeping the rest; on and folders None are the defaults, saved as absent."""
+    if folders is not UNSET and folders is not None:
+        problem = next((folder_problem(folder) for folder in folders if folder_problem(folder)), "")
+        if problem or not folders:
+            raise ConfigError(problem or "name at least one folder, or default")
+    with transaction():
+        data = load()
+        held = dict(data["updates"]) if isinstance(data.get("updates"), dict) else {}
+        if enabled is True:
+            held.pop("enabled", None)
+        elif enabled is False:
+            held["enabled"] = False
+        if folders is None:
+            held.pop("folders", None)
+        elif folders is not UNSET:
+            held["folders"] = list(folders)
+        data["updates"] = held
+        save(data)
+
+
+def update_command(slug: str) -> str:
+    """The command run in each copy of the fork that updated; '' for none."""
+    entry = load()["forks"].get(slug)
+    command = entry.get("updateCommand") if isinstance(entry, dict) else None
+    return command if isinstance(command, str) else ""
+
+
+def set_update_command(slug: str, command: str) -> None:
+    """Save a fork's update command, one line; '' removes it."""
+    command = command.strip()
+    if not command.isprintable():
+        raise ConfigError("the update command is one line")
+    with transaction():
+        data = load()
+        if not isinstance(data["forks"].get(slug), dict):
+            raise ConfigError(f"{slug} is not switched on yet; switch it on first")
+        entry = {**data["forks"][slug], "updateCommand": command}
+        if not command:
+            del entry["updateCommand"]
+        data["forks"][slug] = entry
+        save(data)
+
+
 def set_agent(choice: Dict[str, str]) -> None:
     """Save the agent's choice, checked by its caller, keeping everything else."""
     with transaction():

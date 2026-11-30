@@ -161,7 +161,7 @@ function keepState(old, forks) {
     var before = known[fork.slug]
     if (fork.needsYou !== undefined || !fork.enabled || !before) return fork
     return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, agent: before.agent, review: before.review,
-                                       needsYou: before.needsYou })
+                                       needsYou: before.needsYou, copies: before.copies, updateCommand: before.updateCommand })
   })
 }
 
@@ -328,6 +328,61 @@ function savedText(answer) {
   return "Saved: " + SETTINGS.map(function(row) { return row.name + " " + (chosen[row.name] ? "on" : "off") }).join(", ")
 }
 
+// "Update my machines after a merge": what became of a fork's copies on the machine that runs the maintenance, at its
+// last update step. A copy left alone or a failed update command shows here, but needs no one: the fork is fine.
+var COPY_STATES = [["updated", "updated"], ["left-alone", "left alone"], ["failed", "failed"], ["current", "up to date"]]
+
+function copyList(fork) {
+  var held = fork && fork.enabled ? fork.copies : null
+  return held && Array.isArray(held.copies) ? held.copies.filter(function(copy) {
+    return copy && typeof copy.path === "string" && typeof copy.state === "string"
+  }) : []
+}
+
+// The card's line: "2 copies updated", "1 copy updated, 1 left alone"; empty for a fork with no copy.
+function copiesText(fork) {
+  var list = copyList(fork), parts = []
+  COPY_STATES.forEach(function(pair) {
+    var count = list.filter(function(copy) { return copy.state === pair[0] }).length
+    if (count === 0) return
+    parts.push((parts.length === 0 ? count + (count === 1 ? " copy " : " copies ") : count + " ") + pair[1])
+  })
+  return parts.join(", ")
+}
+
+function homePath(path, home) {
+  return home && (path === home || path.indexOf(home + "/") === 0) ? "~" + path.slice(home.length) : path
+}
+
+// Each copy's path, kind, state and reason, and how its update command went.
+function copyRows(fork, home) {
+  var words = {}
+  COPY_STATES.forEach(function(pair) { words[pair[0]] = pair[1] })
+  return copyList(fork).map(function(copy) {
+    var state = (words[copy.state] || copy.state) + (copy.reason ? ": " + String(copy.reason) : "")
+    var ran = copy.command === "ok" ? " · update command ran" : copy.command ? " · " + String(copy.command) : ""
+    return { text: homePath(copy.path, home) + " · " + (copy.kind === "plugin" ? "Omarchy plugin" : "clone") + " · " + state + ran }
+  })
+}
+
+// The folders searched for clones, as the engine said; the home folder is looked in one level down.
+function foldersText(updates) {
+  var searched = updates && Array.isArray(updates.searched) ? updates.searched : []
+  var names = searched.map(function(folder) { return folder === "~" ? "~ (one level)" : String(folder) })
+  return "Looks for your clones in " + (names.length > 0 ? names.join(", ") : "no folder")
+    + (updates && updates.folders ? "" : " (the usual places)")
+}
+
+// The folders as the text field holds them, comma separated; empty for the default list.
+function foldersField(updates) {
+  return updates && Array.isArray(updates.folders) ? updates.folders.join(", ") : ""
+}
+
+function foldersOf(text) {
+  var folders = String(text || "").split(",").map(function(folder) { return folder.trim() }).filter(function(folder) { return folder !== "" })
+  return folders.length > 0 ? folders : ["default"]
+}
+
 // The note of a finished change: any failure shows the engine's words (or a plain one when it said none), and only a
 // clean exit shows what was saved.
 function changeAnswer(exitCode, out, err) {
@@ -335,6 +390,10 @@ function changeAnswer(exitCode, out, err) {
   if (exitCode !== 0 || words !== "") return { failed: true, note: words || "Could not save the change." }
   try {
     var answer = JSON.parse(String(out))
+    if (answer.updateCommand !== undefined)
+      return { failed: false, note: answer.updateCommand ? "Saved: after an update, run " + answer.updateCommand : "Saved: nothing runs after an update" }
+    if (Array.isArray(answer.searched))
+      return { failed: false, note: "Saved: updates " + (answer.enabled ? "on" : "off") + ". " + foldersText(answer), updates: answer }
     if (answer.settings) return { failed: false, note: savedText(answer) }
     if (typeof answer.rounds === "number" && typeof answer.enabled === "boolean")
       return { failed: false, note: "Saved: review " + (answer.enabled ? "on, " + plural(answer.rounds, "round") : "off"), review: answer }

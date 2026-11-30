@@ -44,6 +44,8 @@ Panel {
 
   property bool resetConfirmOpen: false
   property bool resetReview: false  // the reset asked for is of the reviewer's instructions
+  property string copiesSlug: ""  // the fork whose copies are listed one by one
+  property bool foldersEditing: false
   property string findingsText: ""  // the review findings on show in their popup; empty while it is closed
 
   // A role's model and effort, under its harness: lists of what the harness offers, a typed model where it lists none,
@@ -435,6 +437,31 @@ Panel {
                 }
 
                 Button {
+                  visible: Model.copiesText(forkRow.modelData) !== ""
+                  text: Model.copiesText(forkRow.modelData)
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  tooltipText: "This fork's copies on the machine that runs the maintenance, at its last update"
+                  onClicked: root.copiesSlug = root.copiesSlug === forkRow.modelData.slug ? "" : forkRow.modelData.slug
+                }
+
+                Repeater {
+                  model: root.copiesSlug === forkRow.modelData.slug ? Model.copyRows(forkRow.modelData, Quickshell.env("HOME")) : []
+
+                  Text {
+                    required property var modelData
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: modelData.text
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    wrapMode: Text.WordWrap
+                  }
+                }
+
+                Button {
                   visible: forkRow.modelData.enabled && forkRow.modelData.needsYou !== undefined
                   text: forkRow.modelData.enabled ? Model.prText(forkRow.modelData.pr) : ""
                   foreground: root.foreground
@@ -504,6 +531,39 @@ Panel {
                         Layout.alignment: Qt.AlignVCenter
                         onToggled: forks.setSetting(forkRow.modelData.slug, settingRow.modelData.name, !settingRow.modelData.on)
                       }
+                    }
+                  }
+
+                  ColumnLayout {
+                    width: settingsCard.width
+                    spacing: Style.space(2)
+
+                    Text {
+                      textFormat: Text.PlainText
+                      text: "After an update, run"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      text: String(forkRow.modelData.updateCommand || "")
+                      placeholderText: "make install"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      onEditingFinished: if (text.trim() !== String(forkRow.modelData.updateCommand || "")) forks.setUpdateCommand(forkRow.modelData.slug, text)
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      Layout.fillWidth: true
+                      text: "Runs in each copy of this fork that updated, in its folder: a rebuild or a reinstall. Empty runs nothing."
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.WordWrap
                     }
                   }
 
@@ -630,6 +690,105 @@ Panel {
               width: cadenceSection.width
               text: forks.cadenceNote
               color: forks.cadenceFailed ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
+          Column {
+            id: updatesSection
+            visible: forks.status === "ok" && forks.enabledCount > 0 && forks.updates !== null
+            width: parent.width
+            spacing: Style.space(4)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Updates, for all forks"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            RowLayout {
+              width: updatesSection.width
+              spacing: Style.space(8)
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(1)
+
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: "Update my machines after a merge"
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  Layout.fillWidth: true
+                  text: "After each run, Omarchy plugins installed from a fork update, and clean clones on its default branch fast-forward; any other copy is left alone"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+              }
+
+              ToggleSwitch {
+                checked: !!forks.updates && forks.updates.enabled === true
+                foreground: root.foreground
+                Layout.alignment: Qt.AlignTop
+                onToggled: forks.setUpdates(!(forks.updates && forks.updates.enabled))
+              }
+            }
+
+            RowLayout {
+              width: updatesSection.width
+              spacing: Style.space(8)
+
+              Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: Model.foldersText(forks.updates)
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Button {
+                text: root.foldersEditing ? "Done" : "Change"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                tooltipText: "Folders with your clones, comma separated; empty restores the usual places"
+                Layout.alignment: Qt.AlignTop
+                onClicked: root.foldersEditing = !root.foldersEditing
+              }
+            }
+
+            TextField {
+              visible: root.foldersEditing
+              width: updatesSection.width
+              text: Model.foldersField(forks.updates)
+              placeholderText: "~/Work, /srv/code"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              onEditingFinished: if (text.trim() !== Model.foldersField(forks.updates)) forks.setFolders(text)
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: forks.updatesNote !== ""
+              width: updatesSection.width
+              text: forks.updatesNote
+              color: forks.updatesFailed ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap

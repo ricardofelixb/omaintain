@@ -1,0 +1,52 @@
+id: e03
+slug: machines-updated
+title: After a merge, the fork's copies on the user's machines update themselves
+status: planned
+scope: specs/epics/e03-machines-updated/scope.yaml
+updated: 2026-11-29
+goal: >-
+  Once a switched-on fork's default branch moves, its plugin copies and clean clones on the user's machines reach the
+  new head with no setup on a single Omarchy laptop, and machines without the plugin get it over SSH when listed.
+stack: >-
+  e03s01 stacks on e02s02; e03s02 stacks on e03s01; e01s09 (removal of the previous fork script) comes after e03s02.
+decisions:
+  - >-
+    Copies are found by remote URL (GitHub owner/repo, any URL form) - plugin copies in ~/.config/omarchy/plugins by
+    origin, clones by any remote - so nothing is listed by hand.
+  - >-
+    Clones are looked for in ~/Work (Omarchy's own work folder), the usual clone folders that exist (~/Projects,
+    ~/projects, ~/Code, ~/code, ~/src, ~/dev, ~/git, ~/repos) to three levels, and the home folder's direct children;
+    no whole-home scan. One setting replaces the list, for clones kept elsewhere.
+  - >-
+    Plugin copies update with `omarchy plugin update <id> --yes`, judged by HEAD afterwards so a shell reload that
+    can't run over ssh is not a failure; clones fast-forward only when on the default branch tracking the fork, with
+    no tracked changes and no operation in progress, and are never reset, stashed or rebased.
+  - >-
+    The run gates on the fork's head - a copy already at it costs no network - so the update step can run every run
+    and still react only to a moved branch, a merge by hand included.
+  - >-
+    engine/copies.py is standard library only, Python 3.9, free of engine imports, one versioned job in and results
+    out, so the runner streams the same file to a listed machine with `ssh … python3 -` and nothing is left there.
+  - >-
+    Plugin machines pull (when they read the runner's status) and machines without the plugin are pushed to, because
+    laptops usually run no SSH server and servers do.
+  - >-
+    The other machines list is objects (`{"target"}`) and the job has task kinds, so a later general updater adds a
+    field or a kind, not a transport.
+stories:
+  - id: e03s01
+    title: After a merge, the fork's copies on this machine update themselves
+    spec: e03s01-copies-update-here.md
+    bcps: 8
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e03s02
+    title: Other machines get the update too - plugin machines pull it, listed machines get it over SSH
+    spec: e03s02-other-machines.md
+    bcps: 8
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"

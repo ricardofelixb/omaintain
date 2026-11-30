@@ -129,6 +129,14 @@ class Schedule(SyncCase):
         self.main("enable", "me/two")
         self.assertEqual((self.copy / "engine/sync.py").read_text(), (ROOT / "engine/sync.py").read_text())
 
+    def test_a_copy_from_0_7_0_is_replaced_so_scheduled_runs_update_the_users_copies(self):
+        """0.7.0, model and effort per role, has no engine/copies.py: its runs never update the fork's copies."""
+        self.main("enable", "me/app")
+        (self.copy / "VERSION").write_text("0.7.0\n")
+        (self.copy / "engine/copies.py").unlink()
+        self.main("enable", "me/two")
+        self.assertTrue((self.copy / "engine/copies.py").exists())
+
     def test_the_same_version_leaves_the_copy_alone(self):
         self.main("enable", "me/app")
         (self.copy / "engine/sync.py").write_text("# edited\n")
