@@ -32,6 +32,7 @@ Item {
     // Which control the change in flight came from (setting, cadence or agent), so that its answer shows beside it.
     property string changeTarget: ""
     property var pending: ({ exit: null, out: null, err: null })
+    property var listing: ({ exit: null, out: null, err: null })
     // The last run's report, which the file watcher keeps current: the bar badge comes from it.
     property var report: null
     // The switches as the engine's config holds them, which the badge reads without a GitHub listing.
@@ -108,11 +109,26 @@ Item {
         }
         detailedQueued = false;
         loading = true;
+        listing = ({ exit: null, out: null, err: null });
         listProcess.command = [helperPath(), detailed ? "status" : "forks", "--json"];
         listProcess.running = true;
     }
 
-    function apply(raw) {
+    // Exit and the two streams arrive in no fixed order: the listing is applied once all three are in, so that an
+    // unreachable runner's words on stderr are there when stdout turns out empty.
+    function listed(part, value) {
+        listing[part] = value;
+        if (listing.exit === null || listing.out === null || listing.err === null)
+            return ;
+        const answer = listing;
+        listing = ({ exit: null, out: null, err: null });
+        loading = false;
+        apply(answer.out, answer.err);
+        if (detailedQueued)
+            Qt.callLater(function() { root.refresh(true) });
+    }
+
+    function apply(raw, err) {
         try {
             var data = JSON.parse(String(raw));
             if (typeof data.state !== "string" || !Array.isArray(data.forks))
@@ -130,7 +146,7 @@ Item {
             unreachable = false;
             error = "";
         } catch (failure) {
-            let words = String(listErrors.text || "").trim();
+            let words = String(err || "").trim();
             // An unreachable runner keeps its last answer on show, grayed, with since when.
             if (remote && Model.isUnreachable(words)) {
                 if (!unreachable)
@@ -424,23 +440,18 @@ Item {
 
         running: false
         command: []
-        // Exit and end-of-output arrive in no fixed order, so the answer is applied when its
-        // stream ends and exit only clears the spinner.
         onExited: function(exitCode) {
-            root.loading = false;
-            if (root.detailedQueued)
-                Qt.callLater(function() { root.refresh(true) });
+            root.listed("exit", exitCode);
         }
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: root.apply(text)
+            onStreamFinished: root.listed("out", text)
         }
 
         stderr: StdioCollector {
-            id: listErrors
-
             waitForEnd: true
+            onStreamFinished: root.listed("err", text)
         }
     }
 
@@ -459,7 +470,7 @@ Item {
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: if (text.trim() !== "") root.apply(text)
+            onStreamFinished: if (text.trim() !== "") root.apply(text, "")
         }
 
         stderr: StdioCollector {
