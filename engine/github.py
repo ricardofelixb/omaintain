@@ -6,7 +6,7 @@ import json
 import os
 import re
 import subprocess
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 TIMEOUT = 600  # seconds any one command may take
 # Both gh and git get the same account: the empty helper resets what the user's git config lists first.
@@ -73,17 +73,17 @@ def login() -> Tuple[str, str, str]:
     return ("ok", active[0], "") if active else ("logged-out", "", SIGN_IN)
 
 
-def fork_list(enabled: Sequence[str]) -> Dict[str, object]:
+def fork_list(enabled: Sequence[str]) -> Dict[str, Any]:
     """`forks --json`: the active login's own forks, sorted, each with whether the config switched it on."""
     state, who, message = login()
-    answer: Dict[str, object] = {"state": state, "login": who, "message": message, "forks": []}
+    answer: Dict[str, Any] = {"state": state, "login": who, "message": message, "forks": []}
     if state != "ok":
         return answer
     code, out = account("repo", "list", who, "--fork", "--limit", "1000", "--json", FIELDS)
     try:
         if code:
             raise ValueError(out)
-        found: List[Dict[str, object]] = []
+        found: List[Dict[str, Any]] = []
         for repo in json.loads(out):
             parent = repo.get("parent")
             branch = repo.get("defaultBranchRef")

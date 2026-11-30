@@ -3,11 +3,10 @@
 # pyright: basic
 
 import datetime
-import importlib.machinery
-import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,32 +15,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import config, github, sync
+from support import load_entry
+from support import listed as repo_entry
 
 UTC = datetime.timezone.utc
 JAN_5 = datetime.datetime(2026, 1, 5, 10, 0, tzinfo=UTC)
 TOKEN = "ghp_" + "a1B2c3D4" * 5
-
-
-def load_entry():
-    path = str(ROOT / "omarchy-fork-maintenance")
-    loader = importlib.machinery.SourceFileLoader("omarchy_fork_maintenance", path)
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
-
-
-def repo_entry(slug, parent, default="main", archived=False):
-    owner, _, name = parent.partition("/")
-    return {
-        "nameWithOwner": slug,
-        "parent": {"name": name, "owner": {"login": owner}},
-        "defaultBranchRef": {"name": default},
-        "isArchived": archived,
-    }
 
 
 class FakeGh:
@@ -123,7 +105,8 @@ class SyncCase(unittest.TestCase):
         """The fork's bare repo and its upstream's, both from one commit, with the given default branches."""
         self.upstream, self.origin = self.base / "upstream.git", self.base / "origin.git"
         for bare, branch in ((self.upstream, upstream_branch), (self.origin, fork_branch)):
-            subprocess.run(["rm", "-rf", str(bare), str(self.base / "seed")], check=True)
+            shutil.rmtree(bare, ignore_errors=True)
+            shutil.rmtree(self.base / "seed", ignore_errors=True)
             self.git("init", "-q", "--bare", "-b", branch, str(bare), cwd=self.base)
         seed = self.base / "seed"
         self.git("init", "-q", "-b", "main", str(seed), cwd=self.base)

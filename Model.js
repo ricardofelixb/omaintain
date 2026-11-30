@@ -31,8 +31,8 @@ function switchable(fork) {
   return !fork.archived || fork.enabled
 }
 
-// What the list says when it has nothing to show.
-function emptyText(state, message, loading) {
-  if (state === "ok") return loading ? "Reading your forks…" : "You have no forks on GitHub yet."
-  return message || (loading ? "Reading your forks…" : "")
+// What the list says when it has nothing to show; the engine's own message is shown apart.
+function emptyText(state, loading) {
+  if (loading) return "Reading your forks…"
+  return state === "ok" ? "You have no forks on GitHub yet." : ""
 }

@@ -221,7 +221,7 @@ Panel {
             textFormat: Text.PlainText
             visible: forks.forks.length === 0 || forks.status !== "ok"
             width: parent.width
-            text: Model.emptyText(forks.status, "", forks.loading)
+            text: Model.emptyText(forks.status, forks.loading)
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -235,7 +235,7 @@ Panel {
             bordered: true
             foreground: root.foreground
             fontFamily: root.fontFamily
-            enabled: forks.enabledCount > 0
+            enabled: forks.enabledCount > 0 && !forks.runStarted
             tooltipText: forks.enabledCount > 0 ? "Open the sync PRs of the forks that are switched on" : "Switch a fork on first"
             onClicked: forks.runNow()
           }

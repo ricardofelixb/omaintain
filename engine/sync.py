@@ -120,18 +120,24 @@ class Job:
             return self.log("nothing to sync")
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
-            if not self.is_ancestor(other, "HEAD"):
-                code, out = self.git("merge", "--no-ff", "-m", f"Merge {other}", other)
-                if code:
-                    files = self.git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
-                    self.git("merge", "--abort")
-                    if not files:
-                        raise Failed(f"git merge failed (exit {code}): {github.last(out)}")
-                    shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
-                    return self.warn(f"upstream conflicts with the fork in {shown}")
+            if not self.is_ancestor(other, "HEAD") and not self.merge_in(other):
+                return
         if self.rev("HEAD") != tip:
             self.push_branch()
         self.open_pr(news)
+
+    def merge_in(self, other: str) -> bool:
+        """Merge a ref in with a merge commit. False, after a warning naming the files and an abort, on a conflict."""
+        code, out = self.git("merge", "--no-ff", "-m", f"Merge {other}", other)
+        if code == 0:
+            return True
+        files = self.git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
+        self.git("merge", "--abort")
+        if not files:
+            raise Failed(f"git merge failed (exit {code}): {github.last(out)}")
+        shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+        self.warn(f"upstream conflicts with the fork in {shown}")
+        return False
 
     def due(self) -> bool:
         """Whether a sync is due: the fork's last one, the merge of its latest sync PR as GitHub has it, is
@@ -206,7 +212,7 @@ def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object]) -> List
         for slug in slugs:
             warn(f"{slug}: {answer['message']}")
         return warnings
-    listed = {str(f["slug"]): f for f in answer["forks"]}  # type: ignore[attr-defined]
+    listed = {str(f["slug"]): f for f in answer["forks"]}
     root = config.work_dir()
     os.makedirs(root, exist_ok=True)
     clear_stale(root)
@@ -214,14 +220,14 @@ def run_forks(slugs: List[str], dry: bool, say: Callable[[str], object]) -> List
         entry = listed.get(slug)
         if not SLUG.match(slug) or not entry:
             warn(f"{slug}: not one of the forks of {answer['login']}")
-        elif entry["archived"]:  # type: ignore[index]
+        elif entry["archived"]:
             tell(f"{slug}: archived, left alone")
-        elif not entry["parent"]:  # type: ignore[index]
+        elif not entry["parent"]:
             warn(f"{slug}: its upstream is unknown (no parent on GitHub)")
         else:
             try:
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
-                    Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn).tend()  # type: ignore[index]
+                    Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn).tend()
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run
                 warn(f"{slug}: {type(error).__name__}: {error}")
     return warnings

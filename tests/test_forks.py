@@ -2,8 +2,6 @@
 
 # pyright: basic
 
-import importlib.machinery
-import importlib.util
 import io
 import json
 import os
@@ -14,31 +12,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import config, github
+from support import listed, load_entry
 
 TOKEN = "github_pat_" + "x9Y8z7W6" * 4
 HOST = {"state": "success", "active": True, "host": "github.com", "login": "me"}
-
-
-def load_entry():
-    path = str(ROOT / "omarchy-fork-maintenance")
-    loader = importlib.machinery.SourceFileLoader("omarchy_fork_maintenance", path)
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
-
-
-def listed(slug, parent, default="main", archived=False):
-    owner, _, name = parent.partition("/")
-    return {
-        "nameWithOwner": slug,
-        "parent": {"name": name, "owner": {"login": owner}},
-        "defaultBranchRef": {"name": default},
-        "isArchived": archived,
-    }
 
 
 class Forks(unittest.TestCase):
