@@ -29,11 +29,13 @@ import json
 import os
 import re
 import shutil
+import socket
+import subprocess
 import tempfile
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from engine import config, github, seen, tags
+from engine import agents, config, github, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
@@ -44,6 +46,9 @@ SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
 GRACE = 900  # seconds a commit may go without check runs before having none counts as passing
 OFF = {"disabled_fork", "disabled_inactivity"}  # a workflow's states when GitHub turned it off
+CLA = re.compile(r"\bcla\b", re.IGNORECASE)  # the CLA check, which fails over 100 commits and means nothing to a fork
+CLAIM = "Claim: an agent resolves the conflicts with upstream "  # the subject of the commit that hands a conflict to an agent
+CLAIM_WAIT = 6 * 3600  # seconds an agent has to push its merge onto its claim
 STALE = 24 * 3600  # seconds after which a clone left by a killed run is removed
 NOBODY = {
     "GIT_AUTHOR_NAME": "omarchy-fork-maintenance",
@@ -51,6 +56,11 @@ NOBODY = {
     "GIT_COMMITTER_NAME": "omarchy-fork-maintenance",
     "GIT_COMMITTER_EMAIL": "omarchy-fork-maintenance@users.noreply.github.com",
 }  # for a machine whose git has no identity: the merge commit needs one
+
+
+def spawn(*args: Any, **kwargs: Any) -> Any:
+    """How the agent is started; tests replace it."""
+    return subprocess.Popen(*args, **kwargs)
 
 
 class Fork(NamedTuple):
@@ -109,6 +119,7 @@ class Job:
         self.theirs = ""  # upstream's
         self.identity: Dict[str, str] = {}
         self.required_checks: Optional[Set[str]] = None  # read once, when first needed
+        self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
 
     def log(self, line: str) -> None:
         self.say(f"{self.fork.slug}: {line}")
@@ -188,19 +199,24 @@ class Job:
         if not open_pr and (off or not news or not (self.force or self.due())):  # a branch left by a closed PR waits too
             return self.log("nothing to sync")
         held = open_pr and not self.force and self.held(tip)  # only an open PR has checks to keep
+        claim = live and bool(self.claimed(tip))  # an agent is to merge on this branch
         self.must("checkout", "-q", "-B", BRANCH, mine if live else base)
         for other in (base, theirs):  # the fork's own commits since the branch was cut first, then upstream's
             if off and other == theirs:
                 break
-            if held and other == theirs:  # a branch pushed within the week keeps its checks
+            if held and other == theirs and not claim:  # a branch pushed within the week keeps its checks
                 if news and not self.is_ancestor(theirs, "HEAD"):
                     self.log("new upstream commits wait for the weekly sync")
-                break
-            if not self.is_ancestor(other, "HEAD") and not self.merge_in(other):
-                return
+                break  # a claim is still merged with upstream here, to see whether its conflicts hold
+            if not self.is_ancestor(other, "HEAD"):
+                files = self.merge_in(other)
+                if files:
+                    return self.resolve(tip if live else self.rev(base), files, news, held)
         if self.rev("HEAD") != tip:
             if not live and self.prs():  # another machine opened its PR since the first look: its branch stays as it is
                 return self.log("nothing to sync")
+            if claim and held:  # the fork's own commits don't go on top of a claim: it stays as it is for its agent
+                return self.log("an agent resolves the upstream sync conflicts")
             self.push_branch(base if held else "")
         if news and not off:
             self.open_pr(news)
@@ -241,18 +257,104 @@ class Job:
         except OSError as error:
             self.warn(f"can't note when {BRANCH} was pushed: {error}")
 
-    def merge_in(self, other: str) -> bool:
-        """Merge a ref in with a merge commit. False, after a warning naming the files and an abort, on a conflict."""
+    def merge_in(self, other: str) -> List[str]:
+        """Merge a ref in with a merge commit. The conflicting files, after an abort, on a conflict."""
         code, out = self.git("merge", "--no-ff", "-m", f"Merge {other}", other)
         if code == 0:
-            return True
+            return []
         files = self.git("diff", "--name-only", "--diff-filter=U")[1].splitlines()
         self.git("merge", "--abort")
         if not files:
             raise Failed(f"git merge failed (exit {code}): {github.last(out)}")
+        return files
+
+    def resolve(self, parent: str, files: List[str], news: int, held: bool) -> None:
+        """Upstream and the fork changed the same lines: an agent merges them. The machine whose claim commit, on top of
+        parent, lands on sync/upstream first opens the PR as a draft and starts the agent; later runs wait for it.
+        Within the week since the branch was pushed nothing is claimed anew: a claim older than CLAIM_WAIT is a
+        warning, and stays one while upstream hasn't moved; after the week a new upstream commit claims again."""
+        theirs = self.rev(f"upstream/{self.theirs}")
         shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
-        self.warn(f"upstream conflicts with the fork in {shown}")
-        return False
+        tip = self.rev(f"origin/{BRANCH}")
+        claimed = self.claimed(tip)
+        young = bool(claimed) and now().timestamp() - claimed[1] < CLAIM_WAIT  # type: ignore[index]
+        if claimed and (young or held or claimed[0] == theirs):  # its agent may still be merging an older upstream
+            listed = self.prs()
+            pr = f" (PR #{listed[0].number})" if listed else ""
+            self.track(listed[0].number if listed else None, tip, claimed[1], True)
+            if young:
+                self.log(f"an agent resolves the upstream sync conflicts{pr}")
+            elif not listed:
+                self.log(f"the sync PR was closed: upstream sync conflicts in {shown} wait for the next sync")
+            else:
+                self.warn(f"upstream sync conflicts in {shown}: the agent didn't resolve them{pr}")
+            return
+        if held:
+            return self.log(f"upstream sync conflicts in {shown} wait for the weekly sync")
+        preset = agents.first()
+        if not preset:
+            return self.warn(f"upstream sync conflicts in {shown}: no agent is installed to resolve them")
+        if self.dry:
+            return self.log(f"conflicts in {shown}: would claim {BRANCH} and start an agent")
+        host = f"omarchy-fork-maintenance on {socket.gethostname()}"
+        claim = self.must("commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", f"{CLAIM}{theirs}", "-m", host)
+        code, out = self.git("push", "-q", "origin", f"{claim}:refs/heads/{BRANCH}")
+        if code:
+            self.git("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
+            other = self.claimed(self.rev(f"origin/{BRANCH}"))
+            if other and other[0] == theirs:
+                return self.log("another machine claimed the upstream sync conflicts")
+            raise Failed(f"push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}")
+        self.note(claim, now())
+        self.log(f"claimed {BRANCH} for an agent: conflicts in {shown}")
+        self.open_pr(news, draft=True)
+        self.start_agent(preset, claim, theirs, files)
+
+    def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
+        """(upstream commit, time) of the claim commit sha is, None when it is none."""
+        if not sha:
+            return None
+        when, _, subject = self.git("show", "-s", "--format=%ct %s", sha)[1].partition(" ")
+        if not subject.startswith(CLAIM) or not when.isdigit():
+            return None
+        return subject[len(CLAIM) :].strip(), int(when)
+
+    def claimed_since(self, sha: str) -> Optional[int]:
+        """When the newest claim commit among the PR's own commits was made, None when the PR carries none: that is
+        an agent's PR."""
+        out = self.must("log", "--format=%ct %s", f"origin/{self.base}..{sha}")
+        times = [int(when) for when, _, subject in (line.partition(" ") for line in out.splitlines()) if subject.startswith(CLAIM) and when.isdigit()]
+        return max(times) if times else None
+
+    def made(self, sha: str) -> Optional[int]:
+        """When a commit was made, in epoch seconds; None when git doesn't know it."""
+        when = self.git("show", "-s", "--format=%ct", sha)[1]
+        return int(when) if when.isdigit() else None
+
+    def track(self, number: Optional[int], head: str, since: Optional[int], claim: bool) -> None:
+        """What the report says of the agent: its PR and head, since when it has worked, its log if this machine has it,
+        and whether it still has to push its merge."""
+        log = agents.named(self.fork.slug, ".log")
+        when = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).isoformat() if since else None
+        self.agent = {"pr": number, "head": head, "since": when, "log": log if os.path.exists(log) else "", "claim": claim}
+
+    def start_agent(self, preset: agents.Preset, claim: str, theirs: str, files: List[str]) -> None:
+        """The agent, in a checkout of its own, with the facts and the shipped instructions as its prompt."""
+        slug = self.fork.slug
+        listed = self.prs()
+        prompt_path, log = agents.named(slug, ".prompt.md"), agents.named(slug, ".log")
+        try:
+            where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
+            facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, listed[0].number if listed else None, where)
+            agents.private(prompt_path)
+            with open(prompt_path, "w") as f:
+                f.write(agents.prompt(facts, agents.instructions()))
+            env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
+            agents.start(agents.command(preset, prompt_path), where, log, env, spawn=spawn)
+        except (agents.Error, OSError) as error:
+            raise Failed(f"claimed {BRANCH}, but {preset.name} didn't start: {error}") from None
+        self.track(listed[0].number if listed else None, claim, int(now().timestamp()), True)
+        self.log(f"started {preset.name} on the conflicts, writing to {log}")
 
     def due(self) -> bool:
         """Whether a sync is due: the fork's last one, the merge of its latest sync PR as GitHub has it, is
@@ -297,7 +399,7 @@ class Job:
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
 
-    def open_pr(self, news: int) -> None:
+    def open_pr(self, news: int, draft: bool = False) -> None:
         if self.prs():
             return  # another machine opened it first
         if self.dry:
@@ -306,7 +408,9 @@ class Job:
             f"Merges the {news} new commits of upstream's {self.theirs} into {self.base}. "
             "omarchy-fork-maintenance merges this PR once its checks pass."
         )
-        args = ["--head", BRANCH, "--base", self.base, "--title", TITLE, "--body", body]
+        if draft:
+            body += " They conflict with the fork's own changes: an agent resolves them and pushes its merge onto this branch."
+        args = ["--head", BRANCH, "--base", self.base, "--title", TITLE, "--body", body] + (["--draft"] if draft else [])
         code, out = github.gh(self.fork.slug, "pr", "create", *args)
         if code == 0:
             urls = [line for line in out.splitlines() if line.startswith("https://")]
@@ -320,7 +424,33 @@ class Job:
                 self.retitle(pr.number)
             if not self.rev(pr.head):  # pushed after this run fetched
                 self.must("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
-            self.settle(pr, *self.checks(pr.head))
+            if self.claimed(pr.head):  # its agent hasn't pushed a merge yet: sync says how that goes
+                continue
+            since = self.claimed_since(pr.head)
+            agent = since is not None  # the agent's PR: its branch carries a claim
+            if agent:
+                self.track(pr.number, pr.head, since, False)
+                if self.young(pr.head):
+                    self.log(f"sync PR #{pr.number} waits for its agent")
+                    continue
+            if pr.draft:
+                self.ready(pr.number)
+                continue  # the checks a draft skips start now: they are read on a later run
+            self.settle(pr, *self.checks(pr.head, agent))
+
+    def young(self, sha: str) -> bool:
+        """Whether the agent that pushed sha can still be working on it. A commit git doesn't know counts as new."""
+        made = self.made(sha)
+        return made is None or now().timestamp() - made < CLAIM_WAIT
+
+    def ready(self, number: int) -> None:
+        """A draft that has waited out its agent: ready, so that its checks run."""
+        if self.dry:
+            return self.log(f"would mark sync PR #{number} ready")
+        code, out = github.gh(self.fork.slug, "pr", "ready", str(number))
+        if code:
+            raise Failed(f"marking sync PR #{number} ready failed (exit {code}): {github.last(out)}")
+        self.log(f"marked sync PR #{number} ready: its agent stopped before doing it")
 
     def settle(self, pr: PR, state: str, failed: List[str]) -> None:
         """Merge the PR whose checks passed, but only at the head they passed at; say why the others wait."""
@@ -415,8 +545,9 @@ class Job:
         if code:
             raise Failed(f"setting the title of sync PR #{number} failed (exit {code}): {github.last(out)}")
 
-    def required(self) -> Set[str]:
-        """The checks the default branch's protection requires; none when it has no protection (a 404)."""
+    def required(self, agent: bool = False) -> Set[str]:
+        """The checks the default branch's protection requires, bar the CLA's for an agent's PR; none when it has no
+        protection (a 404)."""
         if self.required_checks is None:
             slug = self.fork.slug
             endpoint = f"repos/{slug}/branches/{self.base}/protection/required_status_checks"
@@ -424,7 +555,7 @@ class Job:
             if code and "HTTP 404" not in out:
                 raise Failed(f"reading the required checks of {self.base} failed (exit {code}): {github.last(out)}")
             self.required_checks = set() if code else {line.strip() for line in out.splitlines() if line.strip()}
-        return self.required_checks
+        return {name for name in self.required_checks if not (agent and CLA.search(name))}
 
     def check_runs(self, sha: str) -> List[Run]:
         """The check runs of a commit, a check that ran again counting by its newest run, as `gh pr checks` has it."""
@@ -455,23 +586,25 @@ class Job:
         lines = (line.partition(" ") for line in posted.splitlines() if line.strip())
         return [Run(*as_run.get(state, ("completed", "failure")), name) for state, _, name in lines if name in contexts]
 
-    def relevant(self, sha: str) -> List[Run]:
+    def relevant(self, sha: str, agent: bool = False) -> List[Run]:
         """The runs of a commit that count: the required checks when the default branch requires some, else every
-        check run."""
-        runs, required = self.check_runs(sha), self.required()
+        check run. An agent's PR counts every check run but the CLA's, and the required statuses besides."""
+        runs, required = self.check_runs(sha), self.required(agent)
+        if agent:
+            runs = [run for run in runs if not CLA.search(run.name)]
         if required:
-            runs = [run for run in runs if run.name in required] + self.statuses(sha, required)
+            runs = (runs if agent else [run for run in runs if run.name in required]) + self.statuses(sha, required)
         return runs
 
-    def checks(self, sha: str) -> Tuple[str, List[str]]:
-        return self.judge(sha, self.relevant(sha))
+    def checks(self, sha: str, agent: bool = False) -> Tuple[str, List[str]]:
+        return self.judge(sha, self.relevant(sha, agent), agent)
 
-    def judge(self, sha: str, runs: List[Run]) -> Tuple[str, List[str]]:
+    def judge(self, sha: str, runs: List[Run], agent: bool = False) -> Tuple[str, List[str]]:
         """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit's relevant
         runs. A required check that never started, or no run at all in a repo with workflows, is 'missing' once the
         commit is old enough that it would have started: Actions is off, or no workflow checks it. In a repo without
         workflows, no runs pass."""
-        required = self.required()
+        required = self.required(agent)
         done = [run for run in runs if run.status == "completed"]
         failed = [run.name or "a check" for run in done if run.conclusion not in PASSED]
         if failed:
@@ -541,9 +674,10 @@ class Report:
         self.slug = ""
         self.lines: List[str] = []
         self.warnings: List[str] = []
+        self.agent: Optional[Dict[str, Any]] = None
 
     def begin(self, slug: str) -> None:
-        self.slug, self.lines, self.warnings = slug, [], []
+        self.slug, self.lines, self.warnings, self.agent = slug, [], [], None
 
     def add(self, line: str, warning: bool) -> None:
         """A line of the fork being tended, without its name: the report's key says whose it is."""
@@ -553,7 +687,7 @@ class Report:
     def save(self, done: bool = False) -> str:
         """Write the report atomically, with the fork being tended; '' or what went wrong."""
         if self.slug:
-            self.data["forks"][self.slug] = {"at": now().isoformat(), "lines": self.lines, "warnings": self.warnings}
+            self.data["forks"][self.slug] = {"at": now().isoformat(), "lines": self.lines, "warnings": self.warnings, "agent": self.agent}
         if done:
             self.data["finishedAt"] = now().isoformat()
         if self.dry:
@@ -618,7 +752,11 @@ def run_forks(
             try:
                 chosen, days = config.settings(slug), config.cadence()["syncEveryDays"]
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
-                    Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, days, verbose).tend()
+                    job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, force, chosen, days, verbose)
+                    try:
+                        job.tend()
+                    finally:
+                        report.agent = job.agent
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run
                 warn(f"{slug}: {type(error).__name__}: {error}")
         unsaved = unsaved or report.save()

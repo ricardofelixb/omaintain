@@ -85,7 +85,7 @@ class Claim(SyncCase):
         self.assertEqual((pr["title"], pr["draft"]), ("chore(sync): merge upstream", True))
         self.assertEqual(len(self.spawned), 1)
         self.assertEqual(
-            self.said[:2],
+            [self.said[0], self.said[2]],
             ["me/app: claimed sync/upstream for an agent: conflicts in README", f"me/app: started Claude Code on the conflicts, writing to {self.agent_dir() / 'me-app.log'}"],
         )
 

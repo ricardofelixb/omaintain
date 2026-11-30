@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, github, sync
+from engine import agents, config, github, sync
 from support import load_entry
 from support import listed as repo_entry
 
@@ -420,12 +420,13 @@ class Sync(SyncCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(len(self.gh.prs), 1)
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_conflict_is_a_warning_that_names_the_files_and_pushes_nothing(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
         before = self.refs()
-        self.assertEqual(self.run_forks(), ["me/app: upstream conflicts with the fork in README"])
-        self.assertEqual(self.said, ["WARN me/app: upstream conflicts with the fork in README"])
+        self.assertEqual(self.run_forks(), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
+        self.assertEqual(self.said, ["WARN me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
         self.assertEqual((self.refs(), self.creates()), (before, []))
         self.assertEqual(self.work_dirs(), [])
 
@@ -438,10 +439,11 @@ class Sync(SyncCase):
             self.said, ["me/app: would push sync/upstream", 'me/app: would open PR "chore(sync): merge upstream" into main']
         )
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_dry_run_reports_a_conflict_too(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
-        self.assertEqual(self.run_forks(dry=True), ["me/app: upstream conflicts with the fork in README"])
+        self.assertEqual(self.run_forks(dry=True), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
 
     def test_a_fork_that_raises_is_a_warning_and_the_others_go_on(self):
         config.set_enabled("me/a-bad", True)
@@ -539,11 +541,12 @@ class Report(SyncCase):
         self.assertEqual(entry["at"], JAN_5.isoformat())
         self.assertTrue(report["startedAt"] and report["finishedAt"])
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_warning_is_in_the_report_without_the_forks_name(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
         self.run_forks()
-        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], ["upstream conflicts with the fork in README"])
+        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], ["upstream sync conflicts in README: no agent is installed to resolve them"])
 
     def test_the_last_entry_of_a_fork_not_in_this_run_is_kept(self):
         self.report_path().parent.mkdir(parents=True)
@@ -603,10 +606,11 @@ class SyncNow(SyncCase):
         self.assertEqual(self.run_forks(now=True), [])
         self.assertEqual(len(self.gh.prs), 1)
 
+    @mock.patch.object(agents, "first", lambda: None)  # no agent installed: a conflict is a warning
     def test_a_conflict_is_still_a_warning(self):
         self.commit_to(self.origin, "README", "the fork's line\n")
         self.commit_to(self.upstream, "README", "their line\n")
-        self.assertEqual(self.run_forks(now=True), ["me/app: upstream conflicts with the fork in README"])
+        self.assertEqual(self.run_forks(now=True), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
 
 
 class Entry(SyncCase):
