@@ -306,11 +306,13 @@ def install_schedule() -> int:
     """`schedule install`: this engine's copy installed, and the units and timer as the switches say, as on a runner
     just chosen or just sent a newer engine."""
     try:
-        schedule.install_copy()
+        copied = schedule.install_copy()
         slugs = config.enabled_slugs()
         schedule.keep(slugs)
     except (schedule.Error, config.ConfigError) as error:
         return refuse(str(error))
+    if copied:
+        print(runner.COPIED)
     print("the timer is on" if slugs else "no fork is switched on, so no timer yet")
     return 0
 

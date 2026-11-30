@@ -168,7 +168,8 @@ class Settings(SettingsCase):
 
 class Upgrade(SettingsCase):
     def test_the_version_is_past_the_one_that_ignores_settings_and_cadence(self):
-        for older in ("0.1.0", "0.2.0"):  # 0.2.0 was installed before the timer and config locks
+        # 0.2.0 was installed before the timer and config locks, 0.4.0 before runners and `--here`
+        for older in ("0.1.0", "0.2.0", "0.4.0"):
             self.assertNotEqual((ROOT / "VERSION").read_text().strip(), older)
         self.assertEqual((ROOT / "VERSION").read_text().strip(), json.loads((ROOT / "manifest.json").read_text())["version"])
 

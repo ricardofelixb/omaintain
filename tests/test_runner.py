@@ -130,6 +130,26 @@ class Use(RunnerCase):
         self.assertIn("sent this machine's config to vps", said)
         self.assertEqual(said[-1], "vps runs the maintenance")
 
+    def test_a_target_with_the_engine_before_this_one_gets_this_one(self):
+        engine = self.vps / ".local/share/omarchy-fork-maintenance"
+        engine.mkdir(parents=True)
+        (engine / "VERSION").write_text("0.4.0\n")  # the release before runners: no `runner`, no `--here`
+        (engine / "omarchy-fork-maintenance").write_text('#!/bin/sh\necho "usage: omarchy-fork-maintenance" >&2\nexit 2\n')
+        (engine / "omarchy-fork-maintenance").chmod(0o755)
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
+        self.assertIn("sent this machine's config to vps", self.out.getvalue().splitlines())
+        self.assertEqual(self.main("set", "me/app", "merge", "off"), 0, self.err.getvalue())
+
+    def test_a_target_with_this_engine_already_is_not_said_to_get_a_copy(self):
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.out.truncate(0), self.out.seek(0)
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        said = self.out.getvalue().splitlines()
+        self.assertIn(f"vps already has engine {VERSION}", said)
+        self.assertNotIn(f"copied engine {VERSION} to vps", said)
+
     def test_a_runner_without_gh_login_is_refused_and_nothing_changes(self):
         box = self.machine("box", logged_in=False)
         self.assertEqual(self.use("box"), 1)

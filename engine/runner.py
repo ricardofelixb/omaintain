@@ -40,6 +40,7 @@ COPY = (
     f'i="$HOME/.local/share/{config.NAME}.incoming"; rm -rf "$i" && mkdir -p "$i" && tar -xf - -C "$i" && '
     f'"$i/{config.NAME}" schedule install; s=$?; rm -rf "$i"; exit $s'
 )
+COPIED = "installed this engine"  # what `schedule install` says when it put its copy in place
 LINGER = "loginctl enable-linger --no-ask-password >/dev/null 2>&1 || { id -un; exit 1; }"
 
 
@@ -150,8 +151,9 @@ def remote(target: str, script: str, doing: str, data: Optional[bytes] = None) -
     return out.strip()
 
 
-def copy_engine(target: str) -> None:
-    remote(target, COPY, "install the engine", engine_tar())
+def copy_engine(target: str) -> bool:
+    """True when the target took the copy, False when it had this version already."""
+    return COPIED in remote(target, COPY, "install the engine", engine_tar()).splitlines()
 
 
 def hand_over(target: str) -> str:
@@ -237,8 +239,8 @@ def use(target: str, say: Callable[[str], None]) -> int:
         print(github.redact(problem), file=sys.stderr)
         return 1
     try:
-        copy_engine(target)
-        say(f"copied engine {version()} to {target}")
+        copied = copy_engine(target)
+        say(f"copied engine {version()} to {target}" if copied else f"{target} already has engine {version()}")
         took = hand_over(target)
         if took == "kept":
             say(f"{target} keeps its own config")
