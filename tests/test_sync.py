@@ -121,6 +121,10 @@ class FakeGh:
 
     def api(self, args):
         endpoint = next(a for a in args if a.startswith("repos/"))
+        if "/compare/" in endpoint and ".commits" in args[args.index("--jq") + 1]:  # the claims among a branch's commits
+            base, head = endpoint.split("/compare/")[1].split("...")
+            subjects = self.case.git("log", "--format=%s", f"{base}..{head}", cwd=self.case.origin).splitlines()
+            return 0, str(len([s for s in subjects if s.startswith("Claim: ")]))
         if "/compare/" in endpoint:
             return (1, "gh: Server Error (HTTP 500)") if self.behind is None else (0, str(self.behind))
         if endpoint == "repos/up/app":

@@ -329,6 +329,24 @@ class Claim(SyncCase):
         self.assertEqual((fork["pr"]["checks"], fork["pr"]["failed"]), ("failed", ["lint"]))
         self.assertEqual(fork["needsYou"], [{"kind": "checks-failed", "text": "sync PR #1 checks failed: lint"}])
 
+    def test_status_finds_an_agents_pr_another_machine_claimed(self):
+        self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        self.run_forks()
+        os.remove(self.report_path())  # this machine's report knows nothing of the PR
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(load_entry().main(["status", "--json"]), 0)
+        fork = next(f for f in json.loads(out.getvalue())["forks"] if f["slug"] == "me/app")
+        self.assertEqual((fork["pr"]["checks"], fork["pr"]["failed"]), ("failed", ["lint"]))
+
+    def test_a_young_claim_is_left_untouched_even_when_forced_and_upstream_now_merges_clean(self):
+        _, claim = self.claimed_run()
+        self.commit_to(self.upstream, "README", "the fork's line\n")  # upstream now agrees with the fork
+        self.advance(1)
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual((self.tip("sync/upstream"), len(self.spawned)), (claim, 1))
+        self.assertIn("me/app: an agent resolves the upstream sync conflicts (PR #1)", self.said)
+
     def test_an_agents_pr_still_answers_to_the_required_statuses(self):
         head = self.checked(["completed success CI"], required=["CI", "ci/status"])
         self.gh.statuses[head] = ["failure ci/status"]
