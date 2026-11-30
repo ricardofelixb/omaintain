@@ -46,8 +46,6 @@ Item {
         if (ready)
             return ;
         ready = true;
-        // A plugin upgraded under a timer that runs the old installed copy: this checkout brings the copy up to date.
-        Quickshell.execDetached([helperPath(), "schedule", "refresh"]);
         refresh();
     }
 
