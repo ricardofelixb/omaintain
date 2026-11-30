@@ -97,7 +97,7 @@ button starts `run` detached. All engine text is shown as plain text, never rich
 
 #### ADDED: R5 Plugin skeleton
 
-`manifest.json` (schemaVersion 1, id `ricardofelixb.fork-maintenance`, kinds `["bar-widget"]`, `entryPoints.barWidget`
+`manifest.json` (schemaVersion 1, id `<publisher>.fork-maintenance`, kinds `["bar-widget"]`, `entryPoints.barWidget`
 `Panel.qml`, category Development, `defaultSection: right`), `tests/run.sh` as omarchy-unsaved-work's, a CI workflow
 on `ubuntu-latest` running `tests/run.sh`, `.gitignore` for `__pycache__`, and a README saying what it does, what it
 needs (gh, git, python3) and how forks are switched on.
