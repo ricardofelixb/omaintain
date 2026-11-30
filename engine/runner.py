@@ -31,6 +31,8 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliv
 UNREACHABLE = 255  # what ssh exits with when it can't connect
 STALE = 97  # what a forwarded call exits with when the runner's engine is not this one's version
 MIN_PYTHON = (3, 9)
+EDITED = "fork-conflicts.md"  # a copy of a runner's instructions open for editing, in its folder
+IDLE = 7 * 24 * 3600  # seconds since its last save after which no editor is taken to be on a copy
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 FOLDER = f'"$HOME/.local/share/{config.NAME}"'  # the installed copy there, wherever that machine's home is
 ENTRY = f'"$HOME/.local/share/{config.NAME}/{config.NAME}"'
@@ -99,11 +101,6 @@ def edit_dir() -> str:
     return os.path.join(config.state_dir(), "edit")
 
 
-def unsent_dir() -> str:
-    """Where an edit its runner did not get is kept when a machine is chosen, which removes the copies open."""
-    return os.path.join(config.state_dir(), "unsent")
-
-
 def panel() -> dict:
     try:
         with open(panel_path()) as f:
@@ -155,7 +152,7 @@ def session() -> Iterator[None]:
 
 def save(target: str, opened: str = "") -> None:
     """The runner and the copy of its instructions open for editing. Without a copy this is a new choice of a runner:
-    one opened before belongs to none, and what an editor still saves to it goes nowhere."""
+    one opened before belongs to none, and what an editor still saves to it stays in it and goes nowhere."""
     with session():
         held = {"runner": target, "selection": selection() if opened else secrets.token_hex(8)}
         if opened:
@@ -166,8 +163,6 @@ def save(target: str, opened: str = "") -> None:
             json.dump(held, f)
             f.write("\n")
         os.replace(temp, panel_path())
-        if not opened:
-            shutil.rmtree(edit_dir(), ignore_errors=True)
 
 
 def sent_mark(path: str) -> str:
@@ -179,28 +174,59 @@ def mark_sent(path: str, text: bytes) -> None:
     agents.write_private(sent_mark(path), hashlib.sha256(text).hexdigest())
 
 
+def sent(path: str) -> bool:
+    """Whether its runner has what this copy says now."""
+    try:
+        with open(path, "rb") as f:
+            text = f.read()
+        with open(sent_mark(path)) as f:
+            return f.read() == hashlib.sha256(text).hexdigest()
+    except OSError:
+        return False
+
+
+def idle(folder: str) -> bool:
+    """Whether the copy in this folder can go: its runner has what it says, and it was last written too long ago for
+    an editor to be on it still."""
+    path = os.path.join(folder, EDITED)
+    try:
+        return time.time() - os.path.getmtime(path) > IDLE and sent(path)
+    except OSError:
+        return False
+
+
+def forget_idle(but: str) -> None:
+    """Remove the copies that can go, but for one folder. The editors on them are no part of the lock, so a folder is
+    moved aside and looked at again before it goes: a save meanwhile shows there, or fails in its editor."""
+    try:
+        names = os.listdir(edit_dir())
+    except OSError:
+        return
+    for name in names:
+        folder = os.path.join(edit_dir(), name)
+        if folder == but or not idle(folder):
+            continue
+        aside = f"{folder}.gone"
+        try:
+            os.rename(folder, aside)
+        except OSError:
+            continue
+        if idle(aside):
+            shutil.rmtree(aside, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                os.rename(aside, folder)
+
+
 def choose(target: str) -> str:
-    """A new choice of a runner, saved. The copy open for editing goes with the others unless it says what its runner
-    does not have, as when the runner was unreachable or the choice came before the panel sent it: that text is put
-    in a folder of its own first, and its path returned; '' when nothing was left to send."""
+    """A new choice of a runner, saved. The copy open for editing is closed and left where it is, as an editor may
+    save to it at any time: its path is returned when it says what its runner does not have, as when the runner was
+    unreachable or the choice came before the panel sent it, '' otherwise. Older copies that can go are removed."""
     with session():
-        old, path, kept = current(), editing(), ""
-        if path:
-            with open(path, "rb") as f:
-                text = f.read()
-            try:
-                with open(sent_mark(path)) as f:
-                    there = f.read()
-            except OSError:
-                there = ""
-            if hashlib.sha256(text).hexdigest() != there:
-                os.makedirs(unsent_dir(), mode=0o700, exist_ok=True)
-                name = f"{re.sub(r'[^A-Za-z0-9_.-]', '_', old)}-{time.strftime('%Y%m%d-%H%M%S')}-"
-                fd, kept = tempfile.mkstemp(prefix=name, suffix=".md", dir=unsent_dir())  # mode 0600
-                with os.fdopen(fd, "wb") as f:
-                    f.write(text)
+        path = editing()
         save(target)
-        return kept
+        forget_idle(os.path.dirname(path))
+        return path if path and not sent(path) else ""
 
 
 def unsent(old: str, kept: str) -> str:
@@ -426,7 +452,7 @@ def pull_instructions(target: str) -> str:
         path = editing()
         if not path:  # else another edit opened one meanwhile
             os.makedirs(edit_dir(), mode=0o700, exist_ok=True)
-            path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), "fork-conflicts.md")
+            path = os.path.join(tempfile.mkdtemp(dir=edit_dir()), EDITED)
             text = out.split("\n\n", 1)[1] if "\n\n" in out else ""
             agents.write_private(path, text)
             mark_sent(path, text.encode())

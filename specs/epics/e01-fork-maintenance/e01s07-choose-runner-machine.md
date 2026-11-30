@@ -95,12 +95,15 @@ save): a save goes only to the runner its copy was opened for, and no switch or 
 `runner use` writes a new `selection` id, the same machine chosen again too; an edit whose fetch a switch overtook,
 or a reset given before a switch and arriving after it, sees another id and is refused, leaving the new choice, its
 copy and its runner's instructions alone. `runner use` and `instructions reset`
-remove those copies and the entry, so an editor left open across them saves to a file nothing watches or sends: it
-can change neither another runner's instructions nor this machine's. A digest beside the copy says which text of it
-the runner has, written at the fetch and after each save that arrived; `runner use` first puts an open copy that
-says something else, as after a save to an unreachable runner, in `$XDG_STATE_HOME/omarchy-fork-maintenance/unsent/`
-and names that file in its last line, so no edit is lost to a switch. (The first design copied to the local override
-path, which every editor shared; the second refreshed an open copy from the runner, which could write over a save.)
+remove the entry and leave the copy where it is, since its editor is no part of the lock and may save at any time: an
+editor left open across them saves to a file nothing watches or sends, so it can change neither another runner's
+instructions nor this machine's, and what it saved stays in that file. A digest beside the copy says which text of it
+the runner has, written at the fetch and after each save that arrived; `runner use` names in its last line an open
+copy that says something else, as after a save to an unreachable runner, so no edit is lost to a switch. `runner use`
+also removes the closed copies whose runner has what they say and that were last saved over a week ago, moving each
+folder aside and looking at it again first; a copy its runner did not get is never removed. (The first design
+copied to the local override path, which every editor shared; the second refreshed an open copy from the runner,
+which could write over a save; the third removed the copies at each choice, which could remove a save under way.)
 
 #### ADDED: R5 Panel
 

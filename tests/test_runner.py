@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -390,7 +391,6 @@ class Instructions(RunnerCase):
         box = self.machine("box")
         opened = self.edit_on("box", box, "box's\n")
         self.assertNotEqual(opened, old)
-        self.assertFalse(old.exists())
         self.editor_saves(old, "theirs, edited\n")
         self.assertEqual(self.panel_sends(), 0, self.err.getvalue())  # the file the panel watches is box's
         self.assertEqual(self.theirs(box).read_text(), "box's\n")
@@ -401,7 +401,6 @@ class Instructions(RunnerCase):
         Path(agents.user_instructions()).write_text("mine\n")
         old = self.edit_on("vps", self.vps, "theirs\n")
         self.assertEqual(self.use("local"), 0, self.err.getvalue())
-        self.assertFalse(old.exists())
         self.editor_saves(old, "theirs, edited\n")
         calls = len(self.ssh_calls)
         self.assertEqual(self.panel_sends(), 1)
@@ -538,10 +537,11 @@ class Instructions(RunnerCase):
         self.assertEqual(self.theirs(box).read_text(), "box's\n")
         self.assertEqual(self.panel(), {"runner": "box", "editing": str(new[0])})
 
-    def unsent(self):
-        """The edits kept because their runner did not get them, as {path: text}."""
-        folder = self.desk / "state/omarchy-fork-maintenance/unsent"
-        return {path: path.read_text() for path in folder.iterdir()} if folder.is_dir() else {}
+    def aged(self, opened, days):
+        """A copy last written that many days ago."""
+        then = time.time() - days * 24 * 3600
+        os.utime(opened, (then, then))
+        return opened
 
     def test_choosing_this_machine_keeps_an_edit_the_unreachable_runner_did_not_get(self):
         opened = self.edit_on("vps", self.vps, "theirs\n")
@@ -550,12 +550,10 @@ class Instructions(RunnerCase):
         self.assertEqual(self.panel_sends(), 2)
         self.out = io.StringIO()
         self.assertEqual(self.use("local"), 0, self.err.getvalue())
-        self.assertEqual(list(self.unsent().values()), ["edited while the vps is down\n"])
-        kept = next(iter(self.unsent()))
-        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
+        self.assertEqual(opened.read_text(), "edited while the vps is down\n")
+        self.assertEqual(os.stat(opened).st_mode & 0o777, 0o600)
         answer = self.out.getvalue().splitlines()[-1]  # the line the panel shows
-        self.assertIn(f"vps did not get your edit of its instructions, kept in {kept}", answer)
-        self.assertFalse(os.path.isdir(runner.edit_dir()))
+        self.assertIn(f"vps did not get your edit of its instructions, kept in {opened}", answer)
 
     def test_choosing_another_runner_keeps_an_edit_the_panel_had_not_sent_yet(self):
         opened = self.edit_on("vps", self.vps, "theirs\n")
@@ -563,22 +561,66 @@ class Instructions(RunnerCase):
         box = self.machine("box")
         self.out = io.StringIO()
         self.assertEqual(self.use("box"), 0, self.err.getvalue())
-        self.assertEqual(list(self.unsent().values()), ["saved a moment before the switch\n"])
-        self.assertIn(str(next(iter(self.unsent()))), self.out.getvalue().splitlines()[-1])
+        self.assertEqual(opened.read_text(), "saved a moment before the switch\n")
+        self.assertIn(f"kept in {opened}", self.out.getvalue().splitlines()[-1])
         self.assertFalse(self.theirs(box).exists())  # it is vps's text, and goes to no other machine
         self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
 
-    def test_choosing_a_machine_removes_a_copy_whose_runner_has_what_it_says(self):
+    def test_a_save_while_a_machine_is_being_chosen_stays_in_its_file(self):
         opened = self.edit_on("vps", self.vps, "theirs\n")
-        self.assertEqual(self.use("vps"), 0, self.err.getvalue())  # opened and never changed
-        opened = self.edit()
+        for step in ("save", "forget_idle"):  # the editor is no part of the lock: it saves whenever it does
+            with self.subTest(step=step):
+                self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+                opened = self.edit()
+                text = f"saved just before the {step} of the switch\n"
+                self.meanwhile(step, lambda: self.editor_saves(opened, text))
+                self.assertEqual(self.use("local"), 0, self.err.getvalue())
+                self.assertEqual(opened.read_text(), text)
+                self.assertEqual(self.panel_sends(), 1)  # the save the panel saw: told that it reached no runner
+                self.assertEqual(self.theirs(self.vps).read_text(), "theirs\n")
+
+    def test_choosing_a_machine_says_nothing_of_a_copy_whose_runner_has_what_it_says(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")
         self.editor_saves(opened, "theirs, edited\n")
         self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
         self.out = io.StringIO()
         self.assertEqual(self.use("local"), 0, self.err.getvalue())
-        self.assertEqual(self.unsent(), {})
         self.assertNotIn("edit", self.out.getvalue())
-        self.assertFalse(os.path.isdir(runner.edit_dir()))
+        self.assertEqual(opened.read_text(), "theirs, edited\n")  # an editor may still be on it
+
+    def test_choosing_a_machine_removes_only_the_copies_no_editor_is_on_and_their_runner_has(self):
+        def closed(text, sent=True):
+            opened = self.edit_on("vps", self.vps, "theirs\n")
+            self.editor_saves(opened, text)
+            if sent:
+                self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
+            return opened
+
+        gone, fresh = closed("sent long ago\n"), closed("sent this week\n")
+        unsent, still_open = closed("never sent\n", sent=False), closed("open at this choice\n")
+        self.aged(gone, 8), self.aged(fresh, 6), self.aged(unsent, 400), self.aged(still_open, 8)
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertFalse(gone.parent.exists())
+        self.assertEqual(sorted(os.listdir(runner.edit_dir())),
+                         sorted(path.parent.name for path in (fresh, unsent, still_open)))
+        self.assertEqual(unsent.read_text(), "never sent\n")
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())  # the next choice: no copy is open now
+        self.assertFalse(still_open.parent.exists())
+
+    def test_a_save_while_an_old_copy_is_being_removed_is_kept(self):
+        opened = self.edit_on("vps", self.vps, "theirs\n")
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.aged(opened, 8)
+        real = os.rename
+
+        def rename(old, new):  # the editor saves as the folder is moved aside, before the second look at it
+            real(old, new)
+            if Path(old) == opened.parent:
+                (Path(new) / opened.name).write_text("saved after eight days\n")
+
+        with mock.patch.object(os, "rename", rename):
+            self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertEqual(opened.read_text(), "saved after eight days\n")
 
     def test_a_new_runner_gets_this_machines_own_instructions_not_the_old_runners(self):
         Path(agents.user_instructions()).write_text("mine\n")
