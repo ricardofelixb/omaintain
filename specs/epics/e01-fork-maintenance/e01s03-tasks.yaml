@@ -10,21 +10,21 @@ tasks:
     verify: python3 -I -m unittest discover -s tests -p 'test_status.py' -v
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [engine, status] }
   - id: 2
     description: Run report written per fork and run --fork --now treating the sync as due
     verify: python3 -I -m unittest discover -s tests -p 'test_sync.py' -v
     risk: P1
     security: medium
-    status: failing
+    status: passing
     allure: { severity: high, categories: [engine, sync] }
   - id: 3
     description: engine/status.py and status --json (behind, PR checks, needs-you)
     verify: python3 -I -m unittest discover -s tests -p 'test_status.py' -v
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [engine, status] }
   - id: 4
     description: Panel rows, needs-you, sync now and the badge from the watched report
