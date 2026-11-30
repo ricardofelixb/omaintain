@@ -1,0 +1,280 @@
+"""Choosing the machine that runs the maintenance, and the panel's commands forwarded to it over ssh.
+
+ssh goes through one runner, `runner.run`, which these tests replace with a stand-in that runs the remote command in
+a local shell, the way the far side's login shell would, under a home folder of its own with its own PATH. So the
+engine really is copied, unpacked and run there, and the quoting is checked by what arrives, without a network."""
+
+# pyright: basic
+
+import io
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import agents, config, runner, schedule, tailnet
+from support import ROOT, load_entry
+
+TIMER = "omarchy-fork-maintenance.timer"
+VERSION = (ROOT / "VERSION").read_text().strip()
+USER = pwd.getpwuid(os.getuid()).pw_name
+TOOLS = ("sh", "python3", "git", "tar", "cat", "mkdir", "rm", "id", "env", "dirname")
+FAKES = {  # the far side's own commands: each logs what it was asked
+    "gh": '[ "$1 $2" = "auth status" ] && [ -e "$HOME/.gh-logged-in" ]',
+    "systemctl": 'echo "$*" >> "$HOME/systemctl.log"',
+    "loginctl": 'echo "$*" >> "$HOME/loginctl.log"; [ ! -e "$HOME/.linger-refused" ]',
+    "systemd-run": 'echo "$*" >> "$HOME/systemd-run.log"',
+}
+
+
+class RunnerCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.desk = self.base / "desk"
+        env = {
+            "HOME": str(self.desk),
+            "XDG_CONFIG_HOME": str(self.desk / "config"),
+            "XDG_STATE_HOME": str(self.desk / "state"),
+        }
+        self.local_calls = []  # what this machine's systemctl was asked, without --user
+        self.ssh_calls = []  # (target, remote command, stdin)
+        self.down = set()  # the targets ssh can't reach
+        self.out, self.err = io.StringIO(), io.StringIO()
+        for patch in (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(runner, "run", self.ssh),
+            mock.patch.object(schedule, "systemctl", lambda *args: (self.local_calls.append(args), (0, ""))[1]),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.entry = load_entry()
+        self.vps = self.machine("vps")
+        config.set_enabled("me/app", True)
+        schedule.keep(config.enabled_slugs())  # this machine runs the maintenance until another is chosen
+        self.local_calls.clear()
+
+    def machine(self, name, logged_in=True):
+        """A far machine's home, with the tools a runner needs on its PATH."""
+        home = self.base / name
+        tools = home / "bin"
+        tools.mkdir(parents=True)
+        for tool in TOOLS:
+            (tools / tool).symlink_to(shutil.which(tool))
+        for tool, body in FAKES.items():
+            (tools / tool).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / tool).chmod(0o755)
+        if logged_in:
+            (home / ".gh-logged-in").touch()
+        return home
+
+    def ssh(self, argv, data=None, stream=False):
+        """ssh as `runner.run` gives it, the remote command run by a shell on that machine."""
+        self.assertEqual(argv[:6], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
+        target, command = argv[6], argv[7]
+        self.assertEqual(len(argv), 8)
+        self.ssh_calls.append((target, command, data))
+        if target in self.down:
+            return 255, "ssh: connect to host vps port 22: Connection refused"
+        home = self.base / target
+        env = {"HOME": str(home), "PATH": str(home / "bin"), "PYTHONDONTWRITEBYTECODE": "1", "LANG": "C.UTF-8"}
+        done = subprocess.run(["/bin/sh", "-c", command], input=data or b"", env=env, capture_output=True, check=False)
+        out, err = done.stdout.decode(), done.stderr.decode()
+        if stream:
+            sys.stdout.write(out)
+            return done.returncode, err
+        return done.returncode, out + err
+
+    def main(self, *argv, stdin=b""):
+        with redirect_stdout(self.out), redirect_stderr(self.err), mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin))):
+            return self.entry.main(list(argv))
+
+    def use(self, target):
+        return self.main("runner", "use", target)
+
+    def panel(self):
+        return json.loads((self.desk / "config/omarchy-fork-maintenance/panel.json").read_text())
+
+    def log(self, home, tool):
+        path = home / f"{tool}.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+
+class Use(RunnerCase):
+    def test_moving_the_maintenance_to_a_vps(self):
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        engine = self.vps / ".local/share/omarchy-fork-maintenance"
+        self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
+        self.assertTrue(os.access(engine / "omarchy-fork-maintenance", os.X_OK))
+        self.assertFalse((self.vps / ".local/share/omarchy-fork-maintenance.incoming").exists())
+        held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
+        self.assertEqual(held["forks"], {"me/app": {"enabled": True}})
+        self.assertIn(f"enable --now {TIMER}", self.log(self.vps, "systemctl"))
+        self.assertTrue((self.vps / f".config/systemd/user/{TIMER}").exists())
+        self.assertEqual(self.log(self.vps, "loginctl"), ["enable-linger --no-ask-password"])
+        self.assertEqual(self.local_calls, [("disable", "--now", TIMER)])
+        self.assertTrue((self.desk / "config/omarchy-fork-maintenance/config.json").exists())  # kept here
+        self.assertEqual(self.panel(), {"runner": "vps"})
+        said = self.out.getvalue().splitlines()
+        self.assertIn(f"copied engine {VERSION} to vps", said)
+        self.assertIn("sent this machine's config to vps", said)
+        self.assertEqual(said[-1], "vps runs the maintenance")
+
+    def test_a_runner_without_gh_login_is_refused_and_nothing_changes(self):
+        box = self.machine("box", logged_in=False)
+        self.assertEqual(self.use("box"), 1)
+        self.assertEqual(self.err.getvalue().strip(), "box: gh is not logged in, run gh auth login there")
+        self.assertEqual(len(self.ssh_calls), 1)  # the check only
+        self.assertFalse((box / ".local/share/omarchy-fork-maintenance").exists())
+        self.assertEqual(self.local_calls, [])
+        self.assertFalse((self.desk / "config/omarchy-fork-maintenance/panel.json").exists())
+
+    def test_the_check_names_each_missing_tool_in_one_line(self):
+        box = self.machine("box")
+        (box / "bin/git").unlink()
+        (box / "bin/python3").unlink()
+        (box / "bin/python3").write_text("#!/bin/sh\necho 3.8\n")
+        (box / "bin/python3").chmod(0o755)
+        self.assertEqual(self.use("box"), 1)
+        self.assertEqual(self.err.getvalue().strip(), "box: python3 is 3.8, 3.9 or later is needed; git is missing")
+
+    def test_an_unreachable_target_changes_nothing(self):
+        self.down.add("vps")
+        self.assertEqual(self.use("vps"), 1)
+        self.assertEqual(self.err.getvalue().strip(), "vps is unreachable over ssh")
+        self.assertEqual(self.local_calls, [])
+
+    def test_a_target_that_would_be_an_ssh_option_never_reaches_ssh(self):
+        for target in ("-oProxyCommand=touch x", "", "a b", "box;id"):
+            self.assertEqual(self.use(target), 2, target)
+        self.assertEqual(self.ssh_calls, [])
+
+    def test_a_runner_with_a_config_keeps_it(self):
+        own = {"version": 1, "forks": {"me/other": {"enabled": True}}}
+        (self.vps / ".config/omarchy-fork-maintenance").mkdir(parents=True)
+        (self.vps / ".config/omarchy-fork-maintenance/config.json").write_text(json.dumps(own))
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.assertEqual(json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text()), own)
+        self.assertIn("vps keeps its own config", self.out.getvalue().splitlines())
+
+    def test_the_instructions_override_goes_with_the_config(self):
+        Path(agents.user_instructions()).write_text("be careful\n")
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "be careful\n")
+
+    def test_a_refused_linger_says_the_line_to_run_there(self):
+        (self.vps / ".linger-refused").touch()
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.assertEqual(
+            self.out.getvalue().splitlines()[-1],
+            f"vps runs the maintenance; run sudo loginctl enable-linger {USER} there so its timer runs while you are logged out",
+        )
+
+    def test_choosing_local_starts_this_timer_and_stops_the_old_runners(self):
+        self.use("vps")
+        self.local_calls.clear()
+        self.out = io.StringIO()
+        self.assertEqual(self.use("local"), 0, self.err.getvalue())
+        self.assertIn(("enable", "--now", TIMER), self.local_calls)
+        self.assertEqual(self.panel(), {"runner": "local"})
+        self.assertEqual(self.log(self.vps, "systemctl")[-1], f"disable --now {TIMER}")
+        self.assertTrue((self.vps / ".config/omarchy-fork-maintenance/config.json").exists())
+        self.assertEqual(self.out.getvalue().splitlines()[-1], "this machine runs the maintenance; vps's timer is stopped")
+
+    def test_choosing_local_with_the_old_runner_unreachable_says_it_keeps_its_timer(self):
+        self.use("vps")
+        self.down.add("vps")
+        self.out = io.StringIO()
+        self.assertEqual(self.use("local"), 0)
+        self.assertEqual(self.panel(), {"runner": "local"})
+        self.assertEqual(
+            self.out.getvalue().splitlines()[-1],
+            "this machine runs the maintenance; vps is unreachable and still has its timer (harmless, GitHub is the lock)",
+        )
+
+
+class Forwarding(RunnerCase):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.use("vps"), 0, self.err.getvalue())
+        self.ssh_calls.clear()
+        self.out, self.err = io.StringIO(), io.StringIO()
+
+    def test_a_panel_command_runs_on_the_runner(self):
+        self.assertEqual(self.main("set", "me/app", "tags", "on"), 0, self.err.getvalue())
+        self.assertEqual(json.loads(self.out.getvalue())["settings"]["tags"], True)
+        held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
+        self.assertTrue(held["forks"]["me/app"]["tags"])
+        self.assertNotIn("tags", config.load()["forks"]["me/app"])  # this machine's config is untouched
+        self.assertEqual(len(self.ssh_calls), 1)
+
+    def test_every_argument_arrives_as_it_was_given(self):
+        slug = "me/it's $(touch pwned) `id`"
+        self.assertEqual(self.main("set", slug, "sync", "off"), 2)
+        self.assertEqual(self.err.getvalue().strip(), f"{slug} is not switched on yet; switch it on first")
+        self.assertFalse(any(self.base.rglob("pwned")))
+
+    def test_sync_now_starts_detached_there(self):
+        self.assertEqual(self.main("run", "--fork", "me/app", "--now"), 0, self.err.getvalue())
+        started = self.log(self.vps, "systemd-run")
+        self.assertEqual(len(started), 1)
+        self.assertTrue(started[0].startswith("--user --collect --quiet -- "))
+        self.assertTrue(started[0].endswith("/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance run --fork me/app --now"))
+
+    def test_an_older_engine_there_is_replaced_before_the_command_runs(self):
+        engine = self.vps / ".local/share/omarchy-fork-maintenance"
+        (engine / "VERSION").write_text("0.0.1\n")
+        self.assertEqual(self.main("set", "me/app", "merge", "off"), 0, self.err.getvalue())
+        self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
+        self.assertEqual(len(self.ssh_calls), 3)  # refused as stale, copied, then run
+        self.assertIn("tar -xf -", self.ssh_calls[1][1])
+
+    def test_an_unreachable_runner_is_exit_2(self):
+        self.down.add("vps")
+        self.assertEqual(self.main("status", "--json"), 2)
+        self.assertEqual(self.err.getvalue().strip(), "the runner vps is unreachable")
+        self.assertEqual(self.out.getvalue(), "")
+
+    def test_the_machines_and_the_runner_choice_stay_here(self):
+        with mock.patch.object(tailnet, "tailscale_status", lambda: None):
+            self.assertEqual(self.main("machines", "--json"), 0)
+        self.assertEqual(json.loads(self.out.getvalue())[0]["target"], "local")
+        self.assertEqual(self.ssh_calls, [])
+
+
+class Instructions(RunnerCase):
+    def test_put_writes_the_users_instructions_here_when_this_machine_runs(self):
+        self.assertEqual(self.main("instructions", "put", stdin=b"mine\n"), 0, self.err.getvalue())
+        self.assertEqual(Path(agents.user_instructions()).read_text(), "mine\n")
+
+    def test_put_sends_them_to_a_remote_runner(self):
+        self.use("vps")
+        self.assertEqual(self.main("instructions", "put", stdin=b"theirs\n"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "theirs\n")
+
+    def test_edit_with_a_remote_runner_copies_the_runners_file_to_the_override_here(self):
+        self.use("vps")
+        (self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").write_text("on the vps\n")
+        self.out = io.StringIO()
+        self.assertEqual(self.main("instructions", "edit"), 0, self.err.getvalue())
+        self.assertEqual(self.out.getvalue().strip(), agents.user_instructions())
+        self.assertEqual(Path(agents.user_instructions()).read_text(), "on the vps\n")
+
+    def test_edit_with_a_remote_runner_without_its_own_starts_from_the_shipped_file(self):
+        self.use("vps")
+        self.assertEqual(self.main("instructions", "edit"), 0, self.err.getvalue())
+        self.assertEqual(Path(agents.user_instructions()).read_text(), (ROOT / "prompts/fork-conflicts.md").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
