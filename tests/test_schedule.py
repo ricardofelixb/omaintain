@@ -134,6 +134,16 @@ class Due(SyncCase):
         self.assertTrue(self.synced_at("2026-01-05 11:00"))
         self.assertIn(news, self.merge_parents("sync/upstream"))
 
+    def test_a_push_to_an_open_pr_after_a_missed_slot_does_not_service_it(self):
+        self.assertTrue(self.synced_at("2026-01-04 12:00"))
+        news = self.commit_to(self.upstream, "b.txt", "2")
+        self.clock = utc("2026-01-05 10:03")
+        pushed = self.commit_to(self.origin, "c.txt", "3", branch="sync/upstream")
+        self.gh.pushes = [self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")]
+
+        self.assertTrue(self.synced_at("2026-01-05 11:00"))
+        self.assertEqual(self.merge_parents("sync/upstream")[1:], [pushed, news])
+
     def test_a_fork_synced_since_the_slot_waits_for_the_next_one(self):
         self.service_slot("2026-01-05 10:20")
         self.assertFalse(self.synced_at("2026-01-08 10:00"))
