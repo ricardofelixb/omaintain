@@ -41,7 +41,8 @@ Antigravity and Gemini that your login shell finds (`omarchy-fork-maintenance ag
 unattended with its permissions bypassed, in a clone the engine makes under
 `$XDG_STATE_HOME/omarchy-fork-maintenance/agents/`, with your instructions or the shipped `prompts/fork-conflicts.md`;
 its output is the `.log` beside the clone, which the panel opens. The agent merges upstream
-into `sync/upstream` and pushes. The engine leaves that PR alone until its head is 6 hours old, marks it ready, and
+into `sync/upstream` and pushes. With the review on (see Review, the default) a second agent reviews that merge before
+the PR can be readied; with it off, the engine leaves that PR alone until its head is 6 hours old, marks it ready, and
 merges it once every check but the CLA's passed. An agent that pushes nothing within 6 hours is a "stuck" warning on the
 panel; with no agent installed, the chosen one gone, or the fork's agent switched off, the conflict is a plain
 warning and nothing is claimed.
@@ -100,6 +101,33 @@ prints its path (the panel's "Edit instructions" opens it in your editor); from 
 `instructions reset` removes it ("Reset to shipped"), and `instructions show` prints which file is in use, `shipped` or
 `user`, and what it says. An empty file counts as missing. A fork's own `AGENTS.md` is read by the agent if the
 instructions tell it to.
+
+## Review
+
+With the review on, the claim commit says `review: on` and the agent is told to leave the PR a draft. When it exits, a
+second agent, the reviewer, checks its merge in a detached worktree at the head it pushed, read only, with the shipped
+`prompts/review.md` or your own: each conflict kept both sides' intent, no file both sides changed was taken whole from
+one side, no fork change was dropped, the repo's quick checks pass. It writes
+`$XDG_STATE_HOME/omarchy-fork-maintenance/agents/<owner>-<name>.verdict.md`, first line `VERDICT: clean` or
+`VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round; a
+clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. After
+the last round with findings, a reviewer with no verdict, an agent that stopped without pushing, a push during the
+review or a run over 6 hours, the PR stays a draft, the findings are commented on it, and the fork needs you (kind
+`review`): finish by hand and mark the PR ready, or wait for upstream's next news. Each run's exit wakes the loop's next
+step (`omarchy-fork-maintenance step owner/fork`), and every scheduled run steps it too. Another machine never readies
+a draft whose claim says `review: on`; it reports it under review on the claimer's machine.
+
+```bash
+omarchy-fork-maintenance set-review on|off                 # on by default
+omarchy-fork-maintenance set-review --rounds 3             # 1 to 5 rounds before the fork needs you
+omarchy-fork-maintenance set-review --agent claude|same    # an installed preset, or the conflict agent (same)
+omarchy-fork-maintenance set-review --custom '<command>'   # the placeholders of a custom agent, plus {verdict} and {sha}
+omarchy-fork-maintenance instructions edit|reset|show --review
+```
+
+In a reviewer's custom command `{checkout}` is the review worktree, `{verdict}` the verdict file and `{sha}` the merge
+under review; `{prompt}` is required. Every round runs two agents, so a fork that needs 3 rounds costs up to six runs.
+Each run writes its own log, `agents/<owner>-<name>.<resolver|reviewer>-<round>.log`.
 
 ## Recommended fork conventions
 
@@ -236,8 +264,9 @@ prints what `forks --json` does and, for each switched-on fork, `behind` (commit
 `null` when GitHub can't say, as when the compare of a large gap times out), `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
 its checks can't be read, and the `failed` names), `settings` (`sync`, `merge`, `tags`, `agent`), `lastRun` and `needsYou` (a list
-of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
-6 hours), and `needsYouTotal` over all forks, the
+of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
+6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and
+`needsYouTotal` over all forks, the top-level `review` (`enabled`, `rounds`, `agent`, `instructions`), the
 `cadence`, and the top-level `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
 installed), `installed` (the presets found, `id`, `name`, `path`) and `instructions` (`shipped` or `user`), and the
 top-level `conventions` (`true` while "Recommended fork conventions" is on).
@@ -274,12 +303,12 @@ omarchy-fork-maintenance runner use vps       # or: runner use local
 `runner use` reaches the machine with `ssh -o BatchMode=yes`, your own keys and ssh config, and checks it has
 `python3` 3.9 or later, `git`, `gh` logged in and a systemd user session; it installs none of them, and names what is
 missing. It then copies the engine there, sends this machine's config and instructions when that machine has no config
-of its own, installs the timer there, turns on lingering so the timer runs while nobody is logged in (or prints the
+of its own (the review instructions too), installs the timer there, turns on lingering so the timer runs while nobody is logged in (or prints the
 `sudo loginctl enable-linger <user>` line to run there), and stops this machine's timer, keeping its config. No
 credential is copied: the runner uses its own `gh` login, and its own agent's.
 
 From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-cadence`, `set-agent`,
-`set-conventions`, `agents`, `status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
+`set-conventions`, `set-review`, `agents`, `status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
 there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
 `the runner <target> is unreachable`. "Edit instructions" copies the runner's to a file of its own under
 `$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by you only, and each saved change of that file is sent
