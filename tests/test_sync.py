@@ -198,9 +198,8 @@ class Sync(SyncCase):
             [(p["title"], p["head"], p["base"]) for p in self.gh.prs],
             [("chore(sync): merge upstream", "sync/upstream", "main")],
         )
-        self.assertEqual(
-            sorted(line.split()[1] for line in self.refs().splitlines()), ["refs/heads/main", "refs/heads/sync/upstream"]
-        )
+        names = self.git("for-each-ref", "--format=%(refname)", cwd=self.origin).splitlines()
+        self.assertEqual(names, ["refs/heads/main", "refs/heads/sync/upstream"])  # no branch but the one it owns
         self.assertTrue(all(line.startswith("me/app: ") for line in self.said), self.said)
         self.assertEqual(self.work_dirs(), [])  # the throwaway clone is gone
 

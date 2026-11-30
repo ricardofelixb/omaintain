@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Keeps the GitHub forks you switch on current with their upstream: a weekly sync PR per fork.
+
+  omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
+  omarchy-fork-maintenance enable|disable <slug>   switch a fork on or off
+  omarchy-fork-maintenance run [--dry-run] [--fork <slug>]
+                                                   tend the switched-on forks (or the one named) now
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any, Dict, List, Optional
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from engine import config, github, sync  # noqa: E402
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="omarchy-fork-maintenance", allow_abbrev=False)
+    commands = top.add_subparsers(dest="command", required=True)
+    forks = commands.add_parser("forks", allow_abbrev=False, help="list your forks and their switches")
+    forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
+    for name in ("enable", "disable"):
+        commands.add_parser(name, allow_abbrev=False, help=f"{name} a fork").add_argument("slug")
+    run = commands.add_parser("run", allow_abbrev=False, help="tend the switched-on forks now")
+    run.add_argument("--dry-run", action="store_true", help="clone and merge, but only say what would be pushed")
+    run.add_argument("--fork", metavar="SLUG", help="tend only this fork")
+    return top
+
+
+def forks_answer() -> Dict[str, Any]:
+    try:
+        return github.fork_list(config.enabled_slugs())
+    except config.ConfigError as error:
+        return {"state": "error", "login": "", "message": github.redact(str(error)), "forks": []}
+
+
+def list_forks(as_json: bool) -> int:
+    answer = forks_answer()
+    if as_json:
+        print(json.dumps(answer))
+        return 0
+    if answer["state"] != "ok":
+        print(answer["message"])
+        return 1
+    for fork in answer["forks"]:
+        print(f"{'on ' if fork['enabled'] else 'off'}  {fork['slug']}{'  (archived)' if fork['archived'] else ''}")
+    return 0
+
+
+def switch(slug: str, on: bool) -> int:
+    """A fork is switched on only when it is one of the account's and not archived. Switching one off is allowed
+    for any the config holds, so that a fork archived or gone since can still be cleared."""
+    answer = forks_answer()
+    fork = next((f for f in answer["forks"] if f["slug"] == slug), None)
+    try:
+        if answer["state"] != "ok":
+            problem = answer["message"]
+        elif not fork and (on or slug not in config.load()["forks"]):
+            problem = f"{slug} is not one of the forks of {answer['login']}"
+        elif on and fork and fork["archived"]:
+            problem = f"{slug} is archived on GitHub"
+        else:
+            config.set_enabled(slug, on)
+            print(json.dumps(forks_answer()))
+            return 0
+    except config.ConfigError as error:
+        problem = str(error)
+    print(github.redact(problem), file=sys.stderr)
+    return 2
+
+
+def run(dry: bool, only: Optional[str]) -> int:
+    try:
+        slugs = config.enabled_slugs()
+    except config.ConfigError as error:
+        print(f"WARN {github.redact(str(error))}", flush=True)
+        return 1
+    if only and only not in slugs:
+        print(f"WARN {github.redact(only)}: not switched on", flush=True)
+        return 1
+    warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True))
+    return 1 if warnings else 0
+
+
+def main(argv: List[str]) -> int:
+    args = parser().parse_args(argv)  # an unknown argument is refused here, before anything runs
+    if args.command == "forks":
+        return list_forks(args.json)
+    if args.command == "run":
+        return run(args.dry_run, args.fork)
+    return switch(args.slug, args.command == "enable")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -134,7 +134,7 @@ class Forks(unittest.TestCase):
         self.assertIn("GitHub CLI", answer["message"])
 
     def test_a_failing_gh_is_an_error_with_tokens_redacted(self):
-        self.list_answer = (1, f"HTTP 502: bad gateway {TOKEN}\nsecond line")
+        self.list_answer = (1, f"first line\nHTTP 502: bad gateway {TOKEN}")
         self.assertEqual(self.main("forks", "--json"), 0)
         answer = json.loads(self.out.getvalue())
         self.assertEqual((answer["state"], answer["forks"]), ("error", []))
