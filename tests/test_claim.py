@@ -644,7 +644,8 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), [])
         self.assertTrue(self.run_forks())  # the second resolver stopped without pushing
         self.assertEqual((self.loop()["phase"], self.loop()["round"]), ("needs-you", 2))
-        with mock.patch.object(agents.shutil, "which", lambda name: f"/bin/{name}"):
+        codex = {"id": "codex", "name": "Codex", "path": "/bin/codex"}
+        with mock.patch.object(agents, "installed", return_value=[codex]):
             config.set_agent({"preset": "codex", "model": "gpt-6.2-sol"})
             code, out = self.loop_action("retry")
         self.assertEqual(code, 0, out)
