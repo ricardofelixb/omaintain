@@ -508,18 +508,20 @@ class Sweep(ClaimCase):
         child = self.keep_agent_running()
         with mock.patch.object(sync, "spawn", return_value=child):
             self.claimed_run()
-        for folder in ("gone-fork/.git", "gone-fork.tmp/build"):  # of a fork since removed
-            (self.agent_dir() / folder).mkdir(parents=True)
+        scratch = [Path(agents.tmp_dir(slug), "build") for slug in ("gone/fork", "me/app")]  # one of a fork since removed
+        for folder in [self.agent_dir() / "gone-fork/.git"] + scratch:
+            folder.mkdir(parents=True)
         (self.agent_dir() / "gone-fork.lock").write_text("")
-        (self.agent_dir() / "me-app.tmp/bundle").write_text("scratch")
         self.assertEqual(self.spawned, [])
         self.run_forks()
-        running = ["me-app", "me-app.lock", "me-app.log", "me-app.prompt.md", "me-app.tmp"]
-        self.assertEqual(self.left(), ["gone-fork", "gone-fork.lock", "gone-fork.tmp"] + running)  # an agent runs: nothing is touched
+        running = ["me-app", "me-app.lock", "me-app.log", "me-app.prompt.md"]
+        self.assertEqual(self.left(), ["gone-fork", "gone-fork.lock"] + running)  # an agent runs: nothing is touched
+        self.assertTrue(all(folder.exists() for folder in scratch))
         child.terminate()
         child.wait()
         self.run_forks()
         self.assertEqual(self.left(), ["me-app.log"])  # the panel opens it; a week on it goes too
+        self.assertFalse([path for path in self.agent_dir().iterdir() if path.name.startswith(".tmp")])
         os.utime(self.agent_dir() / "me-app.log", (0, 0))
         self.run_forks()
         self.assertEqual(self.left(), [])
@@ -1034,7 +1036,7 @@ class ReviewClaim(ClaimCase):
 
     def test_each_run_has_a_temp_folder_of_its_own_that_goes_when_it_ends(self):
         self.claimed_run()
-        tmp = self.agent_dir() / "me-app.tmp"
+        tmp = Path(agents.tmp_dir("me/app"))
         self.assertEqual({self.spawned[0][1]["env"][name] for name in ("TMPDIR", "TMP", "TEMP")}, {str(tmp)})
         (tmp / "bundle").write_text("scratch")
         with mock.patch.object(review, "finished", return_value=(False, None)):
