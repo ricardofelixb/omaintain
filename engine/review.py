@@ -40,7 +40,7 @@ ACTIVE = ("claimed", "resolving", "reviewing")  # the phases in which the loop s
 WATCHED = ACTIVE + ("clean",)  # the phases a step moves on; a clean one until its PR merges
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 MARK = re.compile(r"<!-- omarchy-fork-maintenance review: (clean|needs-you) claim ([0-9a-f]{40})(?: ([0-9a-f]{40}))? -->")
-ENTRY = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), config.NAME)
+ENTRY = agents.ENTRY
 
 
 def begin(claim: str, rounds: int, facts: Dict[str, Any]) -> Dict[str, Any]:
@@ -204,6 +204,7 @@ def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_pat
         f"- Files that conflicted: {shown}.",
         f"- Review round {state['round']} of {state['rounds']}.",
         f"- Verdict file: {verdict_path}",
+        agents.MERGE_REPORT,
     ]
     if state.get("findings"):
         lines += ["", "# The previous round's findings", "", state["findings"]]

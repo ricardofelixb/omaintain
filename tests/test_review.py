@@ -251,7 +251,7 @@ class Prompts(unittest.TestCase):
         self.assertIn(Path(ROOT / "prompts/review.md").read_text().strip(), text)
         self.assertNotIn("docs/fork.md", text.split("# Review the merge")[0])
         self.assertIn(f"- Merge report: `{ROOT / 'omarchy-fork-maintenance'} merge-report`", text.split("# Review the merge")[0])
-        self.assertIn("merge-report", text.split("# Review the merge")[1])
+        self.assertIn("First run the merge report command named in the facts above", text.split("# Review the merge")[1])
 
     def test_the_conventions_check_only_when_on(self):
         line = "The fork keeps a `docs/fork.md` inventory"
