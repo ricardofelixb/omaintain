@@ -10,7 +10,7 @@ listing() {
 
 gate() { [[ -f "$PANEL_TEST_CALLS.$1" ]]; }
 review_listing() {
-  echo '{"state":"ok","forks":[{"slug":"owner/pending","enabled":true,"review":'"$1"',"needsYou":[{"kind":"warning","text":"sync PR has no checks"}'"$2"']}]}'
+  echo '{"state":"ok","login":"'"$1"'","forks":[{"slug":"owner/pending","enabled":true,"review":'"$2"',"needsYou":[{"kind":"warning","text":"sync PR has no checks"}'"$3"']}]}'
 }
 
 echo "$*" >> "$PANEL_TEST_CALLS"
@@ -50,11 +50,11 @@ case "$*" in
     ;;
   status*)
     if gate release; then
-      review_listing null ''
+      review_listing current null ''
     elif gate hold; then
       echo 'old status held' >> "$PANEL_TEST_CALLS"
       until gate release; do sleep 0.05; done
-      review_listing '{"phase":"needs-you"}' ',{"kind":"review","text":"review stopped"}'
+      review_listing old '{"phase":"needs-you"}' ',{"kind":"review","text":"review stopped"}'
     else
       sleep 0.3
       listing

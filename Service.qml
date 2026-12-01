@@ -19,6 +19,8 @@ Item {
     property string error: ""
     property string syncingSlug: ""
     property string reviewActionNote: ""
+    property string reviewActionNoteSlug: ""
+    readonly property bool reviewActionSucceeded: dismissNoteTimer.running
     // Shared switches and sync schedule, with separate notes for each and for a fork's update command.
     property var settings: null
     property var syncSchedule: Model.scheduleOf(null)
@@ -77,6 +79,7 @@ Item {
     // The runner the listing and the switch in flight were asked of: an answer that arrives after another machine was
     // chosen is not that machine's, and is dropped.
     property string listedRunner: ""
+    property bool listedBeforeDismissal: false
     property string switchedRunner: ""
     // A switch flips at once and is saved behind it: the ones still to save, in order, the one being saved, and the
     // value each flipped fork shows until its last switch is saved.
@@ -148,6 +151,7 @@ Item {
         error = "";
         settingNote = "";
         settingFailed = false;
+        dismissNoteTimer.stop();
         reviewActionNote = "";
         forgetListings();
         changeQueue = [];  // asked of the machine before
@@ -164,7 +168,7 @@ Item {
             return ;
         if (detailed)
             pull();
-        if (listProcess.running || switchProcess.running || settingProcess.running) {
+        if (loading || listProcess.running || switchProcess.running || settingProcess.running) {
             if (detailed)
                 detailedQueued = true;
             return ;
@@ -173,6 +177,7 @@ Item {
         loading = true;
         listing = ({ exit: null, out: null, err: null });
         listedRunner = runner;
+        listedBeforeDismissal = false;
         listProcess.command = [helperPath(), detailed ? "status" : "forks", "--json"];
         listProcess.running = true;
     }
@@ -186,7 +191,7 @@ Item {
         const answer = listing;
         listing = ({ exit: null, out: null, err: null });
         loading = false;
-        if (listedRunner === runner)
+        if (listedRunner === runner && !listedBeforeDismissal)
             apply(answer.out, answer.err);
         Qt.callLater(function() { root.nextChange() });
         if (detailedQueued)
@@ -506,22 +511,33 @@ Item {
             && !(changing && changeTarget === "agent") && !changeQueue.some(function(c) { return c.target === "agent" });
     }
 
+    function reviewActionFor(slug) {
+        return slug !== "" && slug === syncingSlug && syncProcess.targetRunner === runner ? syncProcess.reviewAction : "";
+    }
+
+    function reviewActionLabel(action, slug) {
+        const pending = reviewActionFor(slug) === action;
+        return action === "retry" ? (pending ? "Retrying…" : "Retry") : (pending ? "Dismissing…" : "Dismiss");
+    }
+
     function actOnReview(action, slug) {
-        if ((action === "retry" || action === "dismiss") && canManageReview(slug))
-            startSyncCommand(slug, [action, slug], true);
+        if ((action === "retry" || action === "dismiss") && canManageReview(slug)) {
+            dismissNoteTimer.stop();
+            reviewActionNote = "";
+            startSyncCommand(slug, [action, slug], action);
+        }
     }
 
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
     function syncNow(slug) {
         if (canSync(slug))
-            startSyncCommand(slug, ["run", "--fork", slug, "--now"], false);
+            startSyncCommand(slug, ["run", "--fork", slug, "--now"], "");
     }
 
     function startSyncCommand(slug, args, reviewAction) {
-        syncingSlug = slug;
-        reviewActionNote = "";
         syncProcess.reviewAction = reviewAction;
         syncProcess.targetRunner = runner;
+        syncingSlug = slug;
         syncProcess.result = ({ exit: null, out: null, err: null });
         syncProcess.command = ["setsid", "-w", helperPath()].concat(args);
         syncProcess.running = true;
@@ -532,15 +548,41 @@ Item {
         result[part] = value;
         if (result.exit === null || result.out === null || result.err === null)
             return ;
+        const action = reviewActionFor(syncingSlug);
+        if (action !== "")
+            reviewAnswered(action, syncingSlug, result);
         syncingSlug = "";
-        if (syncProcess.reviewAction && syncProcess.targetRunner === runner) {
-            const out = result.out.trim();
-            if (result.exit !== 0)
-                reviewActionNote = result.err.trim() || out.split("\n").pop().replace(/^WARN /, "") || "Could not update the review.";
-            else if (out === "another run is going")
-                reviewActionNote = "Another run is going.";
-        }
         refresh(true);
+    }
+
+    function reviewAnswered(action, slug, result) {
+        reviewActionNoteSlug = slug;
+        const last = Model.lastLine(result.out);
+        if (result.exit !== 0)
+            reviewActionNote = result.err.trim() || last.replace(/^WARN /, "") || "Could not update the review.";
+        else if (last === "another run is going")
+            reviewActionNote = "Another run is going.";
+        else if (action === "dismiss")
+            showDismissal(slug);
+    }
+
+    function showDismissal(slug) {
+        // A status asked for before dismissal can still carry the old review. Read it again instead.
+        listedBeforeDismissal = loading;
+        savedForks = savedForks.map(function(fork) {
+            if (fork.slug !== slug || !Model.stoppedReview(fork))
+                return fork;
+            return Object.assign({}, fork, { review: null, agent: null,
+                needsYou: (fork.needsYou || []).filter(function(need) { return need.kind !== "review"; }) });
+        });
+        reviewActionNote = slug + ": Review dismissed.";
+        dismissNoteTimer.restart();
+    }
+
+    Timer {
+        id: dismissNoteTimer
+        interval: 5000
+        onTriggered: root.reviewActionNote = ""
     }
 
     // The log is on the runner: a remote one's opens in a terminal over ssh. Model.agentLog let only plain path
@@ -859,7 +901,7 @@ Item {
     Process {
         id: syncProcess
 
-        property bool reviewAction: false
+        property string reviewAction: ""
         property string targetRunner: ""
         property var result: ({ exit: null, out: null, err: null })
         running: false

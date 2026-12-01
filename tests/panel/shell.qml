@@ -187,6 +187,8 @@ ShellRoot {
       expect(forks.loading, false, "the status refresh finished")
       expect(calls().slice(since).filter(function(line) { return line === "status --json" }).length, 2,
         "request a fresh status after the old one completes")
+      expect(forks.login, "current", "apply the fresh status")
+      expect(forks.reviewActionNote, "owner/pending: Review dismissed.", "refresh does not erase dismissal feedback")
       expect(shownForks.some(function(rows) {
         return Model.needsRows(rows).some(function(row) { return row.kind === "review" })
       }), false, "an old status response must not bring the dismissed warning back")
