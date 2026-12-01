@@ -10,9 +10,18 @@ ShellRoot {
   property var steps: [
     function() {  // a model then an effort, the second picked while the first is saved: both land, in order
       expectCopyNotes()
-      const settings = { sync: true, merge: true, tags: false, agent: false }
-      expect(Model.settingRows(settings).map(function(row) { return row.name }), ["sync", "merge", "tags"],
-        "The conflict opt-out is not a panel switch")
+      const settings = { sync: true, merge: true, agent: false }
+      expect(Model.settingRows(settings).map(function(row) { return row.name }), ["sync", "merge"],
+        "The conflict opt-out is not a panel switch, and tags are each fork's own")
+      const checked = {enabled: true, tags: true, localChecks: true, check: {sha: "0123456789abcdef", state: "failed", log: "/state/checks/me-app/0123.log"}}
+      expect(Model.forkSettingRows(checked).map(function(row) { return [row.name, row.on] }), [["tags", true], ["local-checks", true]],
+        "a fork's strip has its own tags and local checks")
+      expect(Model.forkSettingRows({enabled: true}).map(function(row) { return row.on }), [false, false], "both are off until turned on")
+      expect([Model.checkText(checked), Model.checkLog(checked)], ["local checks failed on 0123456", checked.check.log],
+        "a local check shows its state and opens its log")
+      expect([Model.checkText(Object.assign({}, checked, {localChecks: false})), Model.checkText(Object.assign({}, checked, {check: null})),
+              Model.checkText(Object.assign({}, checked, {check: {sha: "0123456", state: "", log: ""}}))], ["", "", ""],
+        "nothing shows with local checks off, before the first one, or for one that is to run again")
       expect(Model.changeAnswer(0, JSON.stringify({ settings: settings }), ""),
         { failed: false, note: "", settings: settings }, "A successful toggle keeps the settings without a save notice")
       const ended = {enabled: true, lastLog: "/state/agents/me-app.reviewer-2.log"}  // its loop is over, the log kept
@@ -116,14 +125,14 @@ ShellRoot {
         "a queued setting can run between fork switches")
       reset()
       forks.apply('{"state":"ok","forks":[{"slug":"owner/new","enabled":false},{"slug":"owner/kept","enabled":true}]}', "")
-      forks.setSetting("tags", false)
+      forks.setSetting("agent", false)
       forks.setEnabled("owner/new", true)
       forks.setEnabled("owner/kept", false)
       forks.setEnabled("owner/kept", true)
       shownForks = []
     },
     function() {
-      expect(calls(), ["set tags off", "disable owner/kept", "status --json"], "skip enables, not disables, after a refused setting")
+      expect(calls(), ["set agent off", "disable owner/kept", "status --json"], "skip enables, not disables, after a refused setting")
       expect(shownForks.some(function(rows) {
         return rows.length === 2 && rows.every(function(fork) { return !fork.enabled })
       }), true, "roll back the optimistic enables before the next listing")
@@ -157,17 +166,17 @@ ShellRoot {
         "no run with a setting still queued")
       expect(forks.canSync("owner/pending"), true, "allow sync once the setting saves")
       since = calls().length
-      forks.setSetting("tags", false)
+      forks.setSetting("agent", false)
       expect(forks.canSync("owner/pending"), false, "disable sync while the setting is saving")
       forks.syncNow("owner/pending")
     },
     function() {
       expect(forks.canSync("owner/pending"), false, "keep sync disabled when the setting fails")
       forks.syncNow("owner/pending")
-      forks.setSetting("tags", false)
+      forks.setSetting("agent", false)
     },
     function() {
-      expect(calls().slice(since), ["set tags off", "status --json", "set tags off", "status --json"],
+      expect(calls().slice(since), ["set agent off", "status --json", "set agent off", "status --json"],
         "no run while saving or after the failed save")
       expect(forks.canSync("owner/pending"), true, "allow sync after the retry saves")
       since = calls().length
@@ -269,6 +278,14 @@ ShellRoot {
         "selecting Default after confirmation sends both changes")
       const role = Model.tuningOf(forks.agent, forks.review, true)
       expect([role.model, role.effort], ["", ""], "show defaults after clearing reviewer tuning")
+      forks.apply('{"state":"ok","forks":[{"slug":"owner/own","enabled":true,"needsYou":[],"localChecks":false}]}', "")
+      forks.setForkSetting("owner/own", Model.forkSettingRows(null)[1], true)
+      forks.setCheckCommand("owner/own", " make test ")
+      forks.setCheckCommand("owner/own", "")
+      expect(forks.forks[0].localChecks, true, "a fork's own switch flips at once")
+      const asked = (forks.changing ? [forks.changeCommand] : []).concat(forks.changeQueue.map(function(c) { return c.command }))
+      expect(asked.slice(-3).map(function(words) { return words.join(" ") }), ["set owner/own local-checks on",
+        "set owner/own check-command make test", "set owner/own check-command none"], "a fork's own settings go to the engine by its slug")
     },
   ]
   property int step: 0

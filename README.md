@@ -13,7 +13,8 @@ commits as a merge commit. You never clone or list anything yourself.
 - The panel lists what needs you first, each with a button that opens the PR or the fork on GitHub. Each switched-on
   fork shows "up to date" or "N commits behind", the state of its sync PR's checks and the time of the last run. A
   click on its row opens a strip under it, and another closes it: its sync PR (it opens in the browser), a "Sync now"
-  button, its copies and the command to run after an update. Switched-off forks are listed below with their switch
+  button, its copies, the command to run after an update, and the fork's own Release tags and Local checks switches.
+  Switched-off forks are listed below with their switch
   and how far behind upstream each is.
   GitHub is read when the panel opens or after an action, not on a timer. One read gets every fork's tip and its
   upstream's, and a fork is compared again only when one of the two moved since its last count.
@@ -24,7 +25,8 @@ commits as a merge commit. You never clone or list anything yourself.
   does not by itself count as servicing a slot.
 - A push restarts a PR's checks, so once the runner services a slot, new upstream commits wait for the next slot.
   A push to the PR doesn't count as servicing a slot. The fork's own new commits go on at once.
-- A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`.
+- A workflow GitHub turned off (Actions not enabled on the fork, or a schedule idle too long) is a `WARN`. A fork
+  whose Actions stay off, or that has no CI, can run its checks on the runner instead: see Local checks.
 - If another machine opens the sync PR in the instant between the engine's last check and its push, that PR can receive
   the newer upstream commits; it is the same sync content and nothing is lost or overwritten.
 - The engine takes a sync branch's push time from GitHub's push events, or from the first time the runner saw that
@@ -324,26 +326,59 @@ fork keeps its entry.
 
 ## Settings
 
-The panel's gear turns it to the settings, in the tabs Sync, Agent, Review and Machines. The Sync tab starts with three
+The panel's gear turns it to the settings, in the tabs Sync, Agent, Review and Machines. The Sync tab starts with two
 switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on. A terminal
-sets the same three and `agent`, which the panel leaves out:
+sets the same two and `agent`, which the panel leaves out:
 
 ```sh
-omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>
+omarchy-fork-maintenance set <sync|merge|agent> <on|off>
 ```
 
 - `sync` (on): open the scheduled upstream sync PR. Off, no new upstream merge is pushed; an open PR is still tended.
 - `merge` (on): merge the sync PR once its checks pass. Off, the PR is left for you, and status shows its checks as
   `ready` once they pass.
-- `tags` (off): push calendar release tags. When the default branch is ahead of its latest tag and the checks on its
-  head passed, the engine pushes `v<year>.<month*100+day>.<n>` (UTC date, no leading zeros, n counting up per day, so
-  `v2026.105.1` is the first on 5 January 2026) as you, so that tag-triggered workflows run. Only tags of that form
-  count, upstream's included; a tag is never moved or deleted. Every switched-on fork gets these if you turn this
-  on, one with its own release scheme as well.
 - `agent` (on): hand an upstream conflict to the agent (see Agent). Off, it waits for you.
 
-`run --verbose` says which steps a setting skipped. Before 0.10.0 each fork held its own four switches; such a config
-is read as the one set: a switch is on when any switched-on fork had it on, `tags` only when every one had.
+`run --verbose` says which steps a setting skipped. Before 0.10.0 each fork held its own switches; such a config
+is read as the one set: a switch is on when any switched-on fork had it on.
+
+Two switches are each fork's own, in its strip in the panel, both off until you turn them on:
+
+```sh
+omarchy-fork-maintenance set owner/fork <tags|local-checks> <on|off>
+omarchy-fork-maintenance set owner/fork check-command "make test"
+omarchy-fork-maintenance set owner/fork check-command none
+```
+
+- `tags`, Release tags: push calendar release tags. When the default branch is ahead of its latest tag and the checks
+  on its head passed, the engine pushes `v<year>.<month*100+day>.<n>` (UTC date, no leading zeros, n counting up per
+  day, so `v2026.105.1` is the first on 5 January 2026) as you, so that tag-triggered workflows run. Only tags of that
+  form count, upstream's included; a tag is never moved or deleted. From 0.10.0 to 0.16.0 this was one switch for all
+  forks: a config that had it on is read with tags on for each fork switched on then, and off for the others.
+- `local-checks`, Local checks: for a fork GitHub runs no checks of, because its Actions are off or it has no CI.
+  The fork's check command, the field under the switch, then says whether a commit passed, and GitHub's check runs
+  no longer count for that fork. See Local checks.
+
+### Local checks
+
+The check command runs on the runner, through your login shell, at the root of a fresh checkout of the commit, with a
+temp folder of its own; both are removed when it ends. Exit 0 is a pass. It can be a chain, such as
+`npm ci && npm run build && npm test`; a command that needs `CI` set exports it itself. It runs in the background, in
+its own systemd unit, so a suite that takes half an hour holds up nothing: a run starts it and a later run reads its
+result. Each commit is checked once; Sync now runs a failed one again, and so does a changed command. The fork's row
+shows the newest check as running, passed or failed, with its log, which is kept for a week in
+`$XDG_STATE_HOME/omarchy-fork-maintenance/checks/`.
+
+- The sync PR merges once the command passed on its head, and the default branch is tagged once it passed there.
+- Each result is posted to GitHub as a commit status named `omarchy-fork-maintenance/local-checks`, which needs no
+  Actions, so the PR shows it.
+- If the default branch's protection requires checks, which can't run, the merge it refuses is made again as an
+  administrator (`gh pr merge --admin`), still only at the head that passed. That goes past everything the protection
+  asks for, a required review too. It happens only with this switch on, and only for the sync PR.
+- An open sync PR takes upstream's new commits at every run instead of waiting for the next slot, since no check of
+  GitHub's starts over when it moves. A check running on its head is left to finish, and a head that passed is left
+  for its merge, before the branch moves again.
+- On without a check command, the fork gets a `WARN` and nothing merges.
 
 Choose Daily or Weekly, a weekday for Weekly, and an hour in the panel's Sync tab. The default for all forks is
 Monday at 03:00 in the runner's local time. If the runner was off at the scheduled time, its next check catches up.
@@ -387,10 +422,11 @@ switched-on fork it also adds `pr` (`null` or `number`, `url`, `draft`,
 its checks can't be read, and the `failed` names), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
 6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and `lastLog` (the kept log
-of a loop that is over, or `""`). A fork waiting
+of a loop that is over, or `""`). Each also has its own `tags`, `localChecks` and `checkCommand`, and `check` (`null`, or the `sha`,
+`state` and `log` of its newest local check; `state` is `running`, `passed`, `failed`, or `""` for one to run again). A fork waiting
 for an agent has `waiting: true` in its `agent` or `review` object. Top-level fields include `needsYouTotal` over all
 forks, `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), `schedule` (`every`, `weekday`, `hour`),
-`settings` (`sync`, `merge`, `tags`, `agent`, for all forks), and `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
+`settings` (`sync`, `merge`, `agent`, for all forks), and `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
 installed), `installed` (the presets found, `id`, `name`, `path`), `model` and `effort` (`null` for the harness's
 default) and `instructions` (`shipped` or `user`), and the
 top-level `conventions` (`true` while "Recommended fork conventions" is on).

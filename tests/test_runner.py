@@ -277,10 +277,10 @@ class Forwarding(RunnerCase):
         self.out, self.err = io.StringIO(), io.StringIO()
 
     def test_a_panel_command_runs_on_the_runner(self):
-        self.assertEqual(self.main("set", "tags", "on"), 0, self.err.getvalue())
-        self.assertEqual(json.loads(self.out.getvalue())["settings"]["tags"], True)
+        self.assertEqual(self.main("set", "merge", "off"), 0, self.err.getvalue())
+        self.assertEqual(json.loads(self.out.getvalue())["settings"]["merge"], False)
         held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
-        self.assertTrue(held["settings"]["tags"])
+        self.assertFalse(held["settings"]["merge"])
         self.assertNotIn("settings", config.load())  # this machine's config is untouched
         self.assertEqual(len(self.ssh_calls), 1)
 
@@ -334,15 +334,15 @@ class Forwarding(RunnerCase):
 
     def test_a_runner_that_chose_a_runner_of_its_own_still_runs_what_it_is_sent(self):
         (self.vps / ".config/omarchy-fork-maintenance/panel.json").write_text('{"runner": "box"}\n')
-        self.assertEqual(self.main("set", "tags", "on"), 0, self.err.getvalue())
+        self.assertEqual(self.main("set", "merge", "off"), 0, self.err.getvalue())
         held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
-        self.assertTrue(held["settings"]["tags"])
+        self.assertFalse(held["settings"]["merge"])
 
     def test_the_timer_runs_on_the_machine_it_is_on(self):
         start = schedule.service_text().split("ExecStart=", 1)[1].splitlines()[0]
         self.assertTrue(start.endswith(" --here run"), start)
-        self.assertEqual(self.main("--here", "set", "tags", "on"), 0, self.err.getvalue())
-        self.assertTrue(config.load()["settings"]["tags"])  # this machine's, though vps is the runner
+        self.assertEqual(self.main("--here", "set", "merge", "off"), 0, self.err.getvalue())
+        self.assertFalse(config.load()["settings"]["merge"])  # this machine's, though vps is the runner
         self.assertEqual(self.ssh_calls, [])
 
     def test_the_machines_and_the_runner_choice_stay_here(self):

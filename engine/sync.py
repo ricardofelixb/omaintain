@@ -37,7 +37,7 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, config, copies, github, review, runner, schedule, seen, tags
+from engine import agents, checks, config, copies, github, review, runner, schedule, seen, tags
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
@@ -110,7 +110,8 @@ class Job:
     ) -> None:
         self.fork, self.work, self.dry, self.say, self.warn_line = fork, work, dry, say, warn
         self.force = force  # sync now: the sync is due, and an open branch takes upstream's news at once
-        self.settings = {**config.SETTINGS, **(settings or {})}  # which steps the forks get
+        # which steps the forks get, and what this one holds of its own
+        self.settings: Dict[str, Any] = {**config.SETTINGS, **config.fork_options(fork.slug), **(settings or {})}
         self.slot = slot or schedule.slot(now())  # when all forks last were to sync
         self.verbose = verbose  # say which steps a setting skipped
         self.base = ""  # the fork's default branch
@@ -159,13 +160,18 @@ class Job:
         except Failed as error:
             return self.warn(str(error))
         said: Set[str] = set()
-        for step in (self.actions, self.sync, self.merge, self.tag):
+        for step in (self.report, self.actions, self.sync, self.merge, self.tag):
             try:
                 step()
             except Failed as error:
                 if str(error) not in said:
                     said.add(str(error))
                     self.warn(str(error))
+
+    def report(self) -> None:
+        """The results of the local checks that GitHub doesn't have yet, whether or not their commits are still read."""
+        for problem in [] if self.dry else checks.report(self.fork.slug):
+            self.warn(problem)
 
     def default_of(self, remote: str) -> str:
         code, out = self.git("ls-remote", "--symref", remote, "HEAD")
@@ -201,7 +207,7 @@ class Job:
         tip = self.rev(mine)
         live = bool(tip) and not self.is_ancestor(mine, base)  # a branch already merged into base starts over
         open_pr = live and bool(self.prs())
-        due = self.force or self.due()
+        due = self.force or self.due() or (open_pr and self.stale(tip))
         if not open_pr and (off or not news or not due):  # a branch left by a closed PR waits too
             if not news:
                 self.note_serviced()
@@ -243,6 +249,13 @@ class Job:
             self.log("nothing to sync")
         if not news or (not off and self.is_ancestor(theirs, "HEAD")):
             self.note_serviced()
+
+    def stale(self, tip: str) -> bool:
+        """Whether the open sync PR takes upstream's news on this run, though its slot was serviced: with local checks
+        no check of GitHub's starts over when the branch moves. A check that runs on its head, or passed there and
+        waits for the merge, holds it still."""
+        own = self.settings
+        return bool(own["localChecks"]) and checks.state(self.fork.slug, tip, own["checkCommand"]) not in ("running", "passed")
 
     def first_seen(self, sha: str) -> datetime.datetime:
         """When the sync branch was last pushed at sha, by GitHub's events or this machine's notes: now, when
@@ -668,6 +681,9 @@ class Job:
         else:
             args = ("pr", "merge", str(number), "--merge", "--delete-branch", "--match-head-commit", pr.head)
             code, out = github.gh(self.fork.slug, *args)
+            if code and self.settings["localChecks"] and self.required() - {checks.CONTEXT}:
+                # the checks the branch requires can't run: its local ones passed, so it is merged past them
+                code, out = github.gh(self.fork.slug, *args, "--admin")
             if code == 0:
                 review.end(self.fork.slug)
                 return self.log(f"merged PR #{number}")
@@ -795,7 +811,33 @@ class Job:
         return runs
 
     def checks(self, sha: str, agent: bool = False) -> Tuple[str, List[str]]:
+        if self.settings["localChecks"]:
+            return self.local(sha)
         return self.judge(sha, self.relevant(sha, agent), agent)
+
+    def local(self, sha: str) -> Tuple[str, List[str]]:
+        """A commit's checks as the fork's own command on this runner has them, instead of GitHub's runs: started in
+        the background when the commit has none yet, and read on a later run. That it runs is posted to GitHub as a
+        commit status here, and how it ended by `report`. Sync now runs a failed one again."""
+        slug, command = self.fork.slug, str(self.settings["checkCommand"])
+        if not command:
+            raise Failed("local checks are on without a command: set the fork's check command")
+        found = checks.state(slug, sha, command)
+        if self.dry:
+            return {"passed": "passed", "failed": "failed"}.get(found, "pending"), ["local checks"] * (found == "failed")
+        if not found or (found == "failed" and self.force):
+            env = {name: value for name, value in os.environ.items() if name != "CI"}  # as a person runs
+            try:
+                checks.start(slug, sha, command, github.remote_url(slug), env, spawn)
+            except (agents.Error, OSError) as error:
+                why = str(error).removeprefix("can't start the agent: ")
+                raise Failed(f"can't start the local checks of {sha[:7]}: {why}") from None
+            self.log(f"local checks started on {sha[:7]}")
+            found = "running"
+        problem = found == "running" and checks.post(slug, sha, found)
+        if problem:
+            self.warn(problem)
+        return {"running": "pending"}.get(found, found), ["local checks"] * (found == "failed")
 
     def judge(self, sha: str, runs: List[Run], agent: bool = False) -> Tuple[str, List[str]]:
         """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit's relevant
@@ -824,8 +866,11 @@ class Job:
         return int(out.strip())
 
     def actions(self) -> None:
-        """A fork's Actions stay off until enabled on GitHub: then no check runs, and nothing merges."""
+        """A fork's Actions stay off until enabled on GitHub: then no check runs, and nothing merges; unless its checks
+        are local."""
         slug = self.fork.slug
+        if self.settings["localChecks"]:
+            return
         jq = r'.workflows[] | "\(.state) \(.name)"'
         code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/actions/workflows?per_page=100", "--jq", jq, json_out=True)
         if code:

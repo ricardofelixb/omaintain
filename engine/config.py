@@ -12,7 +12,8 @@ from typing import Any, Dict, Iterator, List, Optional
 
 NAME = "omarchy-fork-maintenance"
 VERSION = 1
-SETTINGS = {"sync": True, "merge": True, "tags": False, "agent": True}  # what the forks get, until the user says otherwise
+SETTINGS = {"sync": True, "merge": True, "agent": True}  # what the forks get, until the user says otherwise
+FORK_SWITCHES = {"tags": "tags", "local-checks": "localChecks"}  # a fork's own switches as `set` names them, off until turned on
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 SCHEDULE = {"every": "week", "weekday": "monday", "hour": 3}  # when all forks sync, on the runner's own clock
 REVIEW_ROUNDS = (1, 5)  # the review rounds the user may choose
@@ -116,15 +117,23 @@ def rescheduled(data: Dict[str, Any]) -> Dict[str, Any]:
 
 def migrated(data: Dict[str, Any]) -> Dict[str, Any]:
     """A config from before 0.10.0, when each fork held its own settings, with them as the one set for all forks: a
-    setting is on when any switched-on fork had it on, but tags only when every one had, as a fork with its own
-    release scheme shouldn't get calendar tags. The next save writes it so. A set the config already holds stays."""
+    setting is on when any switched-on fork had it on. A set the config already holds stays. And one from 0.10.0 to
+    0.16.0, when tags were in that set, with tags as each fork's own again: on for the forks switched on, when the
+    one switch was. The next save writes it so."""
     entries = [entry for entry in data["forks"].values() if isinstance(entry, dict)]
+    held = data.get("settings")
+    if isinstance(held, dict) and "tags" in held:
+        on = held.pop("tags") is True
+        for entry in entries:
+            entry.pop("tags", None)
+            if on and entry.get("enabled") is True:
+                entry["tags"] = True
     if not any(SETTINGS.keys() & entry.keys() for entry in entries):
         return data
     on = [entry for entry in entries if entry.get("enabled") is True]
     if on and not isinstance(data.get("settings"), dict):
         had = {name: [e[name] if isinstance(e.get(name), bool) else default for e in on] for name, default in SETTINGS.items()}
-        data["settings"] = {name: (all if name == "tags" else any)(values) for name, values in had.items()}
+        data["settings"] = {name: any(values) for name, values in had.items()}
     for slug, entry in data["forks"].items():
         if isinstance(entry, dict):
             data["forks"][slug] = {key: value for key, value in entry.items() if key not in SETTINGS}
@@ -298,16 +307,39 @@ def update_command(slug: str) -> str:
 
 def set_update_command(slug: str, command: str) -> None:
     """Save a fork's update command, one line; '' removes it."""
-    command = command.strip()
-    if not command.isprintable():
-        raise ConfigError("the update command is one line")
+    set_fork(slug, "updateCommand", one_line(command, "update"))
+
+
+def one_line(command: str, what: str) -> str:
+    if not command.strip().isprintable():
+        raise ConfigError(f"the {what} command is one line")
+    return command.strip()
+
+
+def fork_options(slug: str) -> Dict[str, Any]:
+    """What a fork holds of its own: whether it gets release tags, and whether its checks run on the runner, with
+    their command; off and '' for what the config lacks or holds wrong."""
+    entry = load()["forks"].get(slug)
+    entry = entry if isinstance(entry, dict) else {}
+    command = entry.get("checkCommand")
+    switches = {key: entry.get(key) is True for key in FORK_SWITCHES.values()}
+    return {**switches, "checkCommand": command if isinstance(command, str) else ""}
+
+
+def set_check_command(slug: str, command: str) -> None:
+    """Save the command of a fork's local checks, one line; '' removes it."""
+    set_fork(slug, "checkCommand", one_line(command, "check"))
+
+
+def set_fork(slug: str, key: str, value: Any) -> None:
+    """Save one thing a fork holds of its own; off or '' is left out of the config, as it is the default."""
     with transaction():
         data = load()
         if not isinstance(data["forks"].get(slug), dict):
             raise ConfigError(f"{slug} is not switched on yet; switch it on first")
-        entry = {**data["forks"][slug], "updateCommand": command}
-        if not command:
-            del entry["updateCommand"]
+        entry = {**data["forks"][slug], key: value}
+        if not value:
+            del entry[key]
         data["forks"][slug] = entry
         save(data)
 

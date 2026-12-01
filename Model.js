@@ -152,12 +152,26 @@ function agentText(fork) {
   return "agent resolving since " + pad(at.getHours()) + ":" + pad(at.getMinutes())
 }
 
-// The agent's log when this machine has it: an absolute path of plain characters, which an editor opens.
+// A log when this machine has it: an absolute path of plain characters, which an editor opens.
+function plainPath(log) {
+  return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
+}
+
 function agentLog(fork) {
   var loop = fork && fork.enabled && fork.review ? String(fork.review.log || "") : ""
   var log = loop || (fork && fork.enabled && fork.agent ? String(fork.agent.log || "") : "")
-  log = log || (fork && fork.enabled ? String(fork.lastLog || "") : "")  // of a loop that is over, kept a while
-  return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
+  return plainPath(log || (fork && fork.enabled ? String(fork.lastLog || "") : ""))  // of a loop that is over, kept a while
+}
+
+// What a fork's local checks made of the newest commit they ran on. Empty without one, or when it is to run again.
+function checkText(fork) {
+  var check = fork && fork.enabled && fork.localChecks ? fork.check : null
+  if (!check || ["running", "passed", "failed"].indexOf(check.state) < 0) return ""
+  return "local checks " + check.state + " on " + String(check.sha).slice(0, 7)
+}
+
+function checkLog(fork) {
+  return checkText(fork) === "" ? "" : plainPath(String(fork.check.log || ""))
 }
 
 function stoppedReview(fork) {
@@ -210,7 +224,9 @@ function keepState(old, forks) {
     var before = known[fork.slug]
     if (fork.needsYou !== undefined || !fork.enabled || !before) return fork
     return Object.assign({}, fork, { behind: before.behind, pr: before.pr, lastRun: before.lastRun, agent: before.agent, review: before.review,
-                                       needsYou: before.needsYou, copies: before.copies, updateCommand: before.updateCommand })
+                                       needsYou: before.needsYou, copies: before.copies, updateCommand: before.updateCommand,
+                                       tags: before.tags, localChecks: before.localChecks, checkCommand: before.checkCommand,
+                                       check: before.check })
   })
 }
 
@@ -224,11 +240,18 @@ function withSwitches(forks, switches) {
 }
 
 // What the switched-on forks get, all of them alike, in the order of the Sync tab. A subtitle only where the name
-// leaves it unclear; the tags one says what the tags look like, since a fork with its own release scheme gets them too.
+// leaves it unclear.
 var SETTINGS = [
   { name: "sync", title: "Sync PR", subtitle: "Opens a PR with upstream's changes" },
-  { name: "merge", title: "Merge when checks pass", subtitle: "" },
-  { name: "tags", title: "Release tags", subtitle: "Tags like v2026.105.1 once checks pass" }
+  { name: "merge", title: "Merge when checks pass", subtitle: "" }
+]
+
+// What a fork has of its own, in the order of its strip: by the name `set` takes and the key its state has. The tags
+// one says what the tags look like, since a fork with its own release scheme gets them too.
+var FORK_SETTINGS = [
+  { name: "tags", key: "tags", title: "Release tags", subtitle: "Tags like v2026.105.1 once checks pass" },
+  { name: "local-checks", key: "localChecks", title: "Local checks",
+    subtitle: "Your command on the runner passes a commit, not GitHub's checks; merges as admin past required ones" }
 ]
 
 // What a custom command may hold, as the engine fills them in, shell-quoted.
@@ -383,6 +406,12 @@ function settingRows(settings) {
   var chosen = settings || {}
   return SETTINGS.map(function(row) {
     return { name: row.name, title: row.title, subtitle: row.subtitle, on: chosen[row.name] === true }
+  })
+}
+
+function forkSettingRows(fork) {
+  return FORK_SETTINGS.map(function(row) {
+    return { name: row.name, key: row.key, title: row.title, subtitle: row.subtitle, on: !!fork && fork[row.key] === true }
   })
 }
 

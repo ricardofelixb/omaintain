@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from engine import agents, config, github, review, seen, sync
+from engine import agents, checks, config, github, review, seen, sync
 
 PARALLEL = 6
 STUCK = re.compile(r"^upstream sync conflicts in .*: the agent didn't resolve them")  # see sync.Job.resolve
@@ -114,14 +114,16 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
         agent = job.carries_claim(pr.head)
         if agent is None:  # which rules apply is unknown
             raise sync.Failed("can't tell if the PR is an agent's")
-        runs = job.relevant(pr.head, agent)
-        state, failed = job.judge(pr.head, runs, agent)  # empty runs too: the grace period of a new push is judge's to give
+        local = bool(job.settings["localChecks"])  # then the fork's own command says, as the dry job only reads it
+        runs = [] if local else job.relevant(pr.head, agent)
+        # empty runs too: the grace period of a new push is judge's to give
+        state, failed = job.checks(pr.head) if local else job.judge(pr.head, runs, agent)
     except sync.Failed:
         return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": "unknown", "failed": []}
-    checks = "none" if state == "missing" or (state == "passed" and not runs) else state
-    if checks == "passed" and not job.settings["merge"]:
-        checks = "ready"  # passed, and the user's to merge
-    return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": checks, "failed": failed}
+    shown = "none" if state == "missing" or (state == "passed" and not runs and not local) else state
+    if shown == "passed" and not job.settings["merge"]:
+        shown = "ready"  # passed, and the user's to merge
+    return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": shown, "failed": failed}
 
 
 def last_run(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
@@ -204,11 +206,12 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Di
         job.base = branch
         job.first_seen = lambda sha: observe(slug, sha)  # a read only looks: it keeps its own notes
         pr = pull_request(job)
-    last, loop = last_run(report, slug), review_of(slug)
+    last, loop, own = last_run(report, slug), review_of(slug), config.fork_options(slug)
     return {
         "behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "review": loop,
         "lastLog": "" if loop else agents.last_log(slug),  # of a loop that is over, kept a while to be read
         "needsYou": needs_you(pr, last, loop), "updateCommand": config.update_command(slug),
+        **own, "check": checks.latest(slug, own["checkCommand"]) if own["localChecks"] else None,
         "copies": (copies or {}).get(slug),  # left alone or a failed command shows, but needs no one: the fork is fine
     }  # fmt: skip
 
