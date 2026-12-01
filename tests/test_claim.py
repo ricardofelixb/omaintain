@@ -632,6 +632,29 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent stopped without pushing"])
         self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "no-push"))
 
+    def loop_action(self, action):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = load_entry().main(["--here", action, "me/app"])
+        return code, out.getvalue()
+
+    def test_retry_replaces_the_draft_and_restarts_at_round_one_with_current_selection(self):
+        self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the banner\n")
+        self.assertEqual(self.run_forks(), [])
+        self.assertTrue(self.run_forks())  # the second resolver stopped without pushing
+        self.assertEqual((self.loop()["phase"], self.loop()["round"]), ("needs-you", 2))
+        with mock.patch.object(agents.shutil, "which", lambda name: f"/bin/{name}"):
+            config.set_agent({"preset": "codex", "model": "gpt-6.2-sol"})
+            code, out = self.loop_action("retry")
+        self.assertEqual(code, 0, out)
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], loop["findings"], loop["facts"]["pr"]), ("resolving", 1, "", 2))
+        self.assertEqual([(p["number"], p["draft"]) for p in self.gh.prs], [(2, True)])
+        self.assertIn("codex", self.spawned[-1][0][0][2])
+        self.assertIn("gpt-6.2-sol", self.spawned[-1][0][0][2])
+        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
+
     def other_machines_claim(self, body):
         """Another machine's claim with this body, its draft PR and its agent's merge, ten hours ago; returns the merge."""
         self.advance(0)
