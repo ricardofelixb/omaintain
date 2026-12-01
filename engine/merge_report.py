@@ -6,6 +6,7 @@ candidates for the agent to judge, not verdicts. It commits and pushes nothing."
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import hashlib
 import json
@@ -72,8 +73,8 @@ def find_merge(repo: str, named: Optional[str] = None) -> str:
 
 def conflicts(repo: str, merge: str, head: str) -> List[Dict[str, Any]]:
     """Each file that conflicted when the merge is made again, with how the merge resolved it (the diff from the
-    automatic merge and its conflict markers to the merge), whose side HEAD's copy equals whole, and whether a commit
-    after the merge changed it."""
+    automatic merge and its conflict markers to the merge), whose side the merge's copy equals whole, whether a commit
+    after the merge changed it, and whose side HEAD's copy equals whole once one did."""
     listed = git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", f"{merge}^1", f"{merge}^2", ok=(0, 1))[1]
     found = []
     for file in sorted(set(filter(None, listed.split("\0")[1:]))):
@@ -81,9 +82,12 @@ def conflicts(repo: str, merge: str, head: str) -> List[Dict[str, Any]]:
         if len(lines) > DIFF_LINES:
             more = f"... {len(lines) - DIFF_LINES} more lines: git show --remerge-diff {merge[:12]} -- {file}"
             lines = lines[:DIFF_LINES] + [more]
-        whole = next((side for side, parent in SIDES if not git(repo, "diff", "--quiet", merge + parent, head, "--", file, ok=(0, 1))[0]), None)
+        whole, now = (
+            next((side for side, parent in SIDES if not git(repo, "diff", "--quiet", merge + parent, at, "--", file, ok=(0, 1))[0]), None)
+            for at in (merge, head)
+        )
         later = bool(git(repo, "diff", "--quiet", merge, head, "--", file, ok=(0, 1))[0])
-        found.append({"file": file, "whole": whole, "changedLater": later, "diff": "\n".join(lines)})
+        found.append({"file": file, "whole": whole, "wholeAtHead": now if later else None, "changedLater": later, "diff": "\n".join(lines)})
     return found
 
 
@@ -111,15 +115,18 @@ def lines_at(repo: str, commit: str, file: str) -> List[str]:
     return [] if code else text.split("\n")
 
 
-def times(block: List[str], lines: List[str]) -> int:
-    return sum(lines[at : at + len(block)] == block for at in range(len(lines) - len(block) + 1))
+def meet(one: Tuple[int, int], other: Tuple[int, int]) -> bool:
+    """Whether two spans of a file share a line. Neighbours share none, but an insertion meets the lines it is beside."""
+    (first, last), (begin, end) = one, other
+    return first < end and begin < last if first < last and begin < end else first <= end and begin <= last
 
 
 def dropped(repo: str, base: str, fork: str, upstream: str, head: str) -> List[Dict[str, Any]]:
     """The fork's own changes (merge base to the fork's side) that HEAD no longer holds though upstream left their
-    lines alone: of the lines the fork added, those the way from the fork's file to HEAD's removes, and lines the
-    fork removed that are back. Where upstream changed the same or the next lines the two sides conflicted, which
-    `conflicts` reports."""
+    lines alone: of the lines the fork added, those the way from the fork's file to HEAD's removes, else of the lines
+    the fork removed, those HEAD's file has more often than a merge of the two sides would (as often as the fork's,
+    and once more for each time upstream added the same line, a `}` say, anywhere). Where upstream changed the same
+    lines the two sides conflicted, which `conflicts` reports."""
     def names(*revs: str) -> List[str]:
         return list(filter(None, git(repo, "diff", "--name-only", "-z", "--no-renames", *revs)[1].split("\0")))
 
@@ -127,16 +134,15 @@ def dropped(repo: str, base: str, fork: str, upstream: str, head: str) -> List[D
     found = []
     for file in own and names(fork, head, "--", *own):  # a file HEAD has as the fork had it lost nothing
         theirs = [span(start, count) for start, count, _, _, _ in hunks(repo, base, upstream, file)]
-        result, before = lines_at(repo, head, file), lines_at(repo, fork, file)
+        was, ours, plain, result = (collections.Counter(lines_at(repo, at, file)) for at in (base, fork, upstream, head))
         lost = {at + n for at, count, _, _, _ in hunks(repo, fork, head, file) for n in range(count)}  # of the fork's file
         for start, count, line, removed, added in hunks(repo, base, fork, file):
-            first, last = span(start, count)
-            if any(first <= end and begin <= last for begin, end in theirs):
+            if any(meet(span(start, count), place) for place in theirs):
                 continue
             gone = [n for n in range(len(added)) if line + n in lost and added[n].strip()]
-            lines = [added[n] for n in gone] if added else removed if times(removed, result) > times(removed, before) else []
+            back = [] if gone else [text for text in removed if text.strip() and result[text] > ours[text] + plain[text] - was[text]]
+            lines, kind, where = ([added[n] for n in gone], "added", line + gone[0]) if gone else (back, "removed", line)
             if lines:
-                where, kind = line + (gone[0] if added else 0), "added" if added else "removed"
                 found.append({"file": file, "line": where, "kind": kind, "count": len(lines), "lines": lines[:HUNK_LINES]})
     return found
 
@@ -261,12 +267,12 @@ def checks(root: str, fork: str, upstream: str, head: str, fresh: bool, limit: f
     of the merge, so nothing upstream wrote is run as a command), else the obvious ones. Each failing one also runs
     at plain upstream, which says whether the failure is new. A pass at HEAD and every result at upstream are
     remembered by tree and command; a failure at HEAD runs again each time, as does everything when `fresh` or, at
-    HEAD, when tracked files hold changes that aren't committed. Where upstream can't be checked out (a sandbox that
+    HEAD, when the checkout holds changes that aren't committed, files git doesn't track among them. Where upstream can't be checked out (a sandbox that
     keeps the repo's git folder read-only), a failure's origin is unknown and says why."""
     commands, source = listed_checks(git(root, "show", f"{fork}:docs/fork.md", ok=(0, 128))[1]), "docs/fork.md"
     if not commands:
         commands, source = obvious_checks(root)
-    dirty = bool(git(root, "status", "--porcelain", "--untracked-files=no")[1].strip())
+    dirty = bool(git(root, "status", "--porcelain")[1].strip())
     here, there = (git(root, "rev-parse", f"{commit}^{{tree}}")[1].strip() for commit in (head, upstream))
     results = []
     with contextlib.ExitStack() as stack:
@@ -330,9 +336,10 @@ def render(report: Dict[str, Any]) -> str:
         f"Conflicts ({len(report['conflicts'])}): how the merge resolved each, as `git show --remerge-diff` shows it",
     ]
     for conflict in report["conflicts"]:
-        whole = conflict["whole"]
-        how = f"EQUALS {whole.upper()}'S SIDE WHOLE (nothing of the other side's change to it is left)" if whole else "resolved by hand"
-        lines += [f"- {conflict['file']}: {how}{', changed again after the merge' if conflict['changedLater'] else ''}"]
+        whole, now = conflict["whole"], conflict["wholeAtHead"]
+        how = f"EQUALS {whole.upper()}'S SIDE WHOLE in the merge (nothing of the other side's change to it was left)" if whole else "resolved by hand"
+        later = ", changed again after the merge" + (f": HEAD's copy EQUALS {now.upper()}'S SIDE WHOLE" if now else "")
+        lines += [f"- {conflict['file']}: {how}{later if conflict['changedLater'] else ''}"]
         lines += indented(conflict["diff"])
     lines += ["", f"Dropped fork changes ({len(report['dropped'])}): changes of the fork HEAD no longer holds, where upstream left the lines alone"]
     for change in report["dropped"]:
