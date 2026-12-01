@@ -43,6 +43,8 @@ class FakeGh:
         self.pushes = []  # when GitHub's events say the sync branch was pushed, as it prints them
         self.cross_repo = []  # numbers of the open PRs whose head lives in another repo
         self.checks_down = False  # reading the checks of a commit fails
+        self.posted = []  # (commit, state, context) of each commit status posted
+        self.blocks = False  # the default branch's protection refuses a merge that isn't an admin's
         self.claims_down = False  # looking for a claim among a branch's commits fails
         self.behind = 0  # how many commits upstream has that the fork lacks; None when the compare fails
         self.races = False  # another machine opens the PR first
@@ -111,6 +113,8 @@ class FakeGh:
         pr = found[0]
         if pr.get("draft"):
             return 1, "Pull request is still a draft"
+        if self.blocks and "--admin" not in args:
+            return 1, f"X Pull request me/app#{pr['number']} is not mergeable: the base branch policy prohibits the merge."
         origin, git = self.case.origin, self.case.git
         base, head = self.case.tip(pr["base"]), self.case.tip(pr["head"])
         if "--match-head-commit" in args and args[args.index("--match-head-commit") + 1] != head:
@@ -152,6 +156,10 @@ class FakeGh:
             return 0, "\n".join(self.required)
         if self.checks_down:
             return 1, "gh: Server Error (HTTP 502)"
+        if "/statuses/" in endpoint:
+            fields = dict(arg.split("=", 1) for arg in args[args.index(endpoint) + 1 :] if "=" in arg)
+            self.posted.append((endpoint.rsplit("/", 1)[1], fields["state"], fields["context"]))
+            return 0, ""
         sha = endpoint.split("/commits/")[1].split("/")[0]
         if endpoint.split("?")[0].endswith("/status"):
             lines = self.statuses.get(sha, [])
