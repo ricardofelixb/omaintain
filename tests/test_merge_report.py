@@ -3,6 +3,8 @@ one conflict by hand, took upstream's side whole for another, dropped one fork c
 
 # pyright: basic
 
+import collections
+import json
 import os
 import subprocess
 import sys
@@ -33,7 +35,7 @@ class MergeReport(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.base = Path(temp.name)
+        self.base = Path(temp.name).resolve()
         self.repo, self.runs = self.base / "fork", self.base / "runs"
         env = {
             "XDG_STATE_HOME": str(self.base / "state"), "RUNS": str(self.runs), "GIT_CONFIG_GLOBAL": os.devnull,
@@ -94,6 +96,71 @@ class MergeReport(unittest.TestCase):
         os.unlink(self.repo / "fork-only.txt")
         self.commit("fix: tidy", {})
         self.assertEqual([(d["file"], d["line"]) for d in merge_report.build(str(self.repo))["dropped"]], [("fork-only.txt", 1)])
+
+    def ran(self):
+        return dict(collections.Counter(self.runs.read_text().split()))
+
+    def test_a_failing_check_is_new_or_also_fails_on_upstream_and_a_second_run_reuses_what_it_can(self):
+        def marks(report):
+            return {check["command"]: (check["status"], check.get("origin")) for check in report["checks"]["results"]}
+
+        first = merge_report.build(self.fork())
+        expected = {
+            "sh checks/both.sh": ("fail", "also fails on upstream"), "sh checks/new.sh": ("fail", "new"),
+            "sh checks/pass.sh": ("pass", None),
+        }  # fmt: skip
+        self.assertEqual((first["checks"]["source"], marks(first)), ("docs/fork.md", expected))  # not the flaky list's `false`
+        self.assertIn("both is broken", first["checks"]["results"][0]["output"])
+        self.assertEqual(self.ran(), {"both": 2, "new": 2, "pass": 1})  # a failing one at HEAD and at upstream
+        again = merge_report.build(str(self.repo))
+        self.assertEqual(marks(again), expected)
+        both, _, passing = again["checks"]["results"]
+        self.assertTrue(passing["cached"] and both["upstream"]["cached"] and not both["cached"])
+        self.assertEqual(self.ran(), {"both": 3, "new": 3, "pass": 1})  # only what failed at HEAD ran, and only there
+        (self.repo / "note.txt").write_text("not committed\n")
+        self.assertTrue(merge_report.build(str(self.repo))["checks"]["dirty"])
+        self.assertEqual(self.ran()["pass"], 2)  # HEAD's results say nothing of files that aren't HEAD's
+        self.git("checkout", "--", "note.txt")
+        merge_report.build(str(self.repo), fresh=True)
+        self.assertEqual(self.ran(), {"both": 6, "new": 6, "pass": 3})
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)  # upstream's worktree is gone
+        self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), ("", first["head"]))
+
+    def test_a_check_over_its_time_is_reported_as_a_timeout(self):
+        repo = self.fork({"docs/fork.md": "## Quick checks\n\n- `sleep 30`\n"})
+        check = merge_report.build(repo, limit=0.2)["checks"]["results"][0]
+        self.assertEqual((check["command"], check["status"]), ("sleep 30", "timeout"))
+        self.assertNotIn("upstream", check)
+
+    def test_without_listed_checks_the_obvious_ones_are_found(self):
+        scripts = {"lint": "x", "typecheck": "y", "deploy": "z"}
+        own = {"package.json": json.dumps({"scripts": scripts}), "bun.lock": "", "Makefile": "check:\n\ttrue\n"}
+        with mock.patch.object(merge_report, "run_check", return_value={"code": 0, "seconds": 0.0, "output": ""}):
+            checks = merge_report.build(self.fork(own))["checks"]
+        self.assertEqual(checks["source"], "package.json scripts, Makefile")
+        self.assertEqual([check["command"] for check in checks["results"]], ["bun run typecheck", "bun run lint", "make check"])
+
+    def test_upstream_is_checked_with_the_dependencies_installed_here(self):
+        check = "test -e node_modules/tool && test ! -e fork-only.txt"
+        repo = self.fork({"docs/fork.md": f"## Quick checks\n\n```\n{check}\n```\n", ".gitignore": "node_modules\n"})
+        (self.repo / "node_modules").mkdir()
+        (self.repo / "node_modules/tool").write_text("")
+        self.assertEqual(merge_report.build(repo)["checks"]["results"][0]["origin"], "new")
+
+    def test_upstreams_worktree_is_removed_when_the_run_is_interrupted(self):
+        repo, real, seen = self.fork(), merge_report.run_check, []
+
+        def interrupted(command, where, limit):
+            if where == repo:
+                return real(command, where, limit)
+            seen.append(where)
+            self.assertTrue(os.path.isdir(where))
+            raise KeyboardInterrupt
+
+        with mock.patch.object(merge_report, "run_check", interrupted), self.assertRaises(KeyboardInterrupt):
+            merge_report.build(repo)
+        self.assertFalse(os.path.exists(seen[0]))
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
 
 
 if __name__ == "__main__":
