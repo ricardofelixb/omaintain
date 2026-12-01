@@ -15,6 +15,10 @@ ShellRoot {
         "The conflict opt-out is not a panel switch")
       expect(Model.changeAnswer(0, JSON.stringify({ settings: settings }), ""),
         { failed: false, note: "", settings: settings }, "A successful toggle keeps the settings without a save notice")
+      const ended = {enabled: true, lastLog: "/state/agents/me-app.reviewer-2.log"}  // its loop is over, the log kept
+      expect([Model.agentText(ended), Model.agentLog(ended)], ["last agent run", ended.lastLog], "the last run's log opens")
+      expect(Model.agentLog({enabled: true, lastLog: ended.lastLog, review: {log: "/state/agents/me-app.resolver-1.log"}}),
+        "/state/agents/me-app.resolver-1.log", "a loop's own log comes first")
       expect(Model.settingsPlaceholder("agent", "vps", "this machine", "ok", false, 1, false, ""),
         "Switching machines…", "Agent shows the machine change in flight")
       expect(Model.settingsPlaceholder("review", "", "vps", "", true, 0, false, ""),
