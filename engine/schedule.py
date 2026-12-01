@@ -20,7 +20,7 @@ from engine import agents, config, github
 
 SERVICE = f"{config.NAME}.service"
 TIMER = f"{config.NAME}.timer"
-COPIED = ("omarchy-fork-maintenance", "VERSION")  # the files of the engine's folder that make the installed copy
+COPIED = ("omaintain", "VERSION")  # the files of the engine's folder that make the installed copy
 COPIED_FOLDERS = ("engine", "prompts", "skills")  # and its folders, when it has them
 
 
@@ -43,7 +43,7 @@ def timer_text() -> str:
     """The timer: a run every hour, which advances merges, checks and agents, and syncs once the slot has passed."""
     return (
         "[Unit]\n"
-        "Description=Run omarchy-fork-maintenance every hour\n"
+        "Description=Run omaintain every hour\n"
         "\n"
         "[Timer]\n"
         "OnCalendar=hourly\n"

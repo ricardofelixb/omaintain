@@ -2,54 +2,54 @@
 """Keeps the GitHub forks you switch on current with their upstream: a sync PR per fork, daily or weekly, merged once its
 checks pass.
 
-  omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
-  omarchy-fork-maintenance enable|disable <slug>   switch a fork on or off; the first on starts the schedule
-  omarchy-fork-maintenance set <sync|merge|agent> <on|off>
+  omaintain forks [--json]          your forks, and which are switched on
+  omaintain enable|disable <slug>   switch a fork on or off; the first on starts the schedule
+  omaintain set <sync|merge|agent> <on|off>
                                                    choose what the maintenance does with the switched-on forks
-  omarchy-fork-maintenance set <slug> <tags|local-checks> <on|off>
+  omaintain set <slug> <tags|local-checks> <on|off>
                                                    that fork's own: calendar release tags, and its checks run on the
                                                    runner instead of GitHub's
-  omarchy-fork-maintenance set <slug> check-command '<command>'|none
+  omaintain set <slug> check-command '<command>'|none
                                                    the command of that fork's local checks; exit 0 is a pass
-  omarchy-fork-maintenance set <slug> update-command '<command>'|none
+  omaintain set <slug> update-command '<command>'|none
                                                    what runs in each copy of that fork after it updated
-  omarchy-fork-maintenance set-schedule [--every day|week] [--weekday <monday..sunday>] [--hour <0-23>]
+  omaintain set-schedule [--every day|week] [--weekday <monday..sunday>] [--hour <0-23>]
                                                    when all forks sync, on the runner's own clock: every day or
                                                    every week on that weekday, at that hour
-  omarchy-fork-maintenance set-agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
-  omarchy-fork-maintenance models --json <id>      the models and effort levels an installed harness offers
-  omarchy-fork-maintenance instructions show|edit|reset|put
+  omaintain set-agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
+  omaintain models --json <id>      the models and effort levels an installed harness offers
+  omaintain instructions show|edit|reset|put
                                                    put: the instructions become what stdin holds
-  omarchy-fork-maintenance set-conventions <on|off>
-                                                   whether the agent of a conflict also follows the fork-maintenance
+  omaintain set-conventions <on|off>
+                                                   whether the agent of a conflict also follows the omaintain-forks
                                                    skill (recommended fork conventions)
-  omarchy-fork-maintenance skills install|remove|status [--json]
+  omaintain skills install|remove|status [--json]
                                                    that skill for your everyday agents, on this machine: copy it to
                                                    the skill folder of each harness installed here, take back the
                                                    copies you didn't change, or say whose is where
-  omarchy-fork-maintenance run [--dry-run] [--verbose] [--fork <slug> [--now]]
+  omaintain run [--dry-run] [--verbose] [--fork <slug> [--now]]
                                                    tend the switched-on forks (or the one named) now; --now
                                                    syncs that fork at once, whatever the schedule says
-  omarchy-fork-maintenance status [--json]         per switched-on fork: behind upstream, sync PR, last run, what
+  omaintain status [--json]         per switched-on fork: behind upstream, sync PR, last run, what
                                                    needs you
-  omarchy-fork-maintenance schedule show [--json]  whether the timer is installed and running, and its next run
-  omarchy-fork-maintenance schedule refresh        after any run, bring the timer's installed copy up to date
-  omarchy-fork-maintenance schedule install|stop   install the copy and the timer as the switches say; stop the
+  omaintain schedule show [--json]  whether the timer is installed and running, and its next run
+  omaintain schedule refresh        after any run, bring the timer's installed copy up to date
+  omaintain schedule install|stop   install the copy and the timer as the switches say; stop the
                                                    timer, keeping the units and the config
-  omarchy-fork-maintenance updates on|off|now|show [--json]|folders <path>...|pull
+  omaintain updates on|off|now|show [--json]|folders <path>...|pull
                                                    update your copies of the forks after a merge; pull: on a
                                                    machine whose runner is another one, do the runner's job here
-  omarchy-fork-maintenance updates add|remove <target>
+  omaintain updates add|remove <target>
                                                    another machine kept updated over ssh (it needs python3 and git)
-  omarchy-fork-maintenance machines [--json] [--any-os]
+  omaintain machines [--json] [--any-os]
                                                    this machine and the Linux peers of your tailnet; --any-os adds
                                                    the macOS ones
-  omarchy-fork-maintenance merge-report [--json] [--merge <commit>] [--fresh] [--timeout <seconds>]
+  omaintain merge-report [--json] [--merge <commit>] [--fresh] [--timeout <seconds>]
                                                    for the agents of a conflict, in a checkout whose HEAD holds the
                                                    merge of upstream: the files that conflicted and how each was
                                                    resolved, the fork changes the result lost, and the repo's quick
                                                    checks, with whether each failure is new or upstream's too
-  omarchy-fork-maintenance runner use <target>|local
+  omaintain runner use <target>|local
                                                    the machine that runs the maintenance: set it up over ssh, and
                                                    from then on the commands above run there (skills, machines,
                                                    runner and schedule stay here); --here before any command runs it on
@@ -78,7 +78,7 @@ def tuning(command: argparse.ArgumentParser) -> None:
 
 
 def parser() -> argparse.ArgumentParser:
-    top = argparse.ArgumentParser(prog="omarchy-fork-maintenance", allow_abbrev=False)
+    top = argparse.ArgumentParser(prog="omaintain", allow_abbrev=False)
     # The timer and the commands a runner is sent run on the machine they are on, whatever runner it chose itself.
     top.add_argument("--here", action="store_true", help="run on this machine, not on the runner the panel chose")
     commands = top.add_subparsers(dest="command", required=True)
@@ -121,7 +121,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
     commands.add_parser("retry", allow_abbrev=False, help="restart a stopped or dismissed review loop").add_argument("slug")
     commands.add_parser("dismiss", allow_abbrev=False, help="clear a stopped review until upstream moves").add_argument("slug")
-    skills_ = commands.add_parser("skills", allow_abbrev=False, help="the fork-maintenance skill in this machine's harnesses")
+    skills_ = commands.add_parser("skills", allow_abbrev=False, help="the omaintain-forks skill in this machine's harnesses")
     skills_.add_argument("action", choices=("install", "remove", "status"))
     skills_.add_argument("--json", action="store_true", help="print the answer the panel reads")
     state = commands.add_parser("status", allow_abbrev=False, help="the state of the switched-on forks")
@@ -364,7 +364,7 @@ def step(slug: str) -> int:
 
 
 def manage_skills(action: str, as_json: bool) -> int:
-    """`skills`: the fork-maintenance skill in the folders of the harnesses installed on this machine. With --json
+    """`skills`: the omaintain-forks skill in the folders of the harnesses installed on this machine. With --json
     the answer is the state of each after the action, as the panel lists them."""
     found = agents.installed()
     try:

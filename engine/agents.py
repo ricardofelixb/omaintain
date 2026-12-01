@@ -6,7 +6,7 @@ that checkout's config, so its `git push` and `gh` need nothing else. It is star
 that a harness installed through mise, npm or the like is found as in a terminal, and detached from the run: under
 systemd in a unit of its own, which the service's end doesn't stop. The prompt is the facts of the conflict followed by
 the instructions: the user's own, fork-conflicts.md beside the config, else the shipped prompts/fork-conflicts.md. With
-"Recommended fork conventions" on, the fork-maintenance skill follows them.
+"Recommended fork conventions" on, the omaintain-forks skill follows them.
 
 The agent is the one the user chose (`set-agent`), a preset or a custom command of their own, else the first installed
 preset. Each placeholder in a command is replaced by its value shell-quoted, a list of files by each one quoted: the

@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
-  "id": "ricardofelixb.fork-maintenance",
-  "name": "Fork maintenance",
-  "version": "0.17.0",
+  "id": "ricardofelixb.omaintain",
+  "name": "Omaintain",
+  "version": "0.18.0",
   "author": "Ricardo Felix",
   "license": "MIT",
-  "description": "Keeps the GitHub forks you switch on current with their upstream: one scheduled sync PR per fork, opened with your own gh login.",
+  "description": "Maintains your GitHub repos on a schedule, with your own gh login. First feature: keeps the forks you switch on current with their upstream, one sync PR per fork.",
   "kinds": ["bar-widget"],
   "activation": "on-demand",
   "entryPoints": {
     "barWidget": "Panel.qml"
   },
   "barWidget": {
-    "displayName": "Fork maintenance",
+    "displayName": "Omaintain",
     "description": "A fork icon with the number of forks switched on, lit with a count when a fork needs you. The panel shows each fork's distance from upstream, its sync PR and checks and what needs you, with a switch and a Sync now button.",
     "category": "Development",
-    "aliases": ["forks", "upstream", "sync", "git"],
+    "aliases": ["forks", "upstream", "sync", "maintain", "git"],
     "allowMultiple": false,
     "defaultSection": "right"
   }

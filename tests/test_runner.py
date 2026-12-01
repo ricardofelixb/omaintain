@@ -26,7 +26,7 @@ sys.dont_write_bytecode = True
 from engine import agents, config, runner, schedule, tailnet
 from support import ROOT, load_entry
 
-TIMER = "omarchy-fork-maintenance.timer"
+TIMER = "omaintain.timer"
 VERSION = (ROOT / "VERSION").read_text().strip()
 USER = pwd.getpwuid(os.getuid()).pw_name
 TOOLS = ("sh", "python3", "git", "tar", "cat", "mkdir", "mktemp", "rm", "id", "env", "dirname")
@@ -111,7 +111,7 @@ class RunnerCase(unittest.TestCase):
 
     def panel(self):
         """panel.json, without its mark of which choice of a runner this is."""
-        held = json.loads((self.desk / "config/omarchy-fork-maintenance/panel.json").read_text())
+        held = json.loads((self.desk / "config/omaintain/panel.json").read_text())
         self.assertRegex(held.pop("selection"), r"^[0-9a-f]{16}$")
         return held
 
@@ -123,17 +123,17 @@ class RunnerCase(unittest.TestCase):
 class Use(RunnerCase):
     def test_moving_the_maintenance_to_a_vps(self):
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
-        engine = self.vps / ".local/share/omarchy-fork-maintenance"
+        engine = self.vps / ".local/share/omaintain"
         self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
-        self.assertTrue(os.access(engine / "omarchy-fork-maintenance", os.X_OK))
-        self.assertFalse((self.vps / ".local/share/omarchy-fork-maintenance.incoming").exists())
-        held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
+        self.assertTrue(os.access(engine / "omaintain", os.X_OK))
+        self.assertFalse((self.vps / ".local/share/omaintain.incoming").exists())
+        held = json.loads((self.vps / ".config/omaintain/config.json").read_text())
         self.assertEqual(held["forks"], {"me/app": {"enabled": True}})
         self.assertIn(f"--user enable --now {TIMER}", self.log(self.vps, "systemctl"))
         self.assertTrue((self.vps / f".config/systemd/user/{TIMER}").exists())
         self.assertEqual(self.log(self.vps, "loginctl"), ["enable-linger --no-ask-password"])
         self.assertEqual(self.local_calls, [("disable", "--now", TIMER)])
-        self.assertTrue((self.desk / "config/omarchy-fork-maintenance/config.json").exists())  # kept here
+        self.assertTrue((self.desk / "config/omaintain/config.json").exists())  # kept here
         self.assertEqual(self.panel(), {"runner": "vps"})
         said = self.out.getvalue().splitlines()
         self.assertIn(f"copied engine {VERSION} to vps", said)
@@ -141,11 +141,11 @@ class Use(RunnerCase):
         self.assertEqual(said[-1], "vps runs the maintenance")
 
     def test_a_target_with_the_engine_before_this_one_gets_this_one(self):
-        engine = self.vps / ".local/share/omarchy-fork-maintenance"
+        engine = self.vps / ".local/share/omaintain"
         engine.mkdir(parents=True)
         (engine / "VERSION").write_text("0.4.0\n")  # the release before runners: no `runner`, no `--here`
-        (engine / "omarchy-fork-maintenance").write_text('#!/bin/sh\necho "usage: omarchy-fork-maintenance" >&2\nexit 2\n')
-        (engine / "omarchy-fork-maintenance").chmod(0o755)
+        (engine / "omaintain").write_text('#!/bin/sh\necho "usage: omaintain" >&2\nexit 2\n')
+        (engine / "omaintain").chmod(0o755)
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
         self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
         self.assertIn("sent this machine's config to vps", self.out.getvalue().splitlines())
@@ -165,9 +165,9 @@ class Use(RunnerCase):
         self.assertEqual(self.use("box"), 1)
         self.assertEqual(self.err.getvalue().strip(), "box: gh is not logged in, run gh auth login there")
         self.assertEqual(len(self.ssh_calls), 1)  # the check only
-        self.assertFalse((box / ".local/share/omarchy-fork-maintenance").exists())
+        self.assertFalse((box / ".local/share/omaintain").exists())
         self.assertEqual(self.local_calls, [])
-        self.assertFalse((self.desk / "config/omarchy-fork-maintenance/panel.json").exists())
+        self.assertFalse((self.desk / "config/omaintain/panel.json").exists())
 
     def test_the_check_names_each_missing_tool_in_one_line(self):
         box = self.machine("box")
@@ -191,31 +191,31 @@ class Use(RunnerCase):
 
     def test_a_runner_with_a_config_keeps_it(self):
         own = {"version": 1, "forks": {"me/other": {"enabled": True}}}
-        (self.vps / ".config/omarchy-fork-maintenance").mkdir(parents=True)
-        (self.vps / ".config/omarchy-fork-maintenance/config.json").write_text(json.dumps(own))
+        (self.vps / ".config/omaintain").mkdir(parents=True)
+        (self.vps / ".config/omaintain/config.json").write_text(json.dumps(own))
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
-        self.assertEqual(json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text()), own)
+        self.assertEqual(json.loads((self.vps / ".config/omaintain/config.json").read_text()), own)
         self.assertIn("vps keeps its own config", self.out.getvalue().splitlines())
 
     def test_the_instructions_override_goes_with_the_config(self):
         Path(agents.user_instructions()).write_text("be careful\n")
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "be careful\n")
+        self.assertEqual((self.vps / ".config/omaintain/fork-conflicts.md").read_text(), "be careful\n")
         self.assertIn("sent this machine's config and instructions to vps", self.out.getvalue().splitlines())
 
     def test_the_instructions_override_goes_even_when_this_machine_has_no_config(self):
         Path(config.path()).unlink()
         Path(agents.user_instructions()).write_text("be careful\n")
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "be careful\n")
-        self.assertFalse((self.vps / ".config/omarchy-fork-maintenance/config.json").exists())
+        self.assertEqual((self.vps / ".config/omaintain/fork-conflicts.md").read_text(), "be careful\n")
+        self.assertFalse((self.vps / ".config/omaintain/config.json").exists())
         self.assertIn("sent this machine's instructions to vps", self.out.getvalue().splitlines())
 
     def test_the_review_instructions_override_goes_too(self):
         Path(agents.user_instructions(review=True)).write_text("review closely\n")
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/review.md").read_text(), "review closely\n")
-        self.assertFalse((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").exists())
+        self.assertEqual((self.vps / ".config/omaintain/review.md").read_text(), "review closely\n")
+        self.assertFalse((self.vps / ".config/omaintain/fork-conflicts.md").exists())
         self.assertIn("sent this machine's config and review instructions to vps", self.out.getvalue().splitlines())
 
     def test_a_refused_linger_says_the_line_to_run_there(self):
@@ -234,7 +234,7 @@ class Use(RunnerCase):
         self.assertIn(("enable", "--now", TIMER), self.local_calls)
         self.assertEqual(self.panel(), {"runner": "local"})
         self.assertEqual(self.log(self.vps, "systemctl")[-1], f"--user disable --now {TIMER}")
-        self.assertTrue((self.vps / ".config/omarchy-fork-maintenance/config.json").exists())
+        self.assertTrue((self.vps / ".config/omaintain/config.json").exists())
         self.assertEqual(self.out.getvalue().splitlines()[-1], "this machine runs the maintenance; vps's timer is stopped")
 
     def test_choosing_local_with_the_old_runner_unreachable_says_it_keeps_its_timer(self):
@@ -279,7 +279,7 @@ class Forwarding(RunnerCase):
     def test_a_panel_command_runs_on_the_runner(self):
         self.assertEqual(self.main("set", "merge", "off"), 0, self.err.getvalue())
         self.assertEqual(json.loads(self.out.getvalue())["settings"]["merge"], False)
-        held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
+        held = json.loads((self.vps / ".config/omaintain/config.json").read_text())
         self.assertFalse(held["settings"]["merge"])
         self.assertNotIn("settings", config.load())  # this machine's config is untouched
         self.assertEqual(len(self.ssh_calls), 1)
@@ -291,7 +291,7 @@ class Forwarding(RunnerCase):
         self.assertFalse(any(self.base.rglob("pwned")))
 
     def test_sync_now_runs_detached_there_and_its_words_and_exit_code_come_back(self):
-        entry = self.vps / ".local/share/omarchy-fork-maintenance/omarchy-fork-maintenance"
+        entry = self.vps / ".local/share/omaintain/omaintain"
         entry.write_text('#!/bin/sh\necho "ran $*"\necho "me/app: problems" >&2\nexit 3\n')
         self.assertEqual(self.main("run", "--fork", "me/app", "--now"), 3)
         self.assertEqual(self.out.getvalue(), "ran --here run --fork me/app --now\n")
@@ -303,8 +303,8 @@ class Forwarding(RunnerCase):
         self.assertEqual(list((self.vps / "tmp").iterdir()), [])  # where the unit wrote them is gone
 
     def test_review_actions_upgrade_the_runner_and_run_there(self):
-        engine = self.vps / ".local/share/omarchy-fork-maintenance"
-        entry = engine / "omarchy-fork-maintenance"
+        engine = self.vps / ".local/share/omaintain"
+        entry = engine / "omaintain"
         (engine / "VERSION").write_text("0.12.0\n")  # the last release without these commands
         entry.write_text('#!/bin/sh\necho "invalid choice" >&2\nexit 2\n')
 
@@ -319,7 +319,7 @@ class Forwarding(RunnerCase):
         self.assertIn(f'--here dismiss me/app', self.ssh_calls[-1][1])
 
     def test_an_older_engine_there_is_replaced_before_the_command_runs(self):
-        engine = self.vps / ".local/share/omarchy-fork-maintenance"
+        engine = self.vps / ".local/share/omaintain"
         (engine / "VERSION").write_text("0.0.1\n")
         self.assertEqual(self.main("set", "merge", "off"), 0, self.err.getvalue())
         self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
@@ -333,9 +333,9 @@ class Forwarding(RunnerCase):
         self.assertEqual(self.out.getvalue(), "")
 
     def test_a_runner_that_chose_a_runner_of_its_own_still_runs_what_it_is_sent(self):
-        (self.vps / ".config/omarchy-fork-maintenance/panel.json").write_text('{"runner": "box"}\n')
+        (self.vps / ".config/omaintain/panel.json").write_text('{"runner": "box"}\n')
         self.assertEqual(self.main("set", "merge", "off"), 0, self.err.getvalue())
-        held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
+        held = json.loads((self.vps / ".config/omaintain/config.json").read_text())
         self.assertFalse(held["settings"]["merge"])
 
     def test_the_timer_runs_on_the_machine_it_is_on(self):
@@ -360,10 +360,10 @@ class Instructions(RunnerCase):
     def test_put_sends_them_to_a_remote_runner(self):
         self.use("vps")
         self.assertEqual(self.main("instructions", "put", stdin=b"theirs\n"), 0, self.err.getvalue())
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/fork-conflicts.md").read_text(), "theirs\n")
+        self.assertEqual((self.vps / ".config/omaintain/fork-conflicts.md").read_text(), "theirs\n")
 
     def theirs(self, machine):
-        return machine / ".config/omarchy-fork-maintenance/fork-conflicts.md"
+        return machine / ".config/omaintain/fork-conflicts.md"
 
     def edit(self):
         """`instructions edit` as the panel calls it: the file it opens in the editor."""
@@ -417,7 +417,7 @@ class Instructions(RunnerCase):
         self.editor_saves(opened, "review edited\n")
         self.err = io.StringIO()
         self.assertEqual(self.main("instructions", "put", "--edited", "--review"), 0, self.err.getvalue())
-        self.assertEqual((self.vps / ".config/omarchy-fork-maintenance/review.md").read_text(), "review edited\n")
+        self.assertEqual((self.vps / ".config/omaintain/review.md").read_text(), "review edited\n")
         self.editor_saves(conflicts, "edited\n")  # the conflict's copy stays open beside it
         self.assertEqual(self.panel_sends(), 0, self.err.getvalue())
         self.assertEqual(self.theirs(self.vps).read_text(), "edited\n")

@@ -22,7 +22,7 @@ from engine import agents, config, schedule
 from support import ROOT, load_entry
 from test_sync import JAN_5, SyncCase
 
-TIMER = "omarchy-fork-maintenance.timer"
+TIMER = "omaintain.timer"
 SLOT = schedule.slot  # the real one: SyncCase puts a stand-in in its place
 WEEKLY = {"every": "week", "weekday": "monday", "hour": 3}
 
@@ -44,7 +44,7 @@ class Texts(unittest.TestCase):
     def test_the_service_runs_the_installed_copy_once_per_start(self):
         text = schedule.service_text()
         self.assertIn("Type=oneshot\n", text)
-        self.assertIn("ExecStart=%h/.local/share/omarchy-fork-maintenance/omarchy-fork-maintenance --here run\n", text)
+        self.assertIn("ExecStart=%h/.local/share/omaintain/omaintain --here run\n", text)
         self.assertNotIn("[Install]", text)
 
     def test_the_timer_fires_every_hour_and_catches_up(self):
@@ -199,7 +199,7 @@ class Schedule(SyncCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.units = self.base / "config/systemd/user"
-        self.copy = self.base / ".local/share/omarchy-fork-maintenance"
+        self.copy = self.base / ".local/share/omaintain"
         for slug in ("me/app", "me/two"):
             config.set_enabled(slug, False)
         self.listing.append(self.listing[0] | {"nameWithOwner": "me/two"})
@@ -214,16 +214,16 @@ class Schedule(SyncCase):
 
     def test_switching_the_first_fork_on_installs_the_units_and_starts_the_timer(self):
         self.assertEqual(self.main("enable", "me/app"), 0)
-        self.assertEqual((self.units / "omarchy-fork-maintenance.service").read_text(), schedule.service_text())
+        self.assertEqual((self.units / "omaintain.service").read_text(), schedule.service_text())
         self.assertEqual((self.units / TIMER).read_text(), schedule.timer_text())
         self.assertEqual(self.calls, [("daemon-reload",), ("enable", "--now", TIMER)])
-        self.assertEqual(sorted(p.name for p in self.units.iterdir()), ["omarchy-fork-maintenance.service", TIMER])
+        self.assertEqual(sorted(p.name for p in self.units.iterdir()), ["omaintain.service", TIMER])
 
     def test_the_copy_it_installs_runs_without_the_checkout(self):
         self.main("enable", "me/app")
         names = sorted(p.name for p in self.copy.iterdir())
-        self.assertEqual(names, ["VERSION", "engine", "omarchy-fork-maintenance", "prompts", "skills"])
-        self.assertTrue(os.access(self.copy / "omarchy-fork-maintenance", os.X_OK))
+        self.assertEqual(names, ["VERSION", "engine", "omaintain", "prompts", "skills"])
+        self.assertTrue(os.access(self.copy / "omaintain", os.X_OK))
         self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
         self.assertEqual(sorted(p.name for p in (self.copy / "engine").glob("*.py")), sorted(p.name for p in (ROOT / "engine").glob("*.py")))
 
@@ -398,7 +398,7 @@ class OneRunAtATime(SyncCase):
     def test_a_second_run_while_one_holds_the_lock_says_so_and_does_nothing(self):
         self.commit_to(self.upstream, "a.txt", "1")
         lock = Path(schedule.run_lock_path())
-        self.assertEqual(lock, self.base / "state/omarchy-fork-maintenance/run.lock")
+        self.assertEqual(lock, self.base / "state/omaintain/run.lock")
         lock.parent.mkdir(parents=True)
         with open(lock, "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)

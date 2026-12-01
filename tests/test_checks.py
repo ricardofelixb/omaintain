@@ -17,7 +17,7 @@ from engine import checks, config, sync
 from support import load_entry  # noqa: F401  (loads the stand-ins every test file needs)
 from test_settings import SettingsCase
 
-CONTEXT = "omarchy-fork-maintenance/local-checks"
+CONTEXT = "omaintain/local-checks"
 
 
 class ChecksCase(SettingsCase):
@@ -53,7 +53,7 @@ class ChecksCase(SettingsCase):
         return count
 
     def held(self, sha, suffix):
-        return self.base / "state/omarchy-fork-maintenance/checks/me-app" / (sha + suffix)
+        return self.base / "state/omaintain/checks/me-app" / (sha + suffix)
 
     def posted(self, sha):
         return [state for commit, state, context in self.gh.posted if (commit, context) == (sha, CONTEXT)]

@@ -64,7 +64,7 @@ class MachinesCase(CopiesCase):
         config.save(data)
 
     def held(self):
-        path = self.base / "state/omarchy-fork-maintenance/copies.json"
+        path = self.base / "state/omaintain/copies.json"
         return json.loads(path.read_text()) if path.exists() else {}
 
     def ssh_targets(self):

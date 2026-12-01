@@ -30,7 +30,7 @@ done
 [ -z "$out" ] || exec >"$out" 2>&1
 exec "$@"
 """
-STAND_INS = Path(tempfile.mkdtemp(prefix="fork-maintenance-tests-"))
+STAND_INS = Path(tempfile.mkdtemp(prefix="omaintain-tests-"))
 atexit.register(shutil.rmtree, STAND_INS, ignore_errors=True)
 (STAND_INS / "systemd-run").write_text(SYSTEMD_RUN)
 (STAND_INS / "systemd-run").chmod(0o755)
@@ -40,8 +40,8 @@ os.environ.pop("INVOCATION_ID", None)
 
 def load_entry():
     """The entry script, which has no .py name to import it by."""
-    path = str(ROOT / "omarchy-fork-maintenance")
-    loader = importlib.machinery.SourceFileLoader("omarchy_fork_maintenance", path)
+    path = str(ROOT / "omaintain")
+    loader = importlib.machinery.SourceFileLoader("omaintain", path)
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
     return module

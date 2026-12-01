@@ -1,5 +1,5 @@
 ---
-name: fork-maintenance
+name: omaintain-forks
 description: Keep a fork's code apart from upstream's and send its useful features upstream. Use in any fork.
 license: MIT
 ---

@@ -116,7 +116,7 @@ class Agents(SyncCase):
 
     def test_the_prompt_names_the_merge_report_command_by_its_path(self):
         facts = agents.Facts("me/app", "main", "main", "abc123", ["README"], "sync/upstream", 7, "/state/agents/me-app")
-        entry = str(ROOT / "omarchy-fork-maintenance")
+        entry = str(ROOT / "omaintain")
         self.assertIn(f"- Merge report: `{entry} merge-report`", agents.prompt(facts, "THE INSTRUCTIONS\n").split("THE INSTRUCTIONS")[0])
         self.assertIn("Run in this checkout once the merge is committed", agents.instructions())
 
@@ -325,10 +325,10 @@ class Choice(SyncCase):
             self.commit_to(self.upstream, name, "their line\n")
 
     def agent_dir(self):
-        return self.base / "state/omarchy-fork-maintenance/agents"
+        return self.base / "state/omaintain/agents"
 
     def override(self):
-        return self.base / "config/omarchy-fork-maintenance/fork-conflicts.md"
+        return self.base / "config/omaintain/fork-conflicts.md"
 
     def command_run(self):
         """The text the login shell got from the one agent started."""
@@ -341,7 +341,7 @@ class Choice(SyncCase):
     def test_set_agent_saves_an_installed_preset_and_a_run_starts_it(self):
         self.login_shell("claude", "pi")
         self.assertEqual(self.main("set-agent", "pi"), 0, self.err)
-        self.assertEqual(json.loads(self.base.joinpath("config/omarchy-fork-maintenance/config.json").read_text())["agent"], {"preset": "pi"})
+        self.assertEqual(json.loads(self.base.joinpath("config/omaintain/config.json").read_text())["agent"], {"preset": "pi"})
         self.assertEqual(json.loads(self.out)["chosen"], {"preset": "pi"})  # the panel's answer
         self.conflict()
         self.assertEqual(self.run_forks(), [])
@@ -397,7 +397,7 @@ class Choice(SyncCase):
         self.assertEqual(config.load()["review"], before)
 
     def test_the_review_instructions_are_edited_shown_and_reset_apart(self):
-        mine = self.base / "config/omarchy-fork-maintenance/review.md"
+        mine = self.base / "config/omaintain/review.md"
         self.assertEqual(self.main("instructions", "edit", "--review"), 0, self.err)
         self.assertEqual(self.out, f"{mine}\n")
         self.assertEqual(mine.read_text(), (ROOT / "prompts/review.md").read_text())

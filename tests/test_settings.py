@@ -17,7 +17,7 @@ from engine import config, schedule, sync
 from support import ROOT, load_entry
 from test_sync import SyncCase
 
-TIMER = "omarchy-fork-maintenance.timer"
+TIMER = "omaintain.timer"
 DEFAULTS = {"sync": True, "merge": True, "agent": True}
 OWN = {"tags": False, "localChecks": False, "checkCommand": ""}  # what a fork holds of its own, until the user says otherwise
 WEEKLY = {"every": "week", "weekday": "monday", "hour": 3}
@@ -39,7 +39,7 @@ class SettingsCase(SyncCase):
             return self.entry.main(list(argv))
 
     def config_file(self):
-        return self.base / "config/omarchy-fork-maintenance/config.json"
+        return self.base / "config/omaintain/config.json"
 
     def timer(self):
         return (self.base / "config/systemd/user" / TIMER).read_text()
@@ -288,7 +288,7 @@ class Upgrade(SettingsCase):
         self.assertEqual((ROOT / "VERSION").read_text().strip(), json.loads((ROOT / "manifest.json").read_text())["version"])
 
     def test_the_panels_own_commands_bring_an_older_installed_engine_up_to_date(self):
-        copy = self.base / ".local/share/omarchy-fork-maintenance"
+        copy = self.base / ".local/share/omaintain"
         self.main("enable", "me/app")
         (copy / "VERSION").write_text("0.1.0\n")
         for argv in (("status", "--json"), ("forks", "--json"), ("set", "merge", "on")):
@@ -297,7 +297,7 @@ class Upgrade(SettingsCase):
             self.assertEqual((copy / "VERSION").read_text(), (ROOT / "VERSION").read_text(), argv)
 
     def test_a_failing_systemctl_during_the_upgrade_does_not_spoil_the_answer(self):
-        copy = self.base / ".local/share/omarchy-fork-maintenance"
+        copy = self.base / ".local/share/omaintain"
         self.main("enable", "me/app")
         (copy / "VERSION").write_text("0.1.0\n")
         with mock.patch.object(schedule, "systemctl", lambda *args: (1, "boom")):
