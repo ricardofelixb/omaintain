@@ -10,6 +10,11 @@ ShellRoot {
   property var steps: [
     function() {  // a model then an effort, the second picked while the first is saved: both land, in order
       expectCopyNotes()
+      const settings = { sync: true, merge: true, tags: false, agent: false }
+      expect(Model.settingRows(settings).map(function(row) { return row.name }), ["sync", "merge", "tags"],
+        "The conflict opt-out is not a panel switch")
+      expect(Model.changeAnswer(0, JSON.stringify({ settings: settings }), ""),
+        { failed: false, note: "", settings: settings }, "A successful toggle keeps the settings without a save notice")
       expect(Model.settingsPlaceholder("agent", "vps", "this machine", "ok", false, 1, false, ""),
         "Switching machines…", "Agent shows the machine change in flight")
       expect(Model.settingsPlaceholder("review", "", "vps", "", true, 0, false, ""),
@@ -22,13 +27,17 @@ ShellRoot {
       forks.setTuning(false, "--model", "sonnet")
       forks.setTuning(false, "--effort", "high")
       expect(forks.agentSaveText(false), "Saving model…", "Agent shows the active selection before the helper answers")
-      expect(forks.agentSaveText(true), "", "The Agent save does not appear in Review")
+      expect(forks.agentSaveText(false, "--model"), "Saving model…", "The model label shows the save in flight")
+      expect(forks.agentSaveText(false, "--effort"), "Saving effort…", "The effort label shows a queued save immediately")
+      expect(forks.agentSaveText(false, ""), "", "Tuning saves are not repeated above the controls")
+      expect(forks.agentSaveText(true, "--model"), "", "The Agent save does not appear in Review")
       expect(forks.agent.model, "old", "Agent keeps the confirmed choice while saving")
     },
     function() {
       expect(calls(), ["set-agent --model sonnet", "set-agent --effort high", "status --json"], "both changes")
       expect(forks.agentFailed, false, "no failure")
-      expect(forks.agentSaveText(false), "", "Agent has finished saving")
+      expect(forks.agentSaveText(false, "--model"), "", "The model label resets after saving")
+      expect(forks.agentSaveText(false, "--effort"), "", "The effort label resets after saving")
       expect(forks.agentNote, "Saved: the custom command", "Agent shows success only after the save")
       expect(forks.agent.model, "sonnet", "Agent uses the confirmed setting without waiting for status")
       reset()
@@ -235,6 +244,8 @@ ShellRoot {
       since = calls().length
       forks.setTuning(true, "--model", "sonnet")
       forks.setTuning(true, "--effort", "high")
+      expect(forks.agentSaveText(true, "--model"), "Saving model…", "Review marks its model save")
+      expect(forks.agentSaveText(true, "--effort"), "Saving effort…", "Review marks its effort save")
     },
     function() {
       expect(calls().slice(since), ["set-review --model sonnet", "set-review --effort high", "status --json"],
