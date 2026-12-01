@@ -59,16 +59,19 @@ class MergeReport(unittest.TestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
-    def fork(self, own=None):
+    def fork(self, own=None, more=None):
         """The fork after the agent's work: `sync/upstream` holds the merge of upstream, then a fix on top. `own` are
-        the fork's own files beside its changes."""
+        the fork's own files beside its changes; `more` names further files both sides had, each with upstream's changes
+        to it and the merge's (the fork changed line 2 of each)."""
+        more = more or {}
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        shared = {name: numbered({}) for name in ("hand.txt", "whole.txt", "kept.txt", "dropped.txt")}
+        shared = {name: numbered({}) for name in ("hand.txt", "whole.txt", "kept.txt", "dropped.txt", *more)}
         self.commit("base", {**shared, **CHECKS})
         self.git("checkout", "-qb", "up")
         self.upstream = self.commit("upstream", {name: numbered({2: "two upstream"}) for name in ("hand.txt", "whole.txt")}
-                                    | {name: numbered({20: "twenty upstream"}) for name in ("kept.txt", "dropped.txt")})  # fmt: skip
+                                    | {name: numbered({20: "twenty upstream"}) for name in ("kept.txt", "dropped.txt")}
+                                    | {name: numbered(theirs) for name, (theirs, _) in more.items()})  # fmt: skip
         self.git("checkout", "-q", "main")
         self.commit("fork", {name: numbered({2: "two fork"}) for name in shared} | {"fork-only.txt": "x\n"}
                     | ({"docs/fork.md": QUICK} if own is None else own))  # fmt: skip
@@ -76,7 +79,7 @@ class MergeReport(unittest.TestCase):
         self.git("merge", "--no-ff", "up", check=False)  # hand.txt and whole.txt conflict
         self.merge = self.commit("Merge upstream", {
             "hand.txt": numbered({2: "two fork and upstream"}), "whole.txt": numbered({2: "two upstream"}),
-            "dropped.txt": numbered({20: "twenty upstream"}),
+            "dropped.txt": numbered({20: "twenty upstream"}), **{name: numbered(result) for name, (_, result) in more.items()},
         })  # fmt: skip
         self.commit("fix: a note", {"note.txt": "x\n"})
         return str(self.repo)
@@ -89,6 +92,26 @@ class MergeReport(unittest.TestCase):
         self.assertIsNone(conflicts["hand.txt"]["whole"])
         self.assertIn("+two fork and upstream", conflicts["hand.txt"]["diff"])
         self.assertEqual(conflicts["whole.txt"]["whole"], "upstream")
+
+    def test_a_file_the_merge_took_whole_stays_flagged_when_a_later_commit_changes_it(self):
+        repo = self.fork()
+        self.commit("fix: two files", {"whole.txt": numbered({2: "two upstream", 10: "ten fixed"}), "hand.txt": numbered({2: "two upstream"})})
+        conflicts = {c["file"]: (c["whole"], c["wholeAtHead"], c["changedLater"]) for c in merge_report.build(repo)["conflicts"]}
+        self.assertEqual(conflicts, {"whole.txt": ("upstream", None, True), "hand.txt": (None, "upstream", True)})
+        text = merge_report.render(merge_report.build(repo))
+        self.assertIn("whole.txt: EQUALS UPSTREAM'S SIDE WHOLE in the merge", text)
+        self.assertIn("hand.txt: resolved by hand, changed again after the merge: HEAD's copy EQUALS UPSTREAM'S SIDE WHOLE", text)
+
+    def test_a_dropped_fork_change_beside_a_line_upstream_changed_is_a_candidate(self):
+        report = merge_report.build(self.fork(more={"next.txt": ({3: "three upstream"}, {3: "three upstream"})}))
+        self.assertIn("next.txt", [conflict["file"] for conflict in report["conflicts"]])  # git can't merge neighbours
+        self.assertIn(("next.txt", 2, "added", ["two fork"]), [(d["file"], d["line"], d["kind"], d["lines"]) for d in report["dropped"]])
+
+    def test_a_line_the_fork_replaced_that_is_back_beside_its_replacement_is_a_candidate(self):
+        repo = self.fork()
+        self.commit("fix: both lines", {"kept.txt": numbered({2: "line 2\ntwo fork", 20: "twenty upstream"})})
+        lost = [(d["line"], d["kind"], d["lines"]) for d in merge_report.build(repo)["dropped"] if d["file"] == "kept.txt"]
+        self.assertEqual(lost, [(2, "removed", ["line 2"])])
 
     def test_a_fork_change_the_result_lost_is_a_candidate_and_one_it_kept_is_not(self):
         report = merge_report.build(self.fork())
@@ -133,6 +156,13 @@ class MergeReport(unittest.TestCase):
         self.assertEqual(self.ran(), {"both": 6, "new": 6, "pass": 3})
         self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)  # upstream's worktree is gone
         self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), ("", first["head"]))
+
+    def test_a_file_git_doesnt_track_keeps_a_remembered_pass_from_being_reused(self):
+        repo = self.fork({"docs/fork.md": "## Quick checks\n\n- `test ! -e untracked-failure`\n"})
+        self.assertEqual(merge_report.build(repo)["checks"]["results"][0]["status"], "pass")
+        (self.repo / "untracked-failure").write_text("")
+        checks = merge_report.build(repo)["checks"]
+        self.assertEqual((checks["dirty"], checks["results"][0]["status"], checks["results"][0].get("origin")), (True, "fail", "new"))
 
     def test_the_report_is_made_when_nothing_can_be_remembered_or_upstream_cant_be_checked_out(self):
         repo = self.fork()
