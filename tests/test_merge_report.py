@@ -99,6 +99,12 @@ class MergeReport(unittest.TestCase):
         self.commit("fix: tidy", {})
         self.assertEqual([(d["file"], d["line"]) for d in merge_report.build(str(self.repo))["dropped"]], [("fork-only.txt", 1)])
 
+    def test_of_a_block_the_fork_added_only_the_lines_the_result_lost_are_shown(self):
+        repo = self.fork({"own.txt": numbered({})})  # a file of the fork's own, which upstream never had
+        self.commit("fix: adapt the fork's file", {"own.txt": numbered({7: "seven adapted", 9: ""})})
+        lost = [(d["line"], d["count"], d["lines"]) for d in merge_report.build(repo)["dropped"] if d["file"] == "own.txt"]
+        self.assertEqual(lost, [(7, 2, ["line 7", "line 9"])])
+
     def ran(self):
         return dict(collections.Counter(self.runs.read_text().split()))
 
