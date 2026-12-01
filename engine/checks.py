@@ -9,7 +9,7 @@ import os
 import shlex
 import subprocess
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from engine import agents, config, github, review
 
@@ -86,15 +86,28 @@ def post(slug: str, sha: str, found: str) -> str:
     return ""
 
 
-def latest(slug: str, command: str) -> Optional[Dict[str, str]]:
-    """The fork's newest check, for the panel: its commit, state and log; None when it has none."""
+def records(slug: str) -> List[Dict[str, Any]]:
+    """What is held of each of the fork's checks."""
     with contextlib.suppress(OSError):
         held = [record(slug, name[: -len(".json")]) for name in os.listdir(folder(slug)) if name.endswith(".json")]
-        held = [one for one in held if isinstance(one.get("at"), (int, float)) and isinstance(one.get("sha"), str)]
-        if held:
-            last = max(held, key=lambda one: one["at"])
-            return {"sha": last["sha"], "state": state(slug, last["sha"], command), "log": str(last.get("log") or "")}
-    return None
+        return [one for one in held if isinstance(one.get("at"), (int, float)) and isinstance(one.get("sha"), str)]
+    return []
+
+
+def report(slug: str) -> List[str]:
+    """Post each result GitHub doesn't have yet, whichever commit it is of: a run reads only the heads of now, and a
+    result may be of a PR that merged since or of a branch that moved on. What went wrong, for the next run."""
+    ended = [(one["sha"], state(slug, one["sha"], str(one.get("command")))) for one in records(slug)]
+    return [problem for sha, found in ended if found in ("passed", "failed") and (problem := post(slug, sha, found))]
+
+
+def latest(slug: str, command: str) -> Optional[Dict[str, str]]:
+    """The fork's newest check, for the panel: its commit, state and log; None when it has none."""
+    held = records(slug)
+    if not held:
+        return None
+    last = max(held, key=lambda one: one["at"])
+    return {"sha": last["sha"], "state": state(slug, last["sha"], command), "log": str(last.get("log") or "")}
 
 
 def prune(slug: str, keep: float = agents.KEPT) -> None:

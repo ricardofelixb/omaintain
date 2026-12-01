@@ -160,13 +160,18 @@ class Job:
         except Failed as error:
             return self.warn(str(error))
         said: Set[str] = set()
-        for step in (self.actions, self.sync, self.merge, self.tag):
+        for step in (self.report, self.actions, self.sync, self.merge, self.tag):
             try:
                 step()
             except Failed as error:
                 if str(error) not in said:
                     said.add(str(error))
                     self.warn(str(error))
+
+    def report(self) -> None:
+        """The results of the local checks that GitHub doesn't have yet, whether or not their commits are still read."""
+        for problem in [] if self.dry else checks.report(self.fork.slug):
+            self.warn(problem)
 
     def default_of(self, remote: str) -> str:
         code, out = self.git("ls-remote", "--symref", remote, "HEAD")
@@ -812,8 +817,8 @@ class Job:
 
     def local(self, sha: str) -> Tuple[str, List[str]]:
         """A commit's checks as the fork's own command on this runner has them, instead of GitHub's runs: started in
-        the background when the commit has none yet, read on a later run, and posted to GitHub as a commit status.
-        Sync now runs a failed one again."""
+        the background when the commit has none yet, and read on a later run. That it runs is posted to GitHub as a
+        commit status here, and how it ended by `report`. Sync now runs a failed one again."""
         slug, command = self.fork.slug, str(self.settings["checkCommand"])
         if not command:
             raise Failed("local checks are on without a command: set the fork's check command")
@@ -829,7 +834,7 @@ class Job:
                 raise Failed(f"can't start the local checks of {sha[:7]}: {why}") from None
             self.log(f"local checks started on {sha[:7]}")
             found = "running"
-        problem = checks.post(slug, sha, found)
+        problem = found == "running" and checks.post(slug, sha, found)
         if problem:
             self.warn(problem)
         return {"running": "pending"}.get(found, found), ["local checks"] * (found == "failed")
