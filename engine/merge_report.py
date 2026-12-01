@@ -224,16 +224,18 @@ def cached(tree: str, command: str) -> Optional[Dict[str, Any]]:
 
 
 def remember(tree: str, command: str, result: Dict[str, Any]) -> None:
-    """Keep a result for the next round and the other agent, and forget those no run has written for a month."""
+    """Keep a result for the next round and the other agent, and forget those no run has written for a month. An
+    agent whose sandbox lets it write its checkout only remembers nothing, and its report is made all the same."""
     path = cache_path(tree, command)
-    os.makedirs(cache_dir(), mode=0o700, exist_ok=True)
-    with open(f"{path}.{os.getpid()}", "w", encoding="utf-8") as f:
-        json.dump(result, f)
-    os.replace(f.name, path)
-    for entry in os.scandir(cache_dir()):
-        with contextlib.suppress(OSError):
-            if entry.stat().st_mtime < time.time() - KEPT:
-                os.unlink(entry.path)
+    with contextlib.suppress(OSError):
+        os.makedirs(cache_dir(), mode=0o700, exist_ok=True)
+        with open(f"{path}.{os.getpid()}", "w", encoding="utf-8") as f:
+            json.dump(result, f)
+        os.replace(f.name, path)
+        for entry in os.scandir(cache_dir()):
+            with contextlib.suppress(OSError):
+                if entry.stat().st_mtime < time.time() - KEPT:
+                    os.unlink(entry.path)
 
 
 @contextlib.contextmanager
@@ -259,7 +261,8 @@ def checks(root: str, fork: str, upstream: str, head: str, fresh: bool, limit: f
     of the merge, so nothing upstream wrote is run as a command), else the obvious ones. Each failing one also runs
     at plain upstream, which says whether the failure is new. A pass at HEAD and every result at upstream are
     remembered by tree and command; a failure at HEAD runs again each time, as does everything when `fresh` or, at
-    HEAD, when tracked files hold changes that aren't committed."""
+    HEAD, when tracked files hold changes that aren't committed. Where upstream can't be checked out (a sandbox that
+    keeps the repo's git folder read-only), a failure's origin is unknown and says why."""
     commands, source = listed_checks(git(root, "show", f"{fork}:docs/fork.md", ok=(0, 128))[1]), "docs/fork.md"
     if not commands:
         commands, source = obvious_checks(root)
@@ -276,13 +279,17 @@ def checks(root: str, fork: str, upstream: str, head: str, fresh: bool, limit: f
             check = {"command": command, "status": status(check), **check}
             if check["status"] == "fail":
                 base = None if fresh else cached(there, command)
-                if not base:
-                    plain = plain or stack.enter_context(upstream_tree(root, upstream))
-                    base = run_check(command, plain, limit)
-                    if base["code"] is not None:
-                        remember(there, command, base)
-                check["upstream"] = {"status": status(base), **base}
-                check["origin"] = {"pass": "new", "fail": "also fails on upstream"}.get(status(base), "unknown: timed out on upstream")
+                try:
+                    if not base:
+                        plain = plain or stack.enter_context(upstream_tree(root, upstream))
+                        base = run_check(command, plain, limit)
+                        if base["code"] is not None:
+                            remember(there, command, base)
+                except (Error, OSError) as error:
+                    check["origin"] = f"unknown: {error}"
+                else:
+                    check["upstream"] = {"status": status(base), **base}
+                    check["origin"] = {"pass": "new", "fail": "also fails on upstream"}.get(status(base), "unknown: timed out on upstream")
             results.append(check)
     return {"source": source, "dirty": dirty, "results": results}
 
