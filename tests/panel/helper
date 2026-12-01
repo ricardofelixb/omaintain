@@ -16,7 +16,13 @@ review_listing() {
 echo "$*" >> "$PANEL_TEST_CALLS"
 case "$*" in
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
-  set-agent*) sleep 0.5; echo '{"chosen": {"preset": "claude"}}' ;;
+  set-agent*) sleep 0.5; echo '{"chosen":{"custom":"my-agent","model":"sonnet"},"model":"sonnet"}' ;;
+  "set-review off") sleep 0.4; echo '{"enabled":false,"rounds":3,"agent":{}}' ;;
+  models*)
+    sleep 0.6
+    echo "$3 models answered" >> "$PANEL_TEST_CALLS"
+    printf '{"preset":"%s","listed":false}\n' "$3"
+    ;;
   "updates add vps") sleep 0.3; echo "vps added; vps: 1 copy updated" ;;
   "updates add nogit") echo "nogit: git is missing" >&2; exit 1 ;;
   "set sync off") sleep 0.3; echo '{"settings": {"sync": false, "merge": true}}' ;;  # saved before merge's turn

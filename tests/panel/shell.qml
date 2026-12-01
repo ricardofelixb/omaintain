@@ -9,12 +9,18 @@ ShellRoot {
 
   property var steps: [
     function() {  // a model then an effort, the second picked while the first is saved: both land, in order
+      expectCopyNotes()
+      forks.agent = {chosen: {custom: "my-agent", model: "old"}, model: "old"}
       forks.setTuning(false, "--model", "sonnet")
       forks.setTuning(false, "--effort", "high")
+      expect(agentFeedback(), "Saving…", "Agent shows pending before the helper answers")
+      expect(forks.agent.model, "old", "Agent keeps the confirmed choice while saving")
     },
     function() {
       expect(calls(), ["set-agent --model sonnet", "set-agent --effort high", "status --json"], "both changes")
       expect(forks.agentFailed, false, "no failure")
+      expect(agentFeedback(), "Saved: the custom command", "Agent shows success only after the save")
+      expect(forks.agent.model, "sonnet", "Agent uses the confirmed setting without waiting for status")
       reset()
       forks.setTuning(false, "--model", "too-long")  // refused, so the effort picked after it is not sent
       forks.setTuning(false, "--effort", "high")
@@ -52,13 +58,19 @@ ShellRoot {
         "a switch still to save stays flipped when the one before it is saved")
       expect(forks.settings, { sync: false, merge: false }, "both saved")
       reset()
+      forks.review = {enabled: true, rounds: 3}
       forks.refresh(true)
-      forks.setSetting("merge", false)  // queued behind the listing
+      forks.setReview(false)  // queued behind the listing
+      expect(agentFeedback(), "Saving…", "Review shows pending even while queued behind status")
+      expect(forks.review.enabled, true, "Review keeps the confirmed switch value while saving")
+      forks.setSetting("merge", false)
       forks.setEnabled("owner/fork", true)
     },
     function() {
-      expect(calls(), ["status --json", "set merge off", "merge saved", "enable owner/fork", "status --json"],
-        "the fork waits for a setting queued behind the listing")
+      expect(calls(), ["status --json", "set-review off", "set merge off", "merge saved", "enable owner/fork", "status --json"],
+        "the fork waits for settings queued behind the listing")
+      expect(agentFeedback(), "Saved: review off", "Review shows success only after the save")
+      expect(forks.review.enabled, false, "Review uses the confirmed setting without waiting for status")
       reset()
       forks.setSetting("merge", false)  // starts before the fork is switched on
       forks.setEnabled("owner/fork", true)
@@ -194,6 +206,15 @@ ShellRoot {
       }), false, "an old status response must not bring the dismissed warning back")
       expect(warnings(), ["owner/pending: sync PR has no checks"], "retain the unrelated warning after refresh")
       expect(forks.canManageReview(reviewSlug), false, "no actions once the stopped review is gone")
+      since = calls().length
+      forks.agent = {chosen: {preset: "pi"}}
+      forks.review = {enabled: true, agent: {preset: "codex"}}
+      expect([forks.listings.pi, forks.listings.codex], ["listing", "listing"], "model discovery starts on role data")
+      expect(agentFeedback(), "Saved: review off", "discovering models is not a settings save")
+    },
+    function() {
+      expect(calls().slice(since), ["models --json pi", "pi models answered", "models --json codex", "codex models answered"],
+        "model discovery for distinct roles runs serially, without opening either tab")
     },
   ]
   property int step: 0
@@ -225,6 +246,28 @@ ShellRoot {
     return typeof forks.reviewActionLabel === "function" ? forks.reviewActionLabel(action, slug)
       : action === "retry" ? "Retry" : "Dismiss"
   }
+  function agentFeedback() { return forks.agentFeedback === undefined ? forks.agentNote : forks.agentFeedback }
+
+  function expectCopyNotes() {
+    const fork = {slug: "owner/copies", enabled: true, behind: 134}
+    const copies = [{path: "/home/me/current", state: "current"}, {path: "/home/me/updated", state: "updated", command: "ok"}]
+    function note(extra) {
+      const local = {"owner/copies": {copies: copies.concat(extra)}}
+      return typeof Model.localCopyNote === "function" ? Model.localCopyNote(fork, "/home/me", local)
+        : {summary: Model.copiesText(fork, local), rows: Model.copyRows(fork, "/home/me", local)}
+    }
+    expect(Model.statusText(fork, 0), "134 commits behind upstream", "explicitly label upstream lag")
+    expect(note([]), {summary: "", rows: []}, "local copy successes stay hidden")
+    expect(note([{path: "/home/me/dirty", state: "left-alone", reason: "uncommitted changes"},
+      {path: "/home/me/plugin", kind: "plugin", state: "failed", reason: "fetch failed"},
+      {path: "/home/me/build", state: "updated", command: "update command failed (exit 2)"}]), {
+      summary: "Local updates: 3 copies need attention",
+      rows: [{text: "~/dirty · clone · left alone: uncommitted changes"},
+        {text: "~/plugin · Omarchy plugin · failed: fetch failed"},
+        {text: "~/build · clone · updated · update command failed (exit 2)"}]
+    }, "keep details only for local update exceptions")
+  }
+
   function warnings() {
     return Model.needsRows(forks.forks).map(function(row) { return row.text })
   }
