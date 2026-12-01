@@ -337,7 +337,7 @@ class Choice(SyncCase):
         self.conflict()
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
-        self.assertEqual(self.command_run(), f'pi -p "$(cat {prompt})"')
+        self.assertEqual(self.command_run(), agents.clearing(f'pi -p "$(cat {prompt})"', agents.tmp_dir("me/app")))
         self.assertIn("me/app: started pi (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
     def test_set_agent_refuses_a_preset_that_is_not_installed_or_unknown(self):

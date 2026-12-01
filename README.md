@@ -170,10 +170,11 @@ under review; `{prompt}` is required. Every round runs two agents, so a fork tha
 Each run writes its own log, `agents/<owner>-<name>.<resolver|reviewer>-<round>.log`.
 
 The agents leave nothing behind. Each run gets a temp folder of its own (`TMPDIR`, `TMP` and `TEMP` point at
-`agents/<owner>-<name>.tmp`), removed when the run ends. Once the sync PR merged or its branch is gone, or you dismissed
-or retried the loop, the clone, the review worktree, the prompts and the runs' files are removed; a loop that needs you
-keeps them. The last run's log and the verdict stay a week to be read. Every scheduled run also removes what no loop
-holds: of a run that crashed, a fork switched off or removed, an agent started with the review off.
+`agents/.tmp-<owner>-<name>`), removed when the run ends. Once the sync PR merged or was closed, its branch is gone, or
+you dismissed or retried the loop, the clone, the review worktree, the prompts and the runs' files are removed; a loop
+that needs you keeps them, also when its fork is switched off. The last run's log and the verdict stay a week, and the
+panel still opens that log. Every scheduled run also removes what no loop holds: of a run that crashed, a fork switched
+off or removed. Switching a fork off does the same at once.
 
 ## Recommended fork conventions
 
@@ -383,7 +384,8 @@ switched-on fork it also adds `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
 its checks can't be read, and the `failed` names), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
-6 hours), and `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`). A fork waiting
+6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and `lastLog` (the kept log
+of a loop that is over, or `""`). A fork waiting
 for an agent has `waiting: true` in its `agent` or `review` object. Top-level fields include `needsYouTotal` over all
 forks, `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), `schedule` (`every`, `weekday`, `hour`),
 `settings` (`sync`, `merge`, `tags`, `agent`, for all forks), and `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none

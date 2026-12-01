@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from engine import config, github, review, seen, sync
+from engine import agents, config, github, review, seen, sync
 
 PARALLEL = 6
 STUCK = re.compile(r"^upstream sync conflicts in .*: the agent didn't resolve them")  # see sync.Job.resolve
@@ -207,6 +207,7 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Di
     last, loop = last_run(report, slug), review_of(slug)
     return {
         "behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "review": loop,
+        "lastLog": "" if loop else agents.last_log(slug),  # of a loop that is over, kept a while to be read
         "needsYou": needs_you(pr, last, loop), "updateCommand": config.update_command(slug),
         "copies": (copies or {}).get(slug),  # left alone or a failed command shows, but needs no one: the fork is fine
     }  # fmt: skip

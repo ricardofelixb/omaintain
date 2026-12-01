@@ -54,6 +54,7 @@ checks pass.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -190,6 +191,8 @@ def switch(slug: str, on: bool) -> int:
                 schedule.keep(config.enabled_slugs())
             except schedule.Error as error:  # the switch is made; the schedule is what to fix
                 print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+            if not on:
+                sweep()  # no run may come to do it, when this was the last fork on
             # The listing that checked the switch is the answer, with the switches as saved: GitHub is read once.
             enabled = config.enabled_slugs()
             answer["forks"] = [{**f, "enabled": f["slug"] in enabled} for f in answer["forks"]]
@@ -199,6 +202,13 @@ def switch(slug: str, on: bool) -> int:
         problem = str(error)
     print(github.redact(problem), file=sys.stderr)
     return 2
+
+
+def sweep() -> None:
+    """What the agents left that no loop holds, removed now; not while a run goes on, which sweeps for itself."""
+    with contextlib.suppress(schedule.Error), schedule.run_lock() as free:
+        if free:
+            review.sweep()
 
 
 def refuse(problem: str) -> int:
@@ -310,6 +320,8 @@ def step(slug: str) -> int:
     started this run (and holds the loop's lock) saved it."""
     try:
         review.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
+        if not config.enabled_slugs():
+            sweep()  # no run is to come: the wake of a run that outlived its fork's switch is the last to sweep
     except (OSError, ValueError, config.ConfigError) as error:
         print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True)
         return 1

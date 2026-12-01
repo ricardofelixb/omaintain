@@ -360,15 +360,17 @@ def end(slug: str) -> None:
 
 def sweep() -> None:
     """What agents left of the forks that have no loop here, or are switched off: after a crash, an update in the
-    middle of a run, a fork removed. A fork that is on keeps what its loop holds, and one switched off its loop alone.
+    middle of a run, a fork removed. A fork that is on keeps what its loop holds, and one switched off its loop alone,
+    unless that waits for the user, who may retry it.
     Nothing is touched while an agent runs on this machine, or a step holds the fork."""
     try:
         on = {os.path.basename(agents.named(slug)) for slug in config.enabled_slugs()}
         with agent_slot() as free:
             for name in agents.leftovers() if free else ():
                 with lock(name) as mine:
-                    held = load(name) is not None
-                    if not mine or (held and name in on):
+                    state = load(name)
+                    held = state is not None
+                    if not mine or (state and (name in on or state["phase"] == "needs-you")):
                         continue
                     agents.forget(name)
                     if not held:
@@ -482,11 +484,15 @@ def start_reviewer(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) 
 
 
 def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """What step needs, None when the claim is no longer on the branch (or the branch is gone)."""
+    """What step needs, None when the claim is no longer on the branch (or the branch is gone), or its PR not open."""
     run_ = state.get("run") or {}
     done, code = finished(run_) if run_ else (False, None)
     head: Optional[str] = None
     clone = agents.checkout_path(slug)
+    pr = state["facts"].get("pr")
+    listed = open_prs(slug) if pr and (done or not run_) else None  # an agent that still runs is left to end
+    if listed is not None and int(pr) not in listed:
+        return None  # closed, or merged by hand
     out_code, out = github.run("git", *github.GIT_AUTH, "ls-remote", github.remote_url(slug), f"refs/heads/{BRANCH}")
     if out_code == 0:
         if not out.strip():
@@ -501,13 +507,18 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "log": log}
 
 
-def is_draft(slug: str, pr: int) -> bool:
-    """Whether the PR is a draft, as GitHub says, or no longer open; False when GitHub can't say."""
+def open_prs(slug: str) -> Optional[Dict[int, bool]]:
+    """Whether each open PR of the sync branch is a draft, as GitHub says; None when it can't say."""
     code, out = github.gh(slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", "number,isDraft", json_out=True)
     try:
-        listed = {int(p["number"]): bool(p.get("isDraft")) for p in json.loads(out)} if code == 0 else None
+        return {int(p["number"]): bool(p.get("isDraft")) for p in json.loads(out)} if code == 0 else None
     except (ValueError, KeyError, TypeError, AttributeError):
-        listed = None
+        return None
+
+
+def is_draft(slug: str, pr: int) -> bool:
+    """Whether the PR is a draft, as GitHub says, or no longer open; False when GitHub can't say."""
+    listed = open_prs(slug)
     return listed is not None and listed.get(int(pr), True)
 
 

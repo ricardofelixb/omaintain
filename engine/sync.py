@@ -476,7 +476,9 @@ class Job:
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
                     unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
-                    review.remember_agent(agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn, unit=unit, tmp=agents.tmp_dir(slug)))
+                    tmp = agents.tmp_dir(slug)  # nothing wakes at this run's exit: its command clears it
+                    cmd = agents.clearing(agents.command(preset, prompt_path, facts), tmp)
+                    review.remember_agent(agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp))
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
             except (agents.Error, OSError, ValueError) as error:
@@ -960,6 +962,8 @@ def run_forks(
         report.add(github.redact(line), False)
 
     if not slugs:
+        if not dry:
+            review.sweep()  # of the fork switched off last
         return warnings
     answer = github.fork_list(())
     listed = {str(f["slug"]): f for f in answer["forks"]}
