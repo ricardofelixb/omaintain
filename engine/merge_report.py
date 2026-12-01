@@ -6,16 +6,32 @@ candidates for the agent to judge, not verdicts. It commits and pushes nothing."
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import os
 import re
+import shutil
+import signal
 import subprocess
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import tempfile
+import time
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from engine import config
 
 DIFF_LINES = 60  # lines of a conflict's resolution shown; the rest is one git command away
 WALKED = 50  # merges of HEAD's history looked at for the one of upstream
 SIDES = (("fork", "^1"), ("upstream", "^2"))
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)")
 HUNK_LINES = 12  # lines of a dropped change shown
+TIMEOUT = 600  # seconds a check may take
+TAIL = 30  # lines of a check's output kept
+KEPT = 30 * 86400  # seconds a check's result is remembered
+HEADING = re.compile(r"^#{1,6}\s+(.*)")
+ITEM = re.compile(r"[-*]\s+`([^`]+)`")
+SCRIPTS = ("typecheck", "lint", "test:quick")  # the package.json scripts that are quick checks
+RUNNERS = (("bun.lock", "bun"), ("bun.lockb", "bun"), ("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("", "npm"))
 
 
 class Error(Exception):
@@ -122,7 +138,157 @@ def dropped(repo: str, base: str, fork: str, upstream: str, head: str) -> List[D
     return found
 
 
-def build(where: str, merge: Optional[str] = None) -> Dict[str, Any]:
+def listed_checks(text: str) -> List[str]:
+    """The commands docs/fork.md lists under a heading that names the quick checks: each line of a code block there,
+    and each list item that is one code span and nothing else."""
+    found, listing, fenced = [], False, False
+    for line in map(str.strip, text.split("\n")):
+        heading, item = HEADING.match(line), ITEM.fullmatch(line)
+        if line.startswith("```"):
+            fenced = not fenced
+        elif fenced:
+            found += [line] if listing and line and not line.startswith("#") else []
+        elif heading:
+            listing = "quick check" in heading[1].lower()
+        elif listing and item:
+            found.append(item[1])
+    return found
+
+
+def obvious_checks(root: str) -> Tuple[List[str], str]:
+    """The checks of a repo whose docs/fork.md lists none, and where they were found."""
+    def read(name: str) -> str:
+        try:
+            with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    found, sources = [], []
+    try:
+        scripts = json.loads(read("package.json") or "{}").get("scripts") or {}
+    except (ValueError, AttributeError):
+        scripts = {}
+    runner = next(tool for lock, tool in RUNNERS if os.path.exists(os.path.join(root, lock)))
+    for commands, source in (
+        ([f"{runner} run {name}" for name in SCRIPTS if name in scripts], "package.json scripts"),
+        (["make check"] if re.search(r"^check:", read("Makefile"), re.MULTILINE) else [], "Makefile"),
+        (["ruff check ."] if "[tool.ruff" in read("pyproject.toml") else [], "pyproject.toml"),
+    ):
+        found += commands
+        sources += [source] if commands else []
+    return found, ", ".join(sources) or "none found"
+
+
+def run_check(command: str, where: str, limit: float) -> Dict[str, Any]:
+    """A check run by sh in `where`: its exit code (None when it ran over `limit` seconds and was killed, with all it
+    started), the seconds it took and the end of its output."""
+    started = time.monotonic()
+    with tempfile.TemporaryFile() as out:
+        child = subprocess.Popen(
+            ["sh", "-c", command], cwd=where, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+        )
+        try:
+            code: Optional[int] = child.wait(limit)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:  # an interrupted report leaves no check running either
+            if child.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+        out.seek(0)
+        lines = out.read().decode("utf-8", "replace").rstrip().split("\n")
+    return {"code": code, "seconds": round(time.monotonic() - started, 1), "output": "\n".join(lines[-TAIL:]), "cached": False}
+
+
+def cache_dir() -> str:
+    return os.path.join(config.state_dir(), "checks")
+
+
+def cache_path(tree: str, command: str) -> str:
+    return os.path.join(cache_dir(), hashlib.sha256(f"{tree}\0{command}".encode()).hexdigest() + ".json")
+
+
+def cached(tree: str, command: str) -> Optional[Dict[str, Any]]:
+    """What the command did on that tree the last time, when a run remembered it."""
+    try:
+        with open(cache_path(tree, command), encoding="utf-8") as f:
+            held = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return {**held, "cached": True} if isinstance(held, dict) and isinstance(held.get("code"), int) else None
+
+
+def remember(tree: str, command: str, result: Dict[str, Any]) -> None:
+    """Keep a result for the next round and the other agent, and forget those no run has written for a month."""
+    path = cache_path(tree, command)
+    os.makedirs(cache_dir(), mode=0o700, exist_ok=True)
+    with open(f"{path}.{os.getpid()}", "w", encoding="utf-8") as f:
+        json.dump(result, f)
+    os.replace(f.name, path)
+    for entry in os.scandir(cache_dir()):
+        with contextlib.suppress(OSError):
+            if entry.stat().st_mtime < time.time() - KEPT:
+                os.unlink(entry.path)
+
+
+@contextlib.contextmanager
+def upstream_tree(root: str, commit: str) -> Iterator[str]:
+    """A temporary worktree at plain upstream, gone afterwards whatever happens. A check needs the repo's installed
+    dependencies and none may fetch them, so this checkout's ignored `node_modules` folders are copied in."""
+    holder = tempfile.mkdtemp(prefix=f"{config.NAME}-upstream-")
+    tree = os.path.join(holder, "tree")
+    try:
+        git(root, "worktree", "add", "--quiet", "--detach", tree, commit)
+        ignored = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")[1].split("\0")
+        for folder in (path.rstrip("/") for path in ignored if os.path.basename(path.rstrip("/")) == "node_modules"):
+            os.makedirs(os.path.dirname(os.path.join(tree, folder)), exist_ok=True)
+            subprocess.run(["cp", "-a", os.path.join(root, folder), os.path.join(tree, folder)], capture_output=True, check=False)
+        yield tree
+    finally:
+        shutil.rmtree(holder, ignore_errors=True)
+        git(root, "worktree", "prune", ok=range(256))
+
+
+def checks(root: str, fork: str, upstream: str, head: str, fresh: bool, limit: float) -> Dict[str, Any]:
+    """The repo's quick checks, run in the checkout as it is: those the fork's own docs/fork.md lists (the fork's side
+    of the merge, so nothing upstream wrote is run as a command), else the obvious ones. Each failing one also runs
+    at plain upstream, which says whether the failure is new. A pass at HEAD and every result at upstream are
+    remembered by tree and command; a failure at HEAD runs again each time, as does everything when `fresh` or, at
+    HEAD, when tracked files hold changes that aren't committed."""
+    commands, source = listed_checks(git(root, "show", f"{fork}:docs/fork.md", ok=(0, 128))[1]), "docs/fork.md"
+    if not commands:
+        commands, source = obvious_checks(root)
+    dirty = bool(git(root, "status", "--porcelain", "--untracked-files=no")[1].strip())
+    here, there = (git(root, "rev-parse", f"{commit}^{{tree}}")[1].strip() for commit in (head, upstream))
+    results = []
+    with contextlib.ExitStack() as stack:
+        plain = ""
+        for command in commands:
+            held = None if fresh or dirty else cached(here, command)
+            check = held if held and held["code"] == 0 else run_check(command, root, limit)
+            if check["code"] == 0 and not held and not dirty:
+                remember(here, command, check)
+            check = {"command": command, "status": status(check), **check}
+            if check["status"] == "fail":
+                base = None if fresh else cached(there, command)
+                if not base:
+                    plain = plain or stack.enter_context(upstream_tree(root, upstream))
+                    base = run_check(command, plain, limit)
+                    if base["code"] is not None:
+                        remember(there, command, base)
+                check["upstream"] = {"status": status(base), **base}
+                check["origin"] = {"pass": "new", "fail": "also fails on upstream"}.get(status(base), "unknown: timed out on upstream")
+            results.append(check)
+    return {"source": source, "dirty": dirty, "results": results}
+
+
+def status(check: Dict[str, Any]) -> str:
+    return "timeout" if check["code"] is None else "fail" if check["code"] else "pass"
+
+
+def build(where: str, merge: Optional[str] = None, fresh: bool = False, limit: float = TIMEOUT) -> Dict[str, Any]:
     """The report of the merge of upstream under HEAD, in the checkout `where` is in."""
     root = git(where, "rev-parse", "--show-toplevel")[1].strip()
     merge = find_merge(root, merge)
@@ -132,4 +298,5 @@ def build(where: str, merge: Optional[str] = None) -> Dict[str, Any]:
         "merge": merge, "fork": fork, "upstream": upstream, "base": base, "head": head,
         "commitsAfter": int(git(root, "rev-list", "--count", f"{merge}..HEAD")[1]),
         "conflicts": conflicts(root, merge, head), "dropped": dropped(root, base, fork, upstream, head),
+        "checks": checks(root, fork, upstream, head, fresh, limit),
     }  # fmt: skip
