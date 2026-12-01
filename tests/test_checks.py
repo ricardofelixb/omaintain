@@ -199,6 +199,27 @@ class Merging(ChecksCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.posted(head), self.gh.prs), (["success"], []))
 
+    def test_a_result_github_refused_is_posted_after_its_pr_merged(self):
+        head = self.open_sync_pr()
+        self.finish()
+        self.gh.checks_down = True
+        self.assertEqual(self.run_forks(), [f"me/app: posting the local checks of {head[:7]} to GitHub failed (exit 1): gh: Server Error (HTTP 502)"])
+        self.assertEqual((self.gh.prs, self.posted(head)), ([], ["pending"]))
+        self.gh.checks_down = False
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.posted(head), ["pending", "success"])
+
+    def test_a_check_that_ends_after_its_branch_moved_on_is_posted_too(self):
+        self.waiting()
+        head = self.open_sync_pr()
+        self.commit_to(self.origin, "own.txt", "1")
+        self.run_forks()
+        self.assertNotEqual(self.tip("sync/upstream"), head)
+        self.finish()
+        config.set_fork("me/app", "localChecks", False)  # and whether or not the switch is still on
+        self.run_forks()
+        self.assertEqual(self.posted(head), ["pending", "success"])
+
     def test_workflows_github_turned_off_are_no_warning(self):
         self.gh.workflow_states = ["disabled_inactivity CI"]
         self.assertEqual(self.run_forks(), [])
