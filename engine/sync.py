@@ -553,12 +553,11 @@ class Job:
         self.must("fetch", "-q", "--no-tags", "origin")
         tip = self.rev(f"origin/{BRANCH}")
         listed = self.prs(all_bases=True)
+        found = self.review_claim(tip) if tip else None
+        ours = found is not None and found[0] == state["claim"]
         if listed:
             pr = listed[0]
-            if len(listed) != 1 or pr.number != state["facts"].get("pr") or not pr.draft or pr.head != tip:
-                return False
-            found = self.review_claim(tip)
-            if not found or found[0] != state["claim"]:
+            if not ours or len(listed) != 1 or pr.number != state["facts"].get("pr") or not pr.draft or pr.head != tip:
                 return False
             state["closingHead"] = tip  # a second try can finish the deletion if only the close took
             review.save(slug, state)
@@ -566,11 +565,14 @@ class Job:
             if code:
                 raise Failed(f"closing sync PR #{pr.number} failed (exit {code}): {github.last(out)}")
             self.log(f"closed sync PR #{pr.number}")
-        if not tip:
-            return True
-        if tip != state.get("closingHead"):
-            return False
-        self.must("push", "-q", f"--force-with-lease={ref}:{tip}", "origin", f":{ref}")
+        elif tip:
+            # Without an open PR, a matching ancestor alone cannot vouch for a later push.
+            closing = state.get("closingHead")
+            known = (closing,) if closing else (state["claim"], state.get("base"), state.get("reviewed"))
+            if not ours or tip not in known:
+                return False
+        if tip:
+            self.must("push", "-q", f"--force-with-lease={ref}:{tip}", "origin", f":{ref}")
         return True
 
     def open_pr(self, news: int, draft: bool = False) -> None:
