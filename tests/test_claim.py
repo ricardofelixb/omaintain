@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from copy import copy
@@ -519,6 +520,24 @@ class Sweep(ClaimCase):
         (self.agent_dir() / "gone-fork/.git").mkdir(parents=True)
         with redirect_stdout(io.StringIO()):
             self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)  # the wake of a run that outlived the switch
+        self.assertEqual(self.left(), ["me-app.log"])
+
+    def test_a_sweep_that_finds_a_run_going_is_made_once_that_run_is_over(self):
+        self.claimed_run()  # its agent is over
+        entry = load_entry()
+        with mock.patch.object(schedule, "keep"), redirect_stdout(io.StringIO()):
+            with mock.patch.object(entry.subprocess, "Popen") as popen, schedule.run_lock() as free:  # a sync goes on
+                self.assertTrue(free)
+                self.assertEqual(entry.main(["--here", "disable", "me/app"]), 0)
+                self.assertEqual(popen.call_args.args[0][2:], ["schedule", "refresh"])  # a waiter: the panel can't wait
+                waiter = threading.Thread(target=entry.main, args=(["--here", "step", "me/app"],))  # an agent's exit can
+                waiter.start()
+                waiter.join(0.5)
+                self.assertEqual((waiter.is_alive(), "me-app" in self.left()), (True, True))
+            waiter.join(10)  # the run is over
+            self.assertEqual((waiter.is_alive(), self.left()), (False, ["me-app.log"]))
+            (self.agent_dir() / "gone-fork/.git").mkdir(parents=True)
+            self.assertEqual(entry.main(["--here", "schedule", "refresh"]), 0)  # what the waiter runs
         self.assertEqual(self.left(), ["me-app.log"])
 
     def test_the_exit_of_a_run_that_outlived_the_last_fork_on_sweeps_what_it_left(self):
@@ -1072,6 +1091,20 @@ class ReviewClaim(ClaimCase):
     def test_a_fork_switched_off_keeps_what_its_loop_waits_for_you_with(self):
         self.stop_without_push()
         self.switched_off_keeps()  # to retry from
+
+    def test_a_fork_switched_off_whose_pr_was_closed_is_swept_with_its_loop(self):
+        self.reviewing()
+        config.set_enabled("me/app", False)
+        self.gh.prs.clear()  # closed on GitHub by hand: no run steps the loop of a fork that is off
+        review.sweep()
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.reviewer-1.log"]))
+
+    def test_the_loop_of_a_fork_the_config_no_longer_holds_is_swept(self):
+        self.reviewing()
+        with config.transaction():
+            config.save({**config.load(), "forks": {}})
+        review.sweep()
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.reviewer-1.log"]))
 
     def test_a_loop_whose_pr_was_closed_is_over_once_its_agent_stopped(self):
         self.claimed_run()
