@@ -14,7 +14,10 @@ footprint inside upstream's files as small as you can, and keep upstream's defau
 Every fork keeps an inventory in `docs/fork.md`: each fork change, where it lives, which kind
 it is (below), the hook lines it adds to upstream files, and the repo's quick checks and known
 flaky tests. Read it before you change the fork or merge upstream, and update it in the same
-commit as the change.
+commit as the change. List the quick checks under a heading named "Quick checks", each command
+in backticks as a list item of its own or as a line of a code block: the conflict agents' merge
+report runs exactly those, and guesses from `package.json`, a Makefile or `pyproject.toml` when
+the heading is missing.
 
 ## Sort the change first
 
