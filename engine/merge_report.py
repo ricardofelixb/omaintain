@@ -300,3 +300,42 @@ def build(where: str, merge: Optional[str] = None, fresh: bool = False, limit: f
         "conflicts": conflicts(root, merge, head), "dropped": dropped(root, base, fork, upstream, head),
         "checks": checks(root, fork, upstream, head, fresh, limit),
     }  # fmt: skip
+
+
+def indented(text: str) -> List[str]:
+    return [f"    {line}".rstrip() for line in text.split("\n")] if text.strip() else []
+
+
+def render(report: Dict[str, Any]) -> str:
+    """The report for a person or an agent to read."""
+    def short(name: str) -> str:
+        return report[name][:12]
+
+    after = report["commitsAfter"]
+    lines = [
+        f"Merge report: merge {short('merge')} of upstream {short('upstream')} into the fork's {short('fork')} (merge base "
+        f"{short('base')}); HEAD {short('head')}, {after} commit{'' if after == 1 else 's'} after the merge.",
+        "What is flagged below is a candidate for you to judge, not a verdict.",
+        "",
+        f"Conflicts ({len(report['conflicts'])}): how the merge resolved each, as `git show --remerge-diff` shows it",
+    ]
+    for conflict in report["conflicts"]:
+        whole = conflict["whole"]
+        how = f"EQUALS {whole.upper()}'S SIDE WHOLE (nothing of the other side's change to it is left)" if whole else "resolved by hand"
+        lines += [f"- {conflict['file']}: {how}{', changed again after the merge' if conflict['changedLater'] else ''}"]
+        lines += indented(conflict["diff"])
+    lines += ["", f"Dropped fork changes ({len(report['dropped'])}): changes of the fork HEAD no longer holds, where upstream left the lines alone"]
+    for change in report["dropped"]:
+        added = change["kind"] == "added"
+        what = "lines the fork added are not in HEAD" if added else "lines the fork removed are back in HEAD"
+        lines += [f"- {change['file']}:{change['line']}: {what}", *(f"    {'+' if added else '-'}{line}" for line in change["lines"])]
+    checks_ = report["checks"]
+    lines += ["", f"Checks (from {checks_['source']}), run at HEAD{' with its uncommitted changes' if checks_['dirty'] else ''}"]
+    if not checks_["results"]:
+        lines[-1] = "Checks: none found. docs/fork.md lists no quick checks, and the repo has none of the obvious ones."
+    for check in checks_["results"]:
+        mark = {"pass": "pass ", "fail": "FAIL ", "timeout": "TIMEOUT"}[check["status"]]
+        detail = {"pass": "", "fail": f" (exit {check['code']}): {check.get('origin')}", "timeout": f" (stopped after {check['seconds']:.0f}s)"}
+        lines += [f"- {mark} {check['command']}{detail[check['status']]}{' (remembered)' if check['cached'] else ''}"]
+        lines += indented(check["output"]) if check["status"] != "pass" else []
+    return "\n".join(lines) + "\n"
