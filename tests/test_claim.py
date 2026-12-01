@@ -1000,9 +1000,7 @@ class ReviewClaim(ClaimCase):
     def test_a_merged_sync_pr_leaves_only_its_last_log_and_verdict_for_a_week(self):
         self.reviewing()
         self.verdict("VERDICT: clean\n")
-        self.assertEqual(self.run_forks(), [])  # merged, its branch deleted
-        self.assertIn("me-app", self.left())
-        self.assertEqual(self.run_forks(), [])  # the loop sees its claim gone
+        self.assertEqual(self.run_forks(), [])  # merged, its branch deleted: the loop ends with it
         self.assertEqual(self.left(), ["me-app.lock", "me-app.reviewer-1.log", "me-app.verdict.md"])
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.left(), ["me-app.reviewer-1.log", "me-app.verdict.md"])
