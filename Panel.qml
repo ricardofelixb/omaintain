@@ -333,6 +333,16 @@ Panel {
     }
   }
 
+  component ReviewFeedback: Text {
+    textFormat: Text.PlainText
+    visible: text !== ""
+    text: forks.reviewActionNote
+    color: forks.reviewActionSucceeded ? root.foreground : root.urgent
+    font.family: root.fontFamily
+    font.pixelSize: Style.font.bodySmall
+    wrapMode: Text.WordWrap
+  }
+
   component ReviewActions: RowLayout {
     id: actions
     required property string slug
@@ -340,7 +350,7 @@ Panel {
     enabled: forks.canManageReview(slug)
 
     Button {
-      text: "Retry"
+      text: forks.reviewActionLabel("retry", actions.slug)
       bordered: true
       foreground: root.foreground
       fontFamily: root.fontFamily
@@ -348,7 +358,7 @@ Panel {
     }
 
     Button {
-      text: "Dismiss"
+      text: forks.reviewActionLabel("dismiss", actions.slug)
       bordered: true
       foreground: root.foreground
       fontFamily: root.fontFamily
@@ -475,12 +485,14 @@ Panel {
               textFormat: Text.PlainText
               visible: text !== ""
               width: parent.width
-              text: forks.error || forks.reviewActionNote || (forks.settingFailed ? forks.settingNote : "")
+              text: forks.error || (forks.settingFailed ? forks.settingNote : "")
               color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.WordWrap
             }
+
+            ReviewFeedback { width: parent.width }
 
             Text {
               textFormat: Text.PlainText
@@ -545,6 +557,7 @@ Panel {
                 required property string modelData
                 readonly property var fork: Model.forkOf(root.listed, modelData)
                 readonly property bool expanded: fork.enabled && root.expandedSlug === modelData
+                readonly property string pendingReview: forks.reviewActionFor(modelData)
                 width: front.width
                 spacing: Style.space(2)
                 opacity: (Model.switchable(fork) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
@@ -589,7 +602,8 @@ Panel {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
                         visible: text !== ""
-                        text: Model.statusText(forkRow.fork, Date.now())
+                        text: forkRow.pendingReview === "" ? Model.statusText(forkRow.fork, Date.now())
+                          : forks.reviewActionLabel(forkRow.pendingReview, forkRow.modelData)
                         color: root.dim
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
@@ -661,7 +675,7 @@ Panel {
 
                   sourceComponent: ColumnLayout {
                     id: strip
-                    readonly property string copies: Model.copiesText(forkRow.fork, forks.localCopies)
+                    readonly property var copyNote: Model.localCopyNote(forkRow.fork, Quickshell.env("HOME"), forks.localCopies)
                     spacing: Style.space(6)
 
                     RowLayout {
@@ -679,7 +693,7 @@ Panel {
                       Button {
                         id: syncButton
                         readonly property string slug: forkRow.modelData
-                        text: forks.syncingSlug === slug ? "Syncing…" : "Sync now"
+                        text: forks.syncingSlug === slug && forkRow.pendingReview === "" ? "Syncing…" : "Sync now"
                         bordered: true
                         foreground: root.foreground
                         fontFamily: root.fontFamily
@@ -690,12 +704,17 @@ Panel {
 
                     ReviewActions {
                       slug: forkRow.modelData
-                      visible: Model.stoppedReview(forkRow.fork)
+                      visible: Model.stoppedReview(forkRow.fork) || forkRow.pendingReview !== ""
+                    }
+
+                    ReviewFeedback {
+                      Layout.fillWidth: true
+                      visible: text !== "" && forks.reviewActionNoteSlug === forkRow.modelData
                     }
 
                     Button {
-                      visible: strip.copies !== ""
-                      text: strip.copies
+                      visible: strip.copyNote.summary !== ""
+                      text: strip.copyNote.summary
                       foreground: root.foreground
                       fontFamily: root.fontFamily
                       fontSize: Style.font.caption
@@ -703,8 +722,7 @@ Panel {
                     }
 
                     Repeater {
-                      model: root.copiesSlug === forkRow.modelData
-                        ? Model.copyRows(forkRow.fork, Quickshell.env("HOME"), forks.localCopies) : []
+                      model: root.copiesSlug === forkRow.modelData ? strip.copyNote.rows : []
 
                       Text {
                         required property var modelData
@@ -1057,10 +1075,10 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                visible: forks.agentNote !== ""
+                visible: text !== ""
                 width: agentSection.width
-                text: forks.agentNote
-                color: forks.agentFailed ? root.urgent : root.dim
+                text: forks.agentFeedback
+                color: !forks.agentSaving && forks.agentFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
@@ -1150,10 +1168,10 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                visible: forks.agentNote !== ""
+                visible: text !== ""
                 width: reviewTab.width
-                text: forks.agentNote
-                color: forks.agentFailed ? root.urgent : root.dim
+                text: forks.agentFeedback
+                color: !forks.agentSaving && forks.agentFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap

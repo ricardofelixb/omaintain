@@ -9,12 +9,18 @@ ShellRoot {
 
   property var steps: [
     function() {  // a model then an effort, the second picked while the first is saved: both land, in order
+      expectCopyNotes()
+      forks.agent = {chosen: {custom: "my-agent", model: "old"}, model: "old"}
       forks.setTuning(false, "--model", "sonnet")
       forks.setTuning(false, "--effort", "high")
+      expect(forks.agentFeedback, "Saving…", "Agent shows pending before the helper answers")
+      expect(forks.agent.model, "old", "Agent keeps the confirmed choice while saving")
     },
     function() {
       expect(calls(), ["set-agent --model sonnet", "set-agent --effort high", "status --json"], "both changes")
       expect(forks.agentFailed, false, "no failure")
+      expect(forks.agentFeedback, "Saved: the custom command", "Agent shows success only after the save")
+      expect(forks.agent.model, "sonnet", "Agent uses the confirmed setting without waiting for status")
       reset()
       forks.setTuning(false, "--model", "too-long")  // refused, so the effort picked after it is not sent
       forks.setTuning(false, "--effort", "high")
@@ -24,8 +30,9 @@ ShellRoot {
     function() {
       expect(calls(), ["set-agent --model too-long", "set auto-merge off", "status --json"],
         "the changes after a refused one")
-      expect([forks.agentFailed, forks.agentNote],
+      expect([forks.agentFailed, forks.agentFeedback],
         [true, "model name is longer than 200 characters (the changes after it were not made)"], "the refusal")
+      expect(forks.agent.model, "sonnet", "a refused setting does not change the confirmed Agent choice")
       expect(forks.settingFailed, false, "the other control's change")
       reset()
       forks.changeMachine("add", "vps")  // checked and updated at once, with a progress line until it answers
@@ -52,13 +59,21 @@ ShellRoot {
         "a switch still to save stays flipped when the one before it is saved")
       expect(forks.settings, { sync: false, merge: false }, "both saved")
       reset()
+      forks.review = {enabled: true, rounds: 3}
       forks.refresh(true)
-      forks.setSetting("merge", false)  // queued behind the listing
+      forks.setReview(false)  // queued behind the listing
+      expect(forks.agentFeedback, "Saving…", "Review shows pending even while queued behind status")
+      expect(forks.review.enabled, true, "Review keeps the confirmed switch value while saving")
+      forks.setSetting("merge", false)
       forks.setEnabled("owner/fork", true)
     },
     function() {
-      expect(calls(), ["status --json", "set merge off", "merge saved", "enable owner/fork", "status --json"],
-        "the fork waits for a setting queued behind the listing")
+      expect(calls(), ["status --json", "set-review off", "set merge off", "merge saved", "enable owner/fork", "status --json"],
+        "the fork waits for settings queued behind the listing")
+      expect(forks.agentFeedback, "Saved: review off", "Review shows success only after the save")
+      expect(forks.review.enabled, false, "Review uses the confirmed setting without waiting for status")
+      expect(forks.review.agent, null, "the shared reviewer has no separate agent")
+      expect(forks.review.model, "sonnet", "the shared reviewer inherits the resolver's model")
       reset()
       forks.setSetting("merge", false)  // starts before the fork is switched on
       forks.setEnabled("owner/fork", true)
@@ -135,29 +150,103 @@ ShellRoot {
     },
     function() {
       expect(calls().slice(since), ["run --fork owner/pending --now", "status --json"], "sync now works after the retry")
-      const fork = {slug: "owner/pending", enabled: true, review: {phase: "needs-you"}, needsYou: [
-        {kind: "checks", text: "checks failed"}, {kind: "review", text: "review stopped"}
+      const fork = {slug: reviewSlug, enabled: true, review: {phase: "needs-you"}, needsYou: [
+        {kind: "warning", text: "sync PR has no checks"}, {kind: "review", text: "review stopped"}
       ]}
       expect(Model.needsRows([fork]).map(function(row) { return row.stoppedReview }), [false, true],
         "offer the actions only on the stopped review warning")
       forks.savedForks = [fork]
       since = calls().length
-      forks.actOnReview("retry", fork.slug)
-      forks.actOnReview("dismiss", fork.slug)  // can't start a second command yet
+      forks.actOnReview("retry", reviewSlug)
+      expect(label("retry", reviewSlug), "Retrying…", "retry acknowledges the click before the helper answers")
+      expect(label("retry", "owner/other"), "Retry", "retry feedback is for the affected fork only")
+      expect(forks.canManageReview(reviewSlug), false, "disable both actions while retry is running")
+      forks.actOnReview("dismiss", reviewSlug)  // can't start a second command yet
     },
     function() {
       expect(calls().slice(since), ["retry owner/pending", "status --json"], "retry addresses the fork and refreshes")
-      forks.savedForks = [{slug: "owner/pending", enabled: true, review: {phase: "needs-you"}}]
-      since = calls().length
-      forks.actOnReview("dismiss", "owner/pending")
+      expect(forks.reviewActionNote, "", "retry completion does not claim success")
+      expect(warnings(), ["owner/pending: sync PR has no checks", "owner/pending: review stopped"],
+        "retry completion does not clear the stopped review")
+      gate("failure")
+      forks.actOnReview("dismiss", reviewSlug)
     },
     function() {
-      expect(calls().slice(since), ["dismiss owner/pending", "status --json"], "dismiss addresses the fork and refreshes")
-      expect(forks.canManageReview("owner/pending"), false, "no actions once the stopped review is gone")
+      expect(forks.reviewActionNote, "owner/pending: the review loop is busy", "report dismissal failure")
+      expect(forks.canManageReview(reviewSlug), true, "keep the stopped review after failure")
+      gate("busy")
+      forks.actOnReview("dismiss", reviewSlug)
+    },
+    function() {
+      expect(forks.reviewActionNote, "Another run is going.", "report run-lock contention despite exit zero")
+      expect(forks.canManageReview(reviewSlug), true, "keep the stopped review on lock contention")
+      gate("hold")
+      since = calls().length
+      forks.refresh(true)
+      forks.actOnReview("dismiss", reviewSlug)
+      expect(label("dismiss", reviewSlug), "Dismissing…", "dismiss acknowledges the click before the helper answers")
+      expect(label("retry", reviewSlug), "Retry", "dismiss does not show retry in progress")
+      expect(forks.canManageReview(reviewSlug), false, "disable both actions while dismiss is running")
+      forks.actOnReview("dismiss", reviewSlug)
+    },
+    function() {
+      expect(forks.loading && calls().slice(since).includes("old status held"), true, "the old status is still held")
+      expect(calls().slice(since).filter(function(line) { return line === "dismiss owner/pending" }).length, 1,
+        "send only one dismissal")
+      expect(forks.reviewActionNote, "owner/pending: Review dismissed.", "confirm dismissal before status refresh")
+      expect(warnings(), ["owner/pending: sync PR has no checks"], "hide only the dismissed warning immediately")
+      shownForks = []
+      gate("release")
+    },
+    function() {
+      expect(forks.loading, false, "the status refresh finished")
+      expect(calls().slice(since).filter(function(line) { return line === "status --json" }).length, 2,
+        "request a fresh status after the old one completes")
+      expect(forks.login, "current", "apply the fresh status")
+      expect(forks.reviewActionNote, "owner/pending: Review dismissed.", "refresh does not erase dismissal feedback")
+      expect(shownForks.some(function(rows) {
+        return Model.needsRows(rows).some(function(row) { return row.kind === "review" })
+      }), false, "an old status response must not bring the dismissed warning back")
+      expect(warnings(), ["owner/pending: sync PR has no checks"], "retain the unrelated warning after refresh")
+      expect(forks.canManageReview(reviewSlug), false, "no actions once the stopped review is gone")
+      since = calls().length
+      forks.agent = {chosen: {preset: "pi"}}
+      forks.review = {enabled: true, agent: {preset: "codex"}}
+      expect([forks.listings.pi, forks.listings.codex], ["listing", "listing"], "model discovery starts on role data")
+      expect(forks.agentFeedback, "Saved: review off", "discovering models is not a settings save")
+    },
+    function() {
+      expect(calls().slice(since), ["models --json pi", "pi models answered", "models --json codex", "codex models answered"],
+        "model discovery for distinct roles runs serially, without opening either tab")
+      forks.apply('{"state":"ok","forks":[],"review":{"enabled":true,"rounds":3,"agent":{"custom":"my-review","model":"old","effort":"low"},"model":"old","effort":"low","instructions":"user"}}', "")
+      gate("hold-review")
+      since = calls().length
+      forks.setTuning(true, "--model", "sonnet")
+      forks.setTuning(true, "--effort", "high")
+    },
+    function() {
+      expect(calls().slice(since), ["set-review --model sonnet", "set-review --effort high", "status --json"],
+        "save the model and effort before the held status refresh")
+      expect(forks.loading, true, "status has not answered yet")
+      const role = Model.tuningOf(forks.agent, forks.review, true)
+      expect([role.model, role.effort], ["sonnet", "high"], "show confirmed reviewer tuning before status answers")
+      expect(forks.review.instructions, "user", "keep Reset visible for user instructions")
+      since = calls().length
+      // The controls only send Default when the displayed choice is not already Default.
+      if (role.model) forks.setTuning(true, "--model", Model.DEFAULT)
+      if (role.effort) forks.setTuning(true, "--effort", Model.DEFAULT)
+      gate("release-review")
+    },
+    function() {
+      expect(calls().slice(since), ["set-review --model default", "set-review --effort default", "status --json"],
+        "selecting Default after confirmation sends both changes")
+      const role = Model.tuningOf(forks.agent, forks.review, true)
+      expect([role.model, role.effort], ["", ""], "show defaults after clearing reviewer tuning")
     },
   ]
   property int step: 0
   property int since: 0
+  readonly property string reviewSlug: "owner/pending"
   property var shown: []  // each value the settings took since it was emptied
   property var shownForks: []
 
@@ -174,10 +263,36 @@ ShellRoot {
     request.send()
     return request.responseText.split("\n").filter(function(line) { return line !== "" })
   }
-  function reset() {
+  function reset(suffix = "") {
     var request = new XMLHttpRequest()
-    request.open("PUT", "file://" + Quickshell.env("PANEL_TEST_CALLS"), false)
+    request.open("PUT", "file://" + Quickshell.env("PANEL_TEST_CALLS") + suffix, false)
     request.send("")
+  }
+  function gate(name) { reset("." + name) }
+  function label(action, slug) {
+    return typeof forks.reviewActionLabel === "function" ? forks.reviewActionLabel(action, slug)
+      : action === "retry" ? "Retry" : "Dismiss"
+  }
+  function expectCopyNotes() {
+    const fork = {slug: "owner/copies", enabled: true, behind: 134}
+    const copies = [{path: "/home/me/current", state: "current"}, {path: "/home/me/updated", state: "updated", command: "ok"}]
+    function note(extra) {
+      return Model.localCopyNote(fork, "/home/me", {"owner/copies": {copies: copies.concat(extra)}})
+    }
+    expect(Model.statusText(fork, 0), "134 commits behind upstream", "explicitly label upstream lag")
+    expect(note([]), {summary: "", rows: []}, "local copy successes stay hidden")
+    expect(note([{path: "/home/me/dirty", state: "left-alone", reason: "uncommitted changes"},
+      {path: "/home/me/plugin", kind: "plugin", state: "failed", reason: "fetch failed"},
+      {path: "/home/me/build", state: "updated", command: "update command failed (exit 2)"}]), {
+      summary: "Local updates: 3 copies need attention",
+      rows: [{text: "~/dirty · clone · left alone: uncommitted changes"},
+        {text: "~/plugin · Omarchy plugin · failed: fetch failed"},
+        {text: "~/build · clone · updated · update command failed (exit 2)"}]
+    }, "keep details only for local update exceptions")
+  }
+
+  function warnings() {
+    return Model.needsRows(forks.forks).map(function(row) { return row.text })
   }
   function expect(got, wanted, what) {
     if (JSON.stringify(got) !== JSON.stringify(wanted))
@@ -185,7 +300,7 @@ ShellRoot {
   }
 
   Timer {
-    interval: 2500
+    interval: 2250
     running: true
     repeat: true
     triggeredOnStart: true
