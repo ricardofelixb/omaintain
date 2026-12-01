@@ -48,15 +48,24 @@ class Preset(NamedTuple):
     level_suffix: str = ""  # what joins a level to a model id that carries it (pi's ":", agy's "-"); "" for none
     listing: Tuple[str, ...] = ()  # the command that lists its models, parsed by the parser of its id; () for none
     suggestions: Tuple[str, ...] = ()  # models to type, without a listing
+    listing_input: str = ""  # what the listing command reads on its stdin
     model: str = ""  # the user's choice, "" for the harness's default
     effort: str = ""
 
 
 LEVELS = ("low", "medium", "high", "xhigh", "max")
+# Claude Code lists its models in the answer to the `initialize` request of its stream-json protocol: no session, no
+# prompt and no tokens, and with the hooks and MCP servers off, so that nothing of the user's starts.
+CLAUDE_LISTING = (
+    "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config",
+    "--settings", '{"disableAllHooks":true}',
+)  # fmt: skip
+CLAUDE_REQUEST = '{"type":"control_request","request_id":"omaintain-models","request":{"subtype":"initialize"}}\n'
 PRESETS = (  # the order they are tried in: the first installed one is the agent
     Preset(
         "claude", "Claude Code", "claude", "claude -p --dangerously-skip-permissions{flags} < {prompt}", "--model",
         ("--effort", "{}"), LEVELS, suggestions=("fable", "opus", "sonnet"),
+        listing=CLAUDE_LISTING, listing_input=CLAUDE_REQUEST,
     ),
     Preset(
         "codex", "Codex", "codex", "codex exec --dangerously-bypass-approvals-and-sandbox{flags} - < {prompt}", "-m",
@@ -181,6 +190,21 @@ def parse(parser: str, text: str) -> List[Dict[str, Any]]:
         except (ValueError, KeyError, TypeError, AttributeError):
             return []
         return [m for m in found if isinstance(m["id"], str) and m["id"] and all(isinstance(e, str) for e in m["efforts"] or [])]
+    if parser == "claude":
+        for line in text.splitlines():
+            try:
+                said = json.loads(line)
+                if said["type"] != "control_response" or said["response"]["subtype"] != "success":
+                    continue
+                for model in said["response"]["response"]["models"]:
+                    levels = model.get("supportedEffortLevels")
+                    levels = levels if isinstance(levels, list) and all(isinstance(e, str) for e in levels) else None
+                    if isinstance(model["value"], str) and model["value"] != "default":  # `default` is choosing none
+                        found.append({"id": model["value"], "name": model.get("displayName") or model["value"], "efforts": levels or None})
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return []
+            break  # the answer to the request; no other line is
+        return [m for m in found if not model_problem(m["id"])]
     lines = text.splitlines()
     if parser == "pi":
         header = next((i for i, line in enumerate(lines) if line.split()[:2] == ["provider", "model"]), None)
@@ -200,8 +224,8 @@ def listed_models(preset_: Preset) -> List[Dict[str, Any]]:
         return []
     try:
         done = subprocess.run(
-            [login_shell(), "-lc", shlex.join(preset_.listing)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-            timeout=LISTED, check=False,
+            [login_shell(), "-lc", shlex.join(preset_.listing)], capture_output=True, text=True,
+            input=preset_.listing_input, timeout=LISTED, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
