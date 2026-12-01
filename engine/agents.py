@@ -82,8 +82,9 @@ SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read once their loop is over
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
-    r"\.(review|tmp|log|prompt\.md|review\.prompt\.md|verdict\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
+    r"\.(review|log|prompt\.md|review\.prompt\.md|verdict\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
+TMP = ".tmp-"  # before <owner>-<name>: a run's temp folder, a name no fork's clone or file has
 LOOP = (".lock", ".loop.json")  # the review loop's own: review drops its state, and its sweep the lock
 # Told to the resolver when a second agent reviews its merge: the engine readies the PR once the review is clean.
 NO_READY = (
@@ -657,17 +658,39 @@ def checkout_path(slug: str) -> str:
 
 def tmp_dir(slug: str) -> str:
     """The temp folder of the fork's run: made empty when a run starts, removed once it ended."""
-    return named(slug, ".tmp")
+    return os.path.join(agents_dir(), TMP + slug.replace("/", "-"))
+
+
+def clearing(cmd: str, tmp: str) -> str:
+    """The command of a run whose exit wakes nothing, then its temp folder gone; its exit code stays."""
+    return f"(\n{cmd}\n); code=$?; rm -rf -- {shlex.quote(tmp)}; exit $code"
 
 
 def leftovers() -> Dict[str, List[str]]:
-    """What is in the agents folder, by the <owner>-<name> it is of; not the machine's own record of its agent."""
+    """What is in the agents folder, by the <owner>-<name> it is of; not the machine's own record of its agent.
+    A clone is its fork's whatever its name ends in: me/app.log's is not me/app's log."""
     found: Dict[str, List[str]] = {}
     with contextlib.suppress(FileNotFoundError):
         for name in sorted(os.listdir(agents_dir())):
-            if not name.startswith("."):
-                found.setdefault(LEFT.sub("", name), []).append(os.path.join(agents_dir(), name))
+            path = os.path.join(agents_dir(), name)
+            if name.startswith(TMP):
+                found.setdefault(name[len(TMP) :], []).append(path)
+            elif not name.startswith("."):
+                clone = os.path.isdir(os.path.join(path, ".git"))  # a review's worktree has a file there
+                found.setdefault(name if clone else LEFT.sub("", name), []).append(path)
     return found
+
+
+def last_log(slug: str) -> str:
+    """The log of the fork's last run on this machine, '' when it has none (or no longer)."""
+
+    def written(path: str) -> float:
+        with contextlib.suppress(OSError):
+            return os.path.getmtime(path)
+        return 0.0  # gone since it was listed
+
+    logs = [path for path in leftovers().get(slug.replace("/", "-"), []) if path.endswith(".log") and os.path.isfile(path)]
+    return max(logs, key=written, default="")
 
 
 def remove(path: str) -> None:
@@ -684,16 +707,13 @@ def forget(slug: str, keep: float = KEPT) -> None:
     The last run's log and the verdict stay until `keep` seconds after they were written, to be read. The caller
     knows that no agent runs there; a second call, or one with nothing there, does nothing."""
 
-    def written(path: str) -> float:
+    last = last_log(slug)
+    for path in leftovers().get(slug.replace("/", "-"), []):
+        read = path == last or (path.endswith(".verdict.md") and os.path.isfile(path))
         with contextlib.suppress(OSError):
-            return os.path.getmtime(path)
-        return 0.0  # gone since it was listed
-
-    paths = [path for path in leftovers().get(slug.replace("/", "-"), []) if not path.endswith(LOOP)]
-    logs = [path for path in paths if path.endswith(".log")]
-    last = max(logs, key=written, default="")
-    for path in paths:
-        if not ((path == last or path.endswith(".verdict.md")) and time.time() - written(path) < keep):
+            if read and time.time() - os.path.getmtime(path) < keep:
+                continue
+        if not path.endswith(LOOP):
             remove(path)
 
 
