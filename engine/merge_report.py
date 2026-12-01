@@ -117,8 +117,9 @@ def times(block: List[str], lines: List[str]) -> int:
 
 def dropped(repo: str, base: str, fork: str, upstream: str, head: str) -> List[Dict[str, Any]]:
     """The fork's own changes (merge base to the fork's side) that HEAD no longer holds though upstream left their
-    lines alone: lines the fork added that are not in HEAD's file as a block, or lines it removed that are back.
-    Where upstream changed the same or the next lines the two sides conflicted, which `conflicts` reports."""
+    lines alone: of the lines the fork added, those the way from the fork's file to HEAD's removes, and lines the
+    fork removed that are back. Where upstream changed the same or the next lines the two sides conflicted, which
+    `conflicts` reports."""
     def names(*revs: str) -> List[str]:
         return list(filter(None, git(repo, "diff", "--name-only", "-z", "--no-renames", *revs)[1].split("\0")))
 
@@ -127,14 +128,16 @@ def dropped(repo: str, base: str, fork: str, upstream: str, head: str) -> List[D
     for file in own and names(fork, head, "--", *own):  # a file HEAD has as the fork had it lost nothing
         theirs = [span(start, count) for start, count, _, _, _ in hunks(repo, base, upstream, file)]
         result, before = lines_at(repo, head, file), lines_at(repo, fork, file)
+        lost = {at + n for at, count, _, _, _ in hunks(repo, fork, head, file) for n in range(count)}  # of the fork's file
         for start, count, line, removed, added in hunks(repo, base, fork, file):
             first, last = span(start, count)
             if any(first <= end and begin <= last for begin, end in theirs):
                 continue
-            gone = not times(added, result) if added else times(removed, result) > times(removed, before)
-            if gone:
-                kind = "added" if added else "removed"
-                found.append({"file": file, "line": line, "kind": kind, "lines": (added or removed)[:HUNK_LINES]})
+            gone = [n for n in range(len(added)) if line + n in lost and added[n].strip()]
+            lines = [added[n] for n in gone] if added else removed if times(removed, result) > times(removed, before) else []
+            if lines:
+                where, kind = line + (gone[0] if added else 0), "added" if added else "removed"
+                found.append({"file": file, "line": where, "kind": kind, "count": len(lines), "lines": lines[:HUNK_LINES]})
     return found
 
 
@@ -327,8 +330,10 @@ def render(report: Dict[str, Any]) -> str:
     lines += ["", f"Dropped fork changes ({len(report['dropped'])}): changes of the fork HEAD no longer holds, where upstream left the lines alone"]
     for change in report["dropped"]:
         added = change["kind"] == "added"
-        what = "lines the fork added are not in HEAD" if added else "lines the fork removed are back in HEAD"
-        lines += [f"- {change['file']}:{change['line']}: {what}", *(f"    {'+' if added else '-'}{line}" for line in change["lines"])]
+        count, shown = change["count"], len(change["lines"])
+        what = "the fork added, not in HEAD" if added else "the fork removed, back in HEAD"
+        lines += [f"- {change['file']}:{change['line']}: {count} line{'' if count == 1 else 's'} {what}"]
+        lines += [f"    {'+' if added else '-'}{line}" for line in change["lines"]] + ([f"    ... {count - shown} more"] if count > shown else [])
     checks_ = report["checks"]
     lines += ["", f"Checks (from {checks_['source']}), run at HEAD{' with its uncommitted changes' if checks_['dirty'] else ''}"]
     if not checks_["results"]:
