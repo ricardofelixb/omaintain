@@ -341,6 +341,47 @@ def finished(run_: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
     return True, None
 
 
+def over(slug: str, state: Dict[str, Any]) -> None:
+    """The loop is dropped, with what its agents left; under an agent that still runs the sweep removes that, once
+    it exited. The caller holds the fork's lock."""
+    if not (state.get("run") and not finished(state["run"])[0]):
+        remove_review(slug)
+        agents.forget(slug)
+    drop(slug)
+
+
+def end(slug: str) -> None:
+    """The fork's branch is gone, merged: its loop is over for good. Nothing when another step holds the fork."""
+    with lock(slug) as mine:
+        state = load(slug) if mine else None
+        if state is not None:
+            over(slug, state)
+
+
+def sweep() -> None:
+    """What agents left of the forks that have no loop here: after a crash, an update in the middle of a run, a fork
+    switched off or removed. A loop keeps what it holds, also when its fork is switched off: it goes on from that.
+    No run steps that one, so its end is seen here: its PR closed or merged by hand, its fork gone from the config.
+    Nothing is touched while an agent runs on this machine, or a step holds the fork."""
+    try:
+        forks = {os.path.basename(agents.named(slug)): slug for slug in config.load()["forks"]}
+        on = config.enabled_slugs()
+        with agent_slot() as free:
+            for name in agents.leftovers() if free else ():
+                with lock(name) as mine:
+                    state, slug = load(name) if mine else None, forks.get(name)
+                    if state and slug not in on and (slug is None or look(slug, state) is None):
+                        state = None
+                    if mine and state is None:
+                        agents.forget(name)
+                        drop(name)  # also one that can't be read
+                        # no loop is left for a step that waited on this lock to act on, and none is made meanwhile:
+                        # that takes the run lock, which this run holds
+                        agents.remove(agents.named(name, ".lock"))
+    except (OSError, ValueError, KeyError, config.ConfigError):
+        pass  # the next run sweeps
+
+
 def tail(path: str, size: int = 65536) -> str:
     try:
         with open(path, "rb") as f:
@@ -384,7 +425,7 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     with contextlib.suppress(FileNotFoundError):
         os.unlink(done)
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
-    found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit)
+    found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit, tmp=agents.tmp_dir(slug))
     remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
 
@@ -443,11 +484,15 @@ def start_reviewer(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) 
 
 
 def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """What step needs, None when the claim is no longer on the branch (or the branch is gone)."""
+    """What step needs, None when the claim is no longer on the branch (or the branch is gone), or its PR not open."""
     run_ = state.get("run") or {}
     done, code = finished(run_) if run_ else (False, None)
     head: Optional[str] = None
     clone = agents.checkout_path(slug)
+    pr = state["facts"].get("pr")
+    listed = open_prs(slug) if pr and (done or not run_) else None  # an agent that still runs is left to end
+    if listed is not None and int(pr) not in listed:
+        return None  # closed, or merged by hand
     out_code, out = github.run("git", *github.GIT_AUTH, "ls-remote", github.remote_url(slug), f"refs/heads/{BRANCH}")
     if out_code == 0:
         if not out.strip():
@@ -462,13 +507,18 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "log": log}
 
 
-def is_draft(slug: str, pr: int) -> bool:
-    """Whether the PR is a draft, as GitHub says, or no longer open; False when GitHub can't say."""
+def open_prs(slug: str) -> Optional[Dict[int, bool]]:
+    """Whether each open PR of the sync branch is a draft, as GitHub says; None when it can't say."""
     code, out = github.gh(slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", "number,isDraft", json_out=True)
     try:
-        listed = {int(p["number"]): bool(p.get("isDraft")) for p in json.loads(out)} if code == 0 else None
+        return {int(p["number"]): bool(p.get("isDraft")) for p in json.loads(out)} if code == 0 else None
     except (ValueError, KeyError, TypeError, AttributeError):
-        listed = None
+        return None
+
+
+def is_draft(slug: str, pr: int) -> bool:
+    """Whether the PR is a draft, as GitHub says, or no longer open; False when GitHub can't say."""
+    listed = open_prs(slug)
     return listed is not None and listed.get(int(pr), True)
 
 
@@ -530,10 +580,10 @@ def advance(
             return None
         seen = look(slug, state)
         if seen is None:
-            if not (state.get("run") and not finished(state["run"])[0]):
-                remove_review(slug)
-            drop(slug)
+            over(slug, state)
             return None
+        if not seen["running"]:
+            agents.remove(agents.tmp_dir(slug))  # the run that ended leaves no scratch files
         next_state, actions = step(state, seen, clock())
         starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
         with (agent_slot() if starts_agent else contextlib.nullcontext(True)) as free:

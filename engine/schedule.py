@@ -16,7 +16,7 @@ import shutil
 import tempfile
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from engine import config, github
+from engine import agents, config, github
 
 SERVICE = f"{config.NAME}.service"
 TIMER = f"{config.NAME}.timer"
@@ -171,9 +171,15 @@ def timer_lock() -> Iterator[None]:
         lock.__exit__(None, None, None)
 
 
+def wanted() -> List[str]:
+    """What the timer runs for: the forks switched on and, with none, what the agents left, which only a run sweeps:
+    the loop of a fork switched off until its PR is closed or merged, a last log until its week is over."""
+    return config.enabled_slugs() or list(agents.leftovers())
+
+
 def keep(slugs: List[str]) -> None:
-    """Bring the schedule in step with the switches: with any fork on, the engine's copy, the units and the started
-    timer; with none, no timer and no units."""
+    """Bring the schedule in step with what it runs for (`wanted`): with anything, the engine's copy, the units and
+    the started timer; with nothing, no timer and no units."""
     with timer_lock():
         if slugs:
             install_copy()
@@ -186,6 +192,13 @@ def keep(slugs: List[str]) -> None:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(os.path.join(unit_dir(), name))
             call("daemon-reload")
+
+
+def rest() -> None:
+    """No timer once it has nothing to run for. A fork switched on meanwhile keeps its timer: the two take turns."""
+    with timer_lock():
+        if not wanted():
+            keep([])
 
 
 def unapplied_path() -> str:

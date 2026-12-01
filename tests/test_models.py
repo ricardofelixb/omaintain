@@ -17,7 +17,7 @@ from support import ROOT
 
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
-from engine import agents, config  # noqa: E402
+from engine import agents, config, review  # noqa: E402
 import test_agents  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "models"
@@ -252,7 +252,8 @@ class Commands(test_agents.Choice):
         self.conflict()
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
-        self.assertEqual(self.command_run(), f'pi -p --model anthropic/claude-fable-5-2 --thinking high "$(cat {prompt})"')
+        ran = f'pi -p --model anthropic/claude-fable-5-2 --thinking high "$(cat {prompt})"'
+        self.assertEqual(self.command_run(), review.wrap(agents.clearing(ran, agents.tmp_dir("me/app")), str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn(
             "me/app: started pi (anthropic/claude-fable-5-2, high) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"),
             self.said,

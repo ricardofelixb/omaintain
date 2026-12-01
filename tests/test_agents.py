@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -19,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, schedule, sync
+from engine import agents, config, review, schedule, sync
 from support import ROOT, load_entry
 from test_sync import SyncCase
 
@@ -214,6 +215,74 @@ class Agents(SyncCase):
         self.assertFalse([a for a in argv if "bad name" in a])
         self.assertEqual(argv[-6:], ["env", "-u", "CI", os.environ["SHELL"], "-lc", "echo hi"])  # the manager's CI goes too
 
+    def test_the_agent_gets_an_empty_temp_folder_of_its_own(self):
+        self.login_shell()
+        tmp, calls, env = Path(agents.tmp_dir("me/app")), [], {"A": "1", "TMPDIR": "/tmp"}
+        (tmp / "old").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": ""}):
+            agents.start("echo hi", str(self.base), str(self.base / "x.log"), env, spawn=lambda *a, **k: calls.append(k), tmp=str(tmp))
+        self.assertEqual(calls[0]["env"], {"A": "1", "TMPDIR": str(tmp), "TMP": str(tmp), "TEMP": str(tmp)})
+        self.assertEqual((list(tmp.iterdir()), stat.S_IMODE(tmp.stat().st_mode)), ([], 0o700))
+
+    # -- what the agents leave
+
+    def left(self):
+        return sorted(path.name for path in Path(agents.agents_dir()).iterdir())
+
+    def test_forget_removes_what_a_forks_agents_left_but_the_last_log_and_the_verdict(self):
+        agents.forget("me/app")  # nothing there yet
+        root = Path(agents.agents_dir())
+        for folder in ("me-app/.git", "me-app.review/src", "me-app.nvim", os.path.join(agents.tmp_dir("me/app"), "build")):
+            (root / folder).mkdir(parents=True)
+        files = ("prompt.md", "review.prompt.md", "verdict.md", "resolver-1.log", "resolver-1.done", "reviewer-1.log", "reviewer-1.done", "lock", "loop.json")
+        for age, name in enumerate(reversed([f"me-app.{name}" for name in files] + ["me-app.nvim.prompt.md", ".runner.json"])):
+            (root / name).write_text("x")
+            os.utime(root / name, (1_000_000_000 - age, time.time() - age))
+        kept = [".runner.json", "me-app.lock", "me-app.loop.json", "me-app.nvim", "me-app.nvim.prompt.md"]  # the loop's own, another fork's
+        agents.forget("me/app")
+        self.assertEqual(self.left(), sorted(kept + ["me-app.reviewer-1.log", "me-app.verdict.md"]))
+        self.assertEqual(agents.last_log("me/app"), str(root / "me-app.reviewer-1.log"))  # what the panel opens
+        agents.forget("me/app")  # a second time changes nothing
+        self.assertEqual(self.left(), sorted(kept + ["me-app.reviewer-1.log", "me-app.verdict.md"]))
+        for name in ("me-app.reviewer-1.log", "me-app.verdict.md"):
+            os.utime(root / name, (0, time.time() - agents.KEPT - 60))
+        agents.forget("me/app")  # a week on, nobody reads them any more
+        self.assertEqual((self.left(), agents.last_log("me/app")), (kept, ""))
+
+    def test_a_clone_named_as_a_loops_own_file_is_forgotten_and_that_loops_files_stay(self):
+        root = Path(agents.agents_dir())
+        for slug in ("me/app.lock", "me/app.loop.json"):
+            (Path(agents.checkout_path(slug)) / ".git").mkdir(parents=True)
+            for own in agents.LOOP:
+                Path(agents.named(slug, own)).write_text("x")
+            agents.forget(slug, keep=0)
+        self.assertEqual(self.left(), ["me-app.lock.lock", "me-app.lock.loop.json", "me-app.loop.json.lock", "me-app.loop.json.loop.json"])
+
+    def test_a_clone_is_its_forks_whatever_its_name_ends_in(self):
+        root = Path(agents.agents_dir())
+        clones = ["me-app.log", "me-app.review", "me-app.tmp"]  # of me/app.log, me/app.review and me/app.tmp
+        for name in clones:
+            (root / name / ".git").mkdir(parents=True)
+        (root / "me-app.review.prompt.md").write_text("x")  # me/app's
+        Path(agents.tmp_dir("me/app"), "build").mkdir(parents=True)
+        self.assertEqual(sorted(agents.leftovers()), ["me-app"] + clones)
+        agents.forget("me/app")
+        self.assertEqual(self.left(), clones)
+
+    def test_a_run_nothing_wakes_removes_its_temp_folder_as_it_exits(self):
+        tmp = self.base / "its tmp"
+        (tmp / "build").mkdir(parents=True)
+        code = subprocess.run(["sh", "-c", agents.clearing("exit 3", str(tmp))]).returncode
+        self.assertEqual((code, tmp.exists()), (3, False))
+
+    def test_the_checkout_of_a_new_claim_starts_from_nothing_of_the_last_one(self):
+        root = Path(agents.agents_dir())
+        Path(agents.tmp_dir("me/app")).mkdir(parents=True)
+        for name in ("me-app.reviewer-3.log", "me-app.verdict.md", "me-app.lock"):
+            (root / name).write_text("x")
+        agents.checkout("me/app", "up/app", "main", "main", self.tip("main"))
+        self.assertEqual(self.left(), ["me-app", "me-app.lock"])
+
     def test_a_start_that_fails_is_an_error(self):
         def boom(*a, **k):
             raise OSError("no such shell")
@@ -277,7 +346,8 @@ class Choice(SyncCase):
         self.conflict()
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
-        self.assertEqual(self.command_run(), f'pi -p "$(cat {prompt})"')
+        ran = agents.clearing(f'pi -p "$(cat {prompt})"', agents.tmp_dir("me/app"))
+        self.assertEqual(self.command_run(), review.wrap(ran, str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn("me/app: started pi (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
     def test_set_agent_refuses_a_preset_that_is_not_installed_or_unknown(self):

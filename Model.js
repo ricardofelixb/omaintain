@@ -144,7 +144,7 @@ function agentText(fork) {
   if (agent && agent.waiting) return "waiting for the agent"
   var loop = reviewText(fork)
   if (loop) return loop
-  if (!agent) return ""
+  if (!agent) return fork && fork.enabled && fork.lastLog ? "last agent run" : ""
   if (!agent.working) return "agent stopped before resolving the conflicts"
   var at = new Date(Date.parse(agent.since))
   if (!isFinite(at.getTime())) return "agent resolving the conflicts"
@@ -156,6 +156,7 @@ function agentText(fork) {
 function agentLog(fork) {
   var loop = fork && fork.enabled && fork.review ? String(fork.review.log || "") : ""
   var log = loop || (fork && fork.enabled && fork.agent ? String(fork.agent.log || "") : "")
+  log = log || (fork && fork.enabled ? String(fork.lastLog || "") : "")  // of a loop that is over, kept a while
   return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
 }
 

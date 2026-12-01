@@ -169,6 +169,15 @@ In a reviewer's custom command `{checkout}` is the review worktree, `{verdict}` 
 under review; `{prompt}` is required. Every round runs two agents, so a fork that needs 3 rounds costs up to six runs.
 Each run writes its own log, `agents/<owner>-<name>.<resolver|reviewer>-<round>.log`.
 
+The agents leave nothing behind. Each run gets a temp folder of its own (`TMPDIR`, `TMP` and `TEMP` point at
+`agents/.tmp-<owner>-<name>`), removed when the run ends. Once the sync PR merged or was closed, its branch is gone, or
+you dismissed or retried the loop, the clone, the review worktree, the prompts and the runs' files are removed; a loop
+that goes on keeps them, also when its fork is switched off. The last run's log and the verdict stay a week, and the
+panel still opens that log. Every scheduled run also removes what no loop holds: of a run that crashed, a fork switched
+off or removed, and ends the loop of a fork switched off whose PR was closed or merged. Switching a fork off does the
+same at once, or after the run that is going, or at its agent's exit when that still runs.
+With no fork on, the timer stays for as long as anything of the agents is left, and the run that sweeps the last of it removes the timer.
+
 ## Recommended fork conventions
 
 An optional extra, off by default: the panel's "Recommended fork conventions" switch in the Agent section, or
@@ -377,7 +386,8 @@ switched-on fork it also adds `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
 its checks can't be read, and the `failed` names), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
-6 hours), and `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`). A fork waiting
+6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and `lastLog` (the kept log
+of a loop that is over, or `""`). A fork waiting
 for an agent has `waiting: true` in its `agent` or `review` object. Top-level fields include `needsYouTotal` over all
 forks, `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), `schedule` (`every`, `weekday`, `hour`),
 `settings` (`sync`, `merge`, `tags`, `agent`, for all forks), and `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
@@ -396,7 +406,7 @@ jq '.forks | map_values(.warnings)' ~/.local/state/omarchy-fork-maintenance/stat
 
 Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`. It checks every hour,
 with up to 15 minutes of jitter, to advance merges, checks and agents and start any due syncs. A missed check runs
-at wake-up. Switching the last fork off removes the timer. The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
+at wake-up. Switching the last fork off removes the timer, once nothing the agents left is there for a run to sweep (`schedule show` says so meanwhile). The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
 `VERSION` differs. `journalctl --user -u omarchy-fork-maintenance` holds each run's lines.
 
 ```sh

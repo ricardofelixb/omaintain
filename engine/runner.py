@@ -337,7 +337,7 @@ def use(target: str, say: Callable[[str], None]) -> int:
     old = current()
     if target == tailnet.LOCAL:
         try:
-            schedule.keep(config.enabled_slugs())
+            schedule.keep(schedule.wanted())
             kept = unsent(old, choose(tailnet.LOCAL))
         except (Error, schedule.Error, config.ConfigError, OSError) as error:
             print(github.redact(str(error)), file=sys.stderr)

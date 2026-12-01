@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from copy import copy
@@ -98,6 +100,10 @@ class ClaimCase(SyncCase):
     def agent_dir(self):
         return self.base / "state/omarchy-fork-maintenance/agents"
 
+    def left(self):
+        """What the agents folder holds of the forks, without the machine's own record of its agent."""
+        return sorted(path.name for path in self.agent_dir().iterdir() if not path.name.startswith("."))
+
     def merges(self):
         return [c for c in self.gh.calls if c[:2] == ("pr", "merge")]
 
@@ -172,7 +178,9 @@ class Claim(ClaimCase):
         checkout = self.agent_dir() / "me-app"
         prompt = self.agent_dir() / "me-app.prompt.md"
         self.assertEqual(kwargs["cwd"], str(checkout))
-        self.assertEqual(args[0][1:], ["-lc", f"claude -p --dangerously-skip-permissions < {prompt}"])
+        ran = f"claude -p --dangerously-skip-permissions < {prompt}"
+        woken = review.wrap(agents.clearing(ran, agents.tmp_dir("me/app")), str(self.agent_dir() / "me-app.done"), "me/app")
+        self.assertEqual(args[0][1:], ["-lc", woken])  # no loop to wake: its exit sweeps when no run is to come
         self.assertNotIn("CI", kwargs["env"])
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout), claim)
         self.assertEqual(self.git("branch", "--show-current", cwd=checkout), "sync/upstream")
@@ -497,6 +505,76 @@ class Claim(ClaimCase):
         self.assertEqual((self.readies(), self.merges()), ([], []))  # a draft with only the claim is not readied
 
 
+class Sweep(ClaimCase):
+    """Without a review loop nothing ends the agent's run for the engine: each run sweeps what no loop holds."""
+
+    def test_the_last_fork_switched_off_is_swept_with_no_run_to_come(self):
+        self.claimed_run()  # its agent is over
+        (self.agent_dir() / "gone-fork/.git").mkdir(parents=True)
+        with mock.patch.object(schedule, "keep"), redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "disable", "me/app"]), 0)
+        self.assertEqual(self.left(), ["me-app.log"])
+        for folder in ("gone-fork/.git", "left-fork/.git"):
+            (self.agent_dir() / folder).mkdir(parents=True)
+        self.assertEqual(sync.run_forks([], False, self.said.append), [])  # a run with no fork to tend
+        self.assertEqual(self.left(), ["me-app.log"])
+        (self.agent_dir() / "gone-fork/.git").mkdir(parents=True)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)  # the wake of a run that outlived the switch
+        self.assertEqual(self.left(), ["me-app.log"])
+
+    def test_a_sweep_that_finds_a_run_going_is_made_once_that_run_is_over(self):
+        self.claimed_run()  # its agent is over
+        entry = load_entry()
+        with mock.patch.object(schedule, "keep"), redirect_stdout(io.StringIO()):
+            with mock.patch.object(entry.subprocess, "Popen") as popen, schedule.run_lock() as free:  # a sync goes on
+                self.assertTrue(free)
+                self.assertEqual(entry.main(["--here", "disable", "me/app"]), 0)
+                self.assertEqual(popen.call_args.args[0][2:], ["schedule", "refresh"])  # a waiter: the panel can't wait
+                waiter = threading.Thread(target=entry.main, args=(["--here", "step", "me/app"],))  # an agent's exit can
+                waiter.start()
+                waiter.join(0.5)
+                self.assertEqual((waiter.is_alive(), "me-app" in self.left()), (True, True))
+            waiter.join(10)  # the run is over
+            self.assertEqual((waiter.is_alive(), self.left()), (False, ["me-app.log"]))
+            (self.agent_dir() / "gone-fork/.git").mkdir(parents=True)
+            self.assertEqual(entry.main(["--here", "schedule", "refresh"]), 0)  # what the waiter runs
+        self.assertEqual(self.left(), ["me-app.log"])
+
+    def test_the_exit_of_a_run_that_outlived_the_last_fork_on_sweeps_what_it_left(self):
+        child = self.keep_agent_running()  # as the shell that ran the agent still does, when its exit wakes the sweep
+        with mock.patch.object(sync, "spawn", return_value=child):
+            self.claimed_run()
+        with mock.patch.object(schedule, "keep"), redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "disable", "me/app"]), 0)
+            self.assertIn("me-app", self.left())  # its agent runs
+            (self.agent_dir() / "me-app.done").write_text("0\n")
+            self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)
+        self.assertEqual(self.left(), ["me-app.log"])
+
+    def test_a_run_sweeps_what_no_loop_holds_once_no_agent_runs(self):
+        child = self.keep_agent_running()
+        with mock.patch.object(sync, "spawn", return_value=child):
+            self.claimed_run()
+        scratch = [Path(agents.tmp_dir(slug), "build") for slug in ("gone/fork", "me/app")]  # one of a fork since removed
+        for folder in [self.agent_dir() / "gone-fork/.git"] + scratch:
+            folder.mkdir(parents=True)
+        (self.agent_dir() / "gone-fork.lock").write_text("")
+        self.assertEqual(self.spawned, [])
+        self.run_forks()
+        running = ["me-app", "me-app.lock", "me-app.log", "me-app.prompt.md"]
+        self.assertEqual(self.left(), ["gone-fork", "gone-fork.lock"] + running)  # an agent runs: nothing is touched
+        self.assertTrue(all(folder.exists() for folder in scratch))
+        child.terminate()
+        child.wait()
+        self.run_forks()
+        self.assertEqual(self.left(), ["me-app.log"])  # the panel opens it; a week on it goes too
+        self.assertFalse([path for path in self.agent_dir().iterdir() if path.name.startswith(".tmp")])
+        os.utime(self.agent_dir() / "me-app.log", (0, 0))
+        self.run_forks()
+        self.assertEqual(self.left(), [])
+
+
 class ReviewClaim(ClaimCase):
     """With review on, a second agent reviews the agent's merge, and only a clean review of the head it saw readies
     the draft; a claim without `review: on` keeps the rules above."""
@@ -595,7 +673,7 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.readies(), [("pr", "ready", "1")])
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
-        self.assertEqual((self.loop()["phase"], worktree.exists(), len(self.comments)), ("clean", False, 1))
+        self.assertEqual((self.loop(), worktree.exists(), len(self.comments)), (None, False, 1))  # merged: the loop is over
 
     def test_findings_go_back_to_the_resolver_in_the_same_clone(self):
         head = self.reviewing()
@@ -968,6 +1046,104 @@ class ReviewClaim(ClaimCase):
         with mock.patch.object(sync, "spawn", spawn):
             self.claimed_run()
         self.assertEqual(held, [True])
+
+    def test_a_merged_sync_pr_leaves_only_its_last_log_and_verdict_for_a_week(self):
+        self.reviewing()
+        self.verdict("VERDICT: clean\n")
+        self.assertEqual(self.run_forks(), [])  # merged, its branch deleted: the loop ends with it
+        self.assertEqual(self.left(), ["me-app.lock", "me-app.reviewer-1.log", "me-app.verdict.md"])
+        entry = github.fork_list(())["forks"][0]
+        last = str(self.agent_dir() / "me-app.reviewer-1.log")  # the panel still opens it
+        self.assertEqual(status.fork_state(entry, self.report())["lastLog"], last)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.left(), ["me-app.reviewer-1.log", "me-app.verdict.md"])
+        self.assertEqual(self.run_forks(), [])  # a second sweep changes nothing
+        self.assertEqual(self.left(), ["me-app.reviewer-1.log", "me-app.verdict.md"])
+        for name in self.left():
+            os.utime(self.agent_dir() / name, (0, 0))
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.left(), status.fork_state(entry, self.report())["lastLog"]), ([], ""))
+
+    def test_a_loop_that_needs_you_keeps_its_clone_and_files(self):
+        self.stop_without_push()
+        self.run_forks()
+        kept = ["me-app", "me-app.lock", "me-app.loop.json", "me-app.prompt.md", "me-app.resolver-1.done", "me-app.resolver-1.log"]
+        self.assertEqual(self.left(), kept)
+
+    def test_dismiss_leaves_only_the_last_log(self):
+        self.stop_without_push()
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.left(), ["me-app.lock", "me-app.resolver-1.log"])
+        self.run_forks()
+        self.assertEqual(self.left(), ["me-app.resolver-1.log"])
+
+    def switched_off_keeps(self):
+        kept, phase = self.left(), self.loop()["phase"]
+        config.set_enabled("me/app", False)
+        review.sweep()
+        self.assertEqual((self.left(), self.loop()["phase"]), (kept, phase))
+        self.assertLessEqual({"me-app", "me-app.prompt.md"}, set(kept))
+
+    def test_a_fork_switched_off_keeps_what_its_loops_next_round_starts_from(self):
+        self.reviewing()
+        self.switched_off_keeps()
+
+    def test_a_fork_switched_off_keeps_what_its_loop_waits_for_you_with(self):
+        self.stop_without_push()
+        self.switched_off_keeps()  # to retry from
+
+    def test_a_fork_switched_off_whose_pr_was_closed_is_swept_with_its_loop(self):
+        self.reviewing()
+        config.set_enabled("me/app", False)
+        self.gh.prs.clear()  # closed on GitHub by hand: no run steps the loop of a fork that is off
+        review.sweep()
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.reviewer-1.log"]))
+
+    def test_the_timer_outlives_the_last_fork_on_until_a_run_finds_nothing_left(self):
+        self.reviewing()
+        timer, entry = self.base / "config/systemd/user" / schedule.TIMER, load_entry()
+        with mock.patch.object(schedule, "systemctl", return_value=(0, "")), redirect_stdout(io.StringIO()):
+            self.assertEqual(entry.main(["--here", "disable", "me/app"]), 0)
+            self.assertEqual((self.loop()["phase"], timer.exists()), ("reviewing", True))  # a run is to see its end
+            self.gh.prs.clear()  # closed on GitHub by hand, with every fork off
+            self.assertEqual(entry.main(["--here", "run"]), 0)
+            self.assertEqual((self.loop(), self.left(), timer.exists()), (None, ["me-app.reviewer-1.log"], True))
+            old = time.time() - agents.KEPT - 60  # the log has had its week
+            os.utime(self.agent_dir() / "me-app.reviewer-1.log", (old, old))
+            self.assertEqual(entry.main(["--here", "run"]), 0)
+        self.assertEqual((self.left(), timer.exists()), ([], False))
+
+    def test_the_loop_of_a_fork_the_config_no_longer_holds_is_swept(self):
+        self.reviewing()
+        with config.transaction():
+            config.save({**config.load(), "forks": {}})
+        review.sweep()
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.reviewer-1.log"]))
+
+    def test_a_loop_whose_pr_was_closed_is_over_once_its_agent_stopped(self):
+        self.claimed_run()
+        self.gh.prs.clear()  # closed on GitHub, its branch kept
+        with mock.patch.object(review, "finished", return_value=(False, None)):
+            self.run_forks()
+        self.assertEqual((self.loop()["phase"], "me-app" in self.left()), ("resolving", True))  # the agent still runs there
+        self.run_forks()
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.lock", "me-app.resolver-1.log"]))
+
+    def test_each_run_has_a_temp_folder_of_its_own_that_goes_when_it_ends(self):
+        self.claimed_run()
+        tmp = Path(agents.tmp_dir("me/app"))
+        self.assertEqual({self.spawned[0][1]["env"][name] for name in ("TMPDIR", "TMP", "TEMP")}, {str(tmp)})
+        (tmp / "bundle").write_text("scratch")
+        with mock.patch.object(review, "finished", return_value=(False, None)):
+            self.run_forks()
+        self.assertTrue((tmp / "bundle").exists())  # the resolver still runs
+        head = self.agent_pushes()
+        self.gh.runs[head] = ["completed success CI"]
+        self.run_forks()
+        self.assertEqual((self.spawned[1][1]["env"]["TMPDIR"], list(tmp.iterdir())), (str(tmp), []))  # the reviewer's
+        self.run_forks()  # it stopped, with no verdict
+        self.assertEqual((self.loop()["phase"], tmp.exists()), ("needs-you", False))
 
     def test_a_finished_loop_whose_claim_left_the_branch_is_dropped(self):
         self.claimed_run()

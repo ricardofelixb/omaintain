@@ -54,6 +54,7 @@ checks pass.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -186,9 +187,11 @@ def switch(slug: str, on: bool) -> int:
             problem = f"{slug} is archived on GitHub"
         else:
             config.set_enabled(slug, on)
+            if not on:
+                sweep()  # what it leaves keeps the timer, when this was the last fork on
             try:
-                schedule.keep(config.enabled_slugs())
-            except schedule.Error as error:  # the switch is made; the schedule is what to fix
+                schedule.keep(schedule.wanted())
+            except (schedule.Error, OSError) as error:  # the switch is made; the schedule is what to fix
                 print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
             # The listing that checked the switch is the answer, with the switches as saved: GitHub is read once.
             enabled = config.enabled_slugs()
@@ -199,6 +202,31 @@ def switch(slug: str, on: bool) -> int:
         problem = str(error)
     print(github.redact(problem), file=sys.stderr)
     return 2
+
+
+def sweep(wait: bool = False) -> None:
+    """What the agents left that no loop holds, removed now. A run that goes on swept at its start: this is done after
+    it, here when `wait`, else by a detached `schedule refresh`."""
+    with contextlib.suppress(schedule.Error, OSError), schedule.run_lock(wait) as free:
+        if free:
+            settle()
+        else:
+            after_run()
+
+
+def settle() -> None:
+    """With no fork on, under the run lock: sweep, and drop the timer once nothing is left for a run to sweep."""
+    review.sweep()
+    schedule.rest()
+
+
+def after_run() -> None:
+    """A detached `schedule refresh`, which waits for the run that is going to end."""
+    subprocess.Popen(
+        [sys.executable, os.path.realpath(__file__), "schedule", "refresh"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def refuse(problem: str) -> int:
@@ -310,6 +338,8 @@ def step(slug: str) -> int:
     started this run (and holds the loop's lock) saved it."""
     try:
         review.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
+        if not config.enabled_slugs():
+            sweep(wait=True)  # what a run that outlived its fork's switch left goes at its exit, and the timer with the last of it
     except (OSError, ValueError, config.ConfigError) as error:
         print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True)
         return 1
@@ -384,10 +414,13 @@ def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> in
         print(f"WARN {github.redact(only)}: not switched on", flush=True)
         return 1
     warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now, verbose)
-    if slugs and not dry:
+    if not dry:
         try:
-            schedule.refresh()
-        except schedule.Error as error:
+            if schedule.wanted():
+                schedule.refresh()
+            else:
+                schedule.rest()  # the run swept the last of what the agents left
+        except (schedule.Error, config.ConfigError, OSError) as error:
             print(f"WARN schedule: {github.redact(str(error))}", flush=True)
             return 1
     return 1 if warnings else 0
@@ -401,11 +434,7 @@ def refresh_schedule() -> None:
     try:
         with schedule.run_lock() as free:
             if not free:
-                subprocess.Popen(
-                    [sys.executable, os.path.realpath(__file__), "schedule", "refresh"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
+                after_run()
             elif config.enabled_slugs():
                 schedule.refresh()
     except config.ConfigError:
@@ -415,12 +444,15 @@ def refresh_schedule() -> None:
 
 
 def wait_and_refresh() -> int:
-    """`schedule refresh`: once no run is going, bring the installed copy and the units up to date."""
+    """`schedule refresh`: once no run is going, bring the installed copy and the units up to date; with no fork on,
+    and so no run to come, sweep what the agents left."""
     try:
         with schedule.run_lock(wait=True):
             if config.enabled_slugs():
                 schedule.refresh()
-    except (schedule.Error, config.ConfigError) as error:
+            else:
+                settle()
+    except (schedule.Error, config.ConfigError, OSError) as error:
         print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
         return 1
     return 0
@@ -472,6 +504,9 @@ def show_status(as_json: bool) -> int:
     return 0
 
 
+SWEEPS = "no fork is switched on: the timer stays until a run swept what the agents left"
+
+
 def show_schedule(as_json: bool) -> int:
     answer = schedule.show()
     if as_json:
@@ -479,6 +514,9 @@ def show_schedule(as_json: bool) -> int:
         return 0
     state = "running" if answer["active"] else ("installed, not running" if answer["installed"] else "not installed")
     print(f"timer {state}; next run {answer['next'] or '-'}; engine {answer['version'] or '-'}")
+    with contextlib.suppress(config.ConfigError):
+        if answer["installed"] and not config.enabled_slugs():
+            print(SWEEPS)
     return 0
 
 
@@ -487,13 +525,13 @@ def install_schedule() -> int:
     just chosen or just sent a newer engine."""
     try:
         copied = schedule.install_copy()
-        slugs = config.enabled_slugs()
-        schedule.keep(slugs)
-    except (schedule.Error, config.ConfigError) as error:
+        slugs, left = config.enabled_slugs(), schedule.wanted()
+        schedule.keep(left)
+    except (schedule.Error, config.ConfigError, OSError) as error:
         return refuse(str(error))
     if copied:
         print(runner.COPIED)
-    print("the timer is on" if slugs else "no fork is switched on, so no timer yet")
+    print("the timer is on" if slugs else SWEEPS if left else "no fork is switched on, so no timer yet")
     return 0
 
 

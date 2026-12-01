@@ -476,7 +476,12 @@ class Job:
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
                     unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
-                    review.remember_agent(agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn, unit=unit))
+                    tmp, done = agents.tmp_dir(slug), agents.named(slug, ".done")
+                    # no loop wakes at this run's exit: its command clears the temp folder, and the wake sweeps the rest
+                    # when no run is to come
+                    cmd = review.wrap(agents.clearing(agents.command(preset, prompt_path, facts), tmp), done, slug)
+                    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp)
+                    review.remember_agent({**found, "done": done})
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
             except (agents.Error, OSError, ValueError) as error:
@@ -664,6 +669,7 @@ class Job:
             args = ("pr", "merge", str(number), "--merge", "--delete-branch", "--match-head-commit", pr.head)
             code, out = github.gh(self.fork.slug, *args)
             if code == 0:
+                review.end(self.fork.slug)
                 return self.log(f"merged PR #{number}")
             still = [open_pr for open_pr in self.prs() if open_pr.number == number]  # else merged by another machine
             if still and still[0].head != pr.head:
@@ -938,6 +944,7 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
                 raise Failed(f"can't write the report: {error}")
         review.remove_review(slug)
         review.drop(slug)
+        agents.forget(slug)
 
 
 def run_forks(
@@ -958,6 +965,8 @@ def run_forks(
         report.add(github.redact(line), False)
 
     if not slugs:
+        if not dry:
+            review.sweep()  # of the fork switched off last
         return warnings
     answer = github.fork_list(())
     listed = {str(f["slug"]): f for f in answer["forks"]}
@@ -965,6 +974,8 @@ def run_forks(
     try:
         os.makedirs(root, exist_ok=True)
         clear_stale(root)
+        if not dry:
+            review.sweep()
     except OSError as error:
         for slug in slugs:
             report.begin(slug)
