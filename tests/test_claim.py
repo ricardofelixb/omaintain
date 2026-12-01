@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, github, review, seen, status, sync
+from engine import agents, config, github, review, schedule, seen, status, sync
 from support import listed, load_entry
 from test_sync import FakeGh, SyncCase
 
@@ -654,6 +654,65 @@ class ReviewClaim(ClaimCase):
         self.assertIn("codex", self.spawned[-1][0][0][2])
         self.assertIn("gpt-6.2-sol", self.spawned[-1][0][0][2])
         self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
+
+    def stop_without_push(self):
+        self.claimed_run()
+        Path(self.loop()["run"]["done"]).write_text("0\n")
+        self.assertTrue(self.run_forks())
+        self.assertEqual(self.loop()["phase"], "needs-you")
+
+    def test_dismiss_clears_the_warning_and_waits_for_upstream_to_move(self):
+        self.stop_without_push()
+        entry = github.fork_list(())["forks"][0]
+        self.assertEqual([n["kind"] for n in status.fork_state(entry, self.report())["needsYou"]], ["review"])
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(self.loop())
+        self.assertEqual(self.gh.prs, [])
+        self.assertFalse(self.has_branch("sync/upstream"))
+        fork = status.fork_state(entry, self.report())
+        self.assertEqual((fork["needsYou"], fork["lastRun"]["warnings"]), ([], []))
+
+        self.clock = FAR  # another scheduled slot, still at the dismissed SHA
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop(), len(self.spawned)), (None, 1))
+        moved = self.commit_to(self.upstream, "README", "a different conflict\n")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop()["facts"]["sha"], self.loop()["round"], len(self.spawned)), (moved, 1, 2))
+
+    def test_sync_now_or_retry_can_start_again_at_the_dismissed_head(self):
+        self.stop_without_push()
+        for action in ("now", "retry"):
+            with self.subTest(action=action):
+                code, out = self.loop_action("dismiss")
+                self.assertEqual(code, 0, out)
+                if action == "now":
+                    self.assertEqual(self.run_forks(now=True), [])
+                else:
+                    code, out = self.loop_action("retry")
+                    self.assertEqual(code, 0, out)
+                self.assertEqual((self.loop()["phase"], self.loop()["round"]), ("resolving", 1))
+                self.assertTrue(self.run_forks())  # stops again without pushing
+
+    def test_dismiss_does_not_close_or_delete_a_pr_the_user_readied(self):
+        self.stop_without_push()
+        self.gh.prs[0]["draft"] = False
+        before = self.refs()
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.refs(), before)
+        self.assertEqual([pr["number"] for pr in self.gh.prs], [1])
+        self.assertIsNone(self.loop())
+        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
+
+    def test_loop_actions_leave_everything_alone_while_a_run_holds_the_lock(self):
+        self.stop_without_push()
+        before = (self.refs(), self.loop(), self.report(), len(self.gh.calls))
+        with schedule.run_lock() as free:
+            self.assertTrue(free)
+            for action in ("retry", "dismiss"):
+                self.assertEqual(self.loop_action(action), (0, "another run is going\n"))
+        self.assertEqual((self.refs(), self.loop(), self.report(), len(self.gh.calls)), before)
 
     def other_machines_claim(self, body):
         """Another machine's claim with this body, its draft PR and its agent's merge, ten hours ago; returns the merge."""
