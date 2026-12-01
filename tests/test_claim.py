@@ -694,16 +694,38 @@ class ReviewClaim(ClaimCase):
                 self.assertEqual((self.loop()["phase"], self.loop()["round"]), ("resolving", 1))
                 self.assertTrue(self.run_forks())  # stops again without pushing
 
-    def test_dismiss_does_not_close_or_delete_a_pr_the_user_readied(self):
+    def dismiss_readied_pr(self):
         self.stop_without_push()
         self.gh.prs[0]["draft"] = False
         before = self.refs()
         code, out = self.loop_action("dismiss")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.refs(), before)
-        self.assertEqual([pr["number"] for pr in self.gh.prs], [1])
+        self.assertEqual([(pr["number"], pr["draft"]) for pr in self.gh.prs], [(1, False)])
         self.assertIsNone(self.loop())
         self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
+        return self.tip("sync/upstream")
+
+    def test_dismiss_keeps_the_ready_pr_but_claims_moved_upstream(self):
+        old = self.dismiss_readied_pr()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop(), len(self.spawned)), (None, 1))
+        moved = self.commit_to(self.upstream, "README", "a different conflict\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertIsNotNone(loop, self.said)
+        self.assertEqual((loop["facts"]["sha"], loop["round"], len(self.spawned)), (moved, 1, 2))
+        self.assertEqual([pr["number"] for pr in self.gh.prs], [1])
+        self.assertEqual(self.git("rev-parse", "sync/upstream^", cwd=self.origin), old)
+
+    def test_sync_now_can_reclaim_a_dismissed_head_with_its_ready_pr(self):
+        old = self.dismiss_readied_pr()
+        self.assertEqual(self.run_forks(now=True), [])
+        loop = self.loop()
+        self.assertIsNotNone(loop, self.said)
+        self.assertEqual((loop["round"], len(self.spawned)), (1, 2))
+        self.assertEqual([pr["number"] for pr in self.gh.prs], [1])
+        self.assertEqual(self.git("rev-parse", "sync/upstream^", cwd=self.origin), old)
 
     def test_dismiss_does_not_depend_on_the_current_default_branch(self):
         self.stop_without_push()
