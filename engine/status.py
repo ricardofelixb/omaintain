@@ -152,6 +152,9 @@ def agent_of(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
         return None
     log = seen_agent.get("log")
     working = (sync.now() - since).total_seconds() < sync.CLAIM_WAIT
+    loop = review.load(slug) if working else None
+    if loop and loop["claim"] == seen_agent.get("head"):
+        working = loop["phase"] == "resolving" and not review.finished(loop.get("run") or {})[0]
     return {"since": seen_agent["since"], "log": log if isinstance(log, str) else "", "working": working}
 
 
