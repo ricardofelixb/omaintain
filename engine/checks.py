@@ -1,0 +1,106 @@
+"""A fork's local checks: the user's command, run on the runner at the root of a clean checkout of a commit, for a
+fork GitHub runs no checks of. One result per commit, kept in the state folder for every later run to read."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shlex
+import subprocess
+import time
+from typing import Any, Callable, Dict, Optional
+
+from engine import agents, config, github, review
+
+CONTEXT = f"{config.NAME}/local-checks"  # the commit status a result is posted to GitHub as
+POSTED = {"running": "pending", "passed": "success", "failed": "failure"}
+
+
+def folder(slug: str) -> str:
+    """Where a fork's checks are kept; not the agents' folder, which is cleared when its agent is done."""
+    return os.path.join(config.state_dir(), "checks", slug.replace("/", "-"))
+
+
+def named(slug: str, sha: str, suffix: str) -> str:
+    return os.path.join(folder(slug), sha + suffix)
+
+
+def record(slug: str, sha: str) -> Dict[str, Any]:
+    """What is held of the commit's check: its command, log and done file, and how to tell it still runs; {} for none."""
+    try:
+        with open(named(slug, sha, ".json")) as f:
+            held = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def state(slug: str, sha: str, command: str) -> str:
+    """'running', 'passed' or 'failed'; '' for a commit to check: it has no check, or its check ended without an exit
+    code (killed, or the runner went down), or ran another command than the fork's now."""
+    held = record(slug, sha)
+    if not held:
+        return ""
+    done, code = review.finished(held)
+    if not done:
+        return "running"
+    if code is None or held.get("command") != command:
+        return ""
+    return "failed" if code else "passed"
+
+
+def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen) -> None:
+    """Run the command as the agents run: detached in the login shell, in a unit, with a log and a temp folder of its
+    own. It fetches its own checkout, so that no lock waits for it, and both folders go once it ended; its exit code
+    is left in the done file."""
+    prune(slug)
+    run, log, done = named(slug, sha, ".run"), named(slug, sha, ".log"), named(slug, sha, ".done")
+    where = os.path.join(run, "checkout")
+    for left in (run, done):
+        agents.remove(left)
+    os.makedirs(where, mode=0o700)
+    fetch = f"{shlex.join(('git', *github.GIT_AUTH))} fetch -q --depth 1 {shlex.quote(url)} {sha}"
+    checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
+    cmd = f"(\n{agents.clearing(checked, run)}\n); echo $? > {shlex.quote(done)}"
+    unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
+    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"))
+    save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time()})
+
+
+def save(slug: str, held: Dict[str, Any]) -> None:
+    agents.write_private(named(slug, held["sha"], ".json"), json.dumps(held))
+
+
+def post(slug: str, sha: str, found: str) -> str:
+    """Post the check's state to GitHub as a commit status, which needs no Actions; once per state. '' or what went
+    wrong, for the next run to try again."""
+    held = record(slug, sha)
+    if not held or held.get("posted") == found:
+        return ""
+    fields = (f"state={POSTED[found]}", f"context={CONTEXT}", f"description=Local checks {found} on the runner")
+    code, out = github.gh(slug, "api", "-X", "POST", f"repos/{slug}/statuses/{sha}", *(part for field in fields for part in ("-f", field)))
+    if code:
+        return f"posting the local checks of {sha[:7]} to GitHub failed (exit {code}): {github.last(out)}"
+    save(slug, {**held, "posted": found})
+    return ""
+
+
+def latest(slug: str, command: str) -> Optional[Dict[str, str]]:
+    """The fork's newest check, for the panel: its commit, state and log; None when it has none."""
+    with contextlib.suppress(OSError):
+        held = [record(slug, name[: -len(".json")]) for name in os.listdir(folder(slug)) if name.endswith(".json")]
+        held = [one for one in held if isinstance(one.get("at"), (int, float)) and isinstance(one.get("sha"), str)]
+        if held:
+            last = max(held, key=lambda one: one["at"])
+            return {"sha": last["sha"], "state": state(slug, last["sha"], command), "log": str(last.get("log") or "")}
+    return None
+
+
+def prune(slug: str, keep: float = agents.KEPT) -> None:
+    """What the fork's checks of over a week ago left: results, logs, and the folders of one that was killed."""
+    with contextlib.suppress(OSError):
+        for name in os.listdir(folder(slug)):
+            path = os.path.join(folder(slug), name)
+            if time.time() - os.path.getmtime(path) > keep:
+                agents.remove(path)

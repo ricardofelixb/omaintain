@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import checks, config, sync
+from support import load_entry  # noqa: F401  (loads the stand-ins every test file needs)
 from test_settings import SettingsCase
 
 CONTEXT = "omarchy-fork-maintenance/local-checks"
