@@ -108,10 +108,10 @@ class MergeReport(unittest.TestCase):
         self.assertIn(("next.txt", 2, "added", ["two fork"]), [(d["file"], d["line"], d["kind"], d["lines"]) for d in report["dropped"]])
 
     def test_a_line_the_fork_replaced_that_is_back_beside_its_replacement_is_a_candidate(self):
-        repo = self.fork()
+        repo = self.fork(more={"same.txt": ({20: "line 2"}, {2: "two fork", 20: "line 2"})})  # upstream's own `line 2`
         self.commit("fix: both lines", {"kept.txt": numbered({2: "line 2\ntwo fork", 20: "twenty upstream"})})
-        lost = [(d["line"], d["kind"], d["lines"]) for d in merge_report.build(repo)["dropped"] if d["file"] == "kept.txt"]
-        self.assertEqual(lost, [(2, "removed", ["line 2"])])
+        lost = [(d["file"], d["line"], d["kind"], d["lines"]) for d in merge_report.build(repo)["dropped"] if d["file"] != "dropped.txt"]
+        self.assertEqual(lost, [("kept.txt", 2, "removed", ["line 2"])])
 
     def test_a_fork_change_the_result_lost_is_a_candidate_and_one_it_kept_is_not(self):
         report = merge_report.build(self.fork())
