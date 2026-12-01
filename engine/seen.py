@@ -17,7 +17,7 @@ import fcntl
 import json
 import os
 import tempfile
-from typing import Dict, Iterator, Optional
+from typing import Dict, Iterator, Optional, Tuple
 
 from engine import config
 
@@ -80,9 +80,10 @@ def note_serviced(slug: str, when: datetime.datetime) -> None:
     put(slug, serviced=when.isoformat())
 
 
-def dismissed(slug: str) -> str:
-    """The upstream head a stopped review was dismissed for, or '' if there is none."""
-    return load().get(slug, {}).get("dismissed", "")
+def dismissal(slug: str) -> Tuple[str, str]:
+    """The dismissed upstream head and any dismissed claim left on the branch."""
+    note = load().get(slug, {})
+    return note.get("dismissed", ""), note.get("dismissedClaim", "")
 
 
 def put(slug: str, **said: str) -> None:

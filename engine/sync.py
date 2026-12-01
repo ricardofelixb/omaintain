@@ -188,7 +188,7 @@ class Job:
     def sync(self) -> None:
         base, theirs, mine = f"origin/{self.base}", f"upstream/{self.theirs}", f"origin/{BRANCH}"
         off = not self.settings["sync"]  # an open PR is still tended, but upstream's news aren't merged or opened
-        dismissed = seen.dismissed(self.fork.slug)
+        dismissed, dismissed_claim = seen.dismissal(self.fork.slug)
         if dismissed and not self.force and self.rev(theirs) == dismissed:
             return self.log("review dismissed; waiting for upstream to move")
         if dismissed and not off and not self.dry:
@@ -206,13 +206,15 @@ class Job:
             if not news:
                 self.note_serviced()
             return self.log("nothing to sync")
-        if live and self.under_review(tip):
+        found = self.review_claim(tip) if live else None
+        retired = bool(found and found[0] == dismissed_claim)
+        if found and not retired and self.under_review(tip, *found):
             return  # the claimer's review loop, or another machine's, has the branch
-        claimed = self.claimed(tip) if live else None
+        claimed = self.claimed(tip) if live and not retired else None
         claim = bool(claimed)  # an agent is to merge on this branch
         if claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
             return self.agent_works(tip, claimed[1])  # even forced, with its PR closed, and when upstream merges clean
-        if open_pr and not claim and self.claimed_since(tip) is not None and self.young(tip):
+        if open_pr and not retired and not claim and self.claimed_since(tip) is not None and self.young(tip):
             return  # its agent may still push: the branch isn't moved under it, and merge says it waits
         # Don't retry a failed claim in the same slot. Ordinary pushes don't count as sync attempts.
         claimed_this_slot = claimed is not None and claimed[1] >= self.slot.timestamp()
@@ -228,7 +230,7 @@ class Job:
             if not self.is_ancestor(other, "HEAD"):
                 files = self.merge_in(other)
                 if files:
-                    return self.resolve(tip if live else self.rev(base), files, news, held)
+                    return self.resolve(tip if live else self.rev(base), files, news, held, retired)
         if self.rev("HEAD") != tip:
             if not live and self.prs():  # another machine opened its PR since the first look: its branch stays as it is
                 return self.log("nothing to sync")
@@ -282,14 +284,14 @@ class Job:
             raise Failed(f"git merge failed (exit {code}): {github.last(out)}")
         return paths.removesuffix("\0").split("\0")
 
-    def resolve(self, parent: str, files: List[str], news: int, held: bool) -> None:
+    def resolve(self, parent: str, files: List[str], news: int, held: bool, retired: bool) -> None:
         """Upstream and the fork changed the same lines: an agent merges them. The machine whose claim commit, on top of
         parent, lands on sync/upstream first opens the PR as a draft and starts the agent; later runs wait for it.
         An older claim is a warning until upstream moves and the slot allows another attempt."""
         theirs = self.rev(f"upstream/{self.theirs}")
         shown = ", ".join(map(agents.printable, files[:5])) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
         tip = self.rev(f"origin/{BRANCH}")
-        claimed = self.claimed(tip)
+        claimed = None if retired else self.claimed(tip)
         if claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
             return self.agent_works(tip, claimed[1])
         if claimed and (held or claimed[0] == theirs):  # its agent may still be merging an older upstream
@@ -388,14 +390,9 @@ class Job:
         state = review.load(self.fork.slug)
         return state if state and state["claim"] == claim else None
 
-    def under_review(self, tip: str) -> bool:
-        """Whether a review loop holds the branch at tip, so that upstream's news wait, whatever the claim's age: this
-        machine's while it resolves or reviews, another machine's always. A loop that needs the user says so, and
-        e01's rules take the branch on from there."""
-        found = self.review_claim(tip)
-        if not found:
-            return False
-        claim, host = found
+    def under_review(self, tip: str, claim: str, host: str) -> bool:
+        """Whether this review holds the branch, so upstream's news wait: this machine's while it resolves or reviews,
+        another machine's always. A loop that needs the user says so, and e01's rules take the branch on from there."""
         listed = self.prs()
         number = listed[0].number if listed else None
         state = self.loop_of(claim)
@@ -913,8 +910,8 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
         if not free:
             raise Failed("the review loop is busy")
         state = review.load(slug)
-        if not state and not dismiss and seen.dismissed(slug):
-            return  # the draft and loop were already cleared; the forced sync overrides the dismissal
+        if not state and not dismiss and seen.dismissal(slug)[0]:
+            return  # the loop was already cleared; the forced sync overrides the dismissal
         if not state or state["phase"] != "needs-you":
             raise Failed("no stopped review loop")
         if state.get("run") and not review.finished(state["run"])[0]:
@@ -923,11 +920,12 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
         os.makedirs(root, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
             job = Job(Fork(slug, state["facts"]["parent"]), work, False, say, lambda line: None)
-            if not job.close_review_draft(state) and not dismiss:
+            removed = job.close_review_draft(state)
+            if not removed and not dismiss:
                 raise Failed(f"{BRANCH} is not the stopped loop's draft")
         if dismiss:
             # A new upstream head is due even when the old one was dismissed in an already serviced slot.
-            seen.put(slug, dismissed=state["facts"]["sha"], serviced="")
+            seen.put(slug, dismissed=state["facts"]["sha"], dismissedClaim="" if removed else state["claim"], serviced="")
         report = Report(dry=False)
         last = report.data["forks"].get(slug)
         if isinstance(last, dict):
