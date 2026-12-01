@@ -134,6 +134,15 @@ class MergeReport(unittest.TestCase):
         self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)  # upstream's worktree is gone
         self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), ("", first["head"]))
 
+    def test_the_report_is_made_when_nothing_can_be_remembered_or_upstream_cant_be_checked_out(self):
+        repo = self.fork()
+        (self.base / "state").write_text("")  # as in a sandbox that lets the agent write its checkout only
+        first = merge_report.build(repo)["checks"]["results"]
+        self.assertEqual([check.get("origin") for check in first], ["also fails on upstream", "new", None])
+        with mock.patch.object(merge_report, "upstream_tree", side_effect=merge_report.Error("git worktree failed (exit 128): read-only")):
+            both = merge_report.build(repo)["checks"]["results"][0]
+        self.assertEqual((both["status"], both["origin"]), ("fail", "unknown: git worktree failed (exit 128): read-only"))
+
     def test_a_check_over_its_time_is_reported_as_a_timeout(self):
         repo = self.fork({"docs/fork.md": "## Quick checks\n\n- `sleep 30`\n"})
         check = merge_report.build(repo, limit=0.2)["checks"]["results"][0]
