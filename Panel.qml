@@ -333,6 +333,29 @@ Panel {
     }
   }
 
+  component ReviewActions: RowLayout {
+    id: actions
+    required property string slug
+    spacing: Style.space(8)
+    enabled: forks.canManageReview(slug)
+
+    Button {
+      text: "Retry"
+      bordered: true
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      onClicked: forks.actOnReview("retry", actions.slug)
+    }
+
+    Button {
+      text: "Dismiss"
+      bordered: true
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      onClicked: forks.actOnReview("dismiss", actions.slug)
+    }
+  }
+
   // The card: the forks on its front; behind it, which the gear turns it to, the settings for all forks in tabs.
   QtObject {
     id: view
@@ -452,7 +475,7 @@ Panel {
               textFormat: Text.PlainText
               visible: text !== ""
               width: parent.width
-              text: forks.error || (forks.settingFailed ? forks.settingNote : "")
+              text: forks.error || forks.reviewActionNote || (forks.settingFailed ? forks.settingNote : "")
               color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -505,6 +528,11 @@ Panel {
                   fontFamily: root.fontFamily
                   enabled: needRow.modelData.url !== ""
                   onClicked: root.browse(needRow.modelData.url)
+                }
+
+                ReviewActions {
+                  slug: needRow.modelData.slug
+                  visible: needRow.modelData.stoppedReview
                 }
               }
             }
@@ -658,6 +686,11 @@ Panel {
                         enabled: forks.canSync(slug)
                         onClicked: forks.syncNow(syncButton.slug)
                       }
+                    }
+
+                    ReviewActions {
+                      slug: forkRow.modelData
+                      visible: Model.stoppedReview(forkRow.fork)
                     }
 
                     Button {

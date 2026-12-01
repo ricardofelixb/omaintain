@@ -84,6 +84,9 @@ class FakeGh:
                 if pr["number"] == int(args[2]):
                     pr["draft"] = False
             return 0, ""
+        if args[:2] == ("pr", "close"):
+            self.prs[:] = [pr for pr in self.prs if pr["number"] != int(args[2])]
+            return 0, ""
         if args[:2] == ("pr", "merge"):
             return self.merge(args)
         if args[0] == "api":

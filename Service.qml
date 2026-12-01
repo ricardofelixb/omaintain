@@ -18,6 +18,7 @@ Item {
     readonly property var forks: Model.withSwitches(savedForks, switches)
     property string error: ""
     property string syncingSlug: ""
+    property string reviewActionNote: ""
     // Shared switches and sync schedule, with separate notes for each and for a fork's update command.
     property var settings: null
     property var syncSchedule: Model.scheduleOf(null)
@@ -147,6 +148,7 @@ Item {
         error = "";
         settingNote = "";
         settingFailed = false;
+        reviewActionNote = "";
         forgetListings();
         changeQueue = [];  // asked of the machine before
         switchQueue = [];
@@ -499,13 +501,46 @@ Item {
             && !(slug in switches) && Model.forkOf(savedForks, slug).enabled;
     }
 
+    function canManageReview(slug) {
+        return !unreachable && canSync(slug) && Model.stoppedReview(Model.forkOf(savedForks, slug))
+            && !(changing && changeTarget === "agent") && !changeQueue.some(function(c) { return c.target === "agent" });
+    }
+
+    function actOnReview(action, slug) {
+        if ((action === "retry" || action === "dismiss") && canManageReview(slug))
+            startSyncCommand(slug, [action, slug], true);
+    }
+
     // One fork now, whatever the week says. The run outlives the shell (setsid); the row refreshes when it ends.
     function syncNow(slug) {
-        if (!canSync(slug))
-            return ;
+        if (canSync(slug))
+            startSyncCommand(slug, ["run", "--fork", slug, "--now"], false);
+    }
+
+    function startSyncCommand(slug, args, reviewAction) {
         syncingSlug = slug;
-        syncProcess.command = ["setsid", "-w", helperPath(), "run", "--fork", slug, "--now"];
+        reviewActionNote = "";
+        syncProcess.reviewAction = reviewAction;
+        syncProcess.targetRunner = runner;
+        syncProcess.result = ({ exit: null, out: null, err: null });
+        syncProcess.command = ["setsid", "-w", helperPath()].concat(args);
         syncProcess.running = true;
+    }
+
+    function syncAnswer(part, value) {
+        const result = syncProcess.result;
+        result[part] = value;
+        if (result.exit === null || result.out === null || result.err === null)
+            return ;
+        syncingSlug = "";
+        if (syncProcess.reviewAction && syncProcess.targetRunner === runner) {
+            const out = result.out.trim();
+            if (result.exit !== 0)
+                reviewActionNote = result.err.trim() || out.split("\n").pop().replace(/^WARN /, "") || "Could not update the review.";
+            else if (out === "another run is going")
+                reviewActionNote = "Another run is going.";
+        }
+        refresh(true);
     }
 
     // The log is on the runner: a remote one's opens in a terminal over ssh. Model.agentLog let only plain path
@@ -824,12 +859,14 @@ Item {
     Process {
         id: syncProcess
 
+        property bool reviewAction: false
+        property string targetRunner: ""
+        property var result: ({ exit: null, out: null, err: null })
         running: false
         command: []
-        onExited: function(exitCode) {
-            root.syncingSlug = "";
-            root.refresh(true);
-        }
+        onExited: function(exitCode) { root.syncAnswer("exit", exitCode); }
+        stdout: StdioCollector { onStreamFinished: root.syncAnswer("out", text) }
+        stderr: StdioCollector { onStreamFinished: root.syncAnswer("err", text) }
     }
 
     Process {

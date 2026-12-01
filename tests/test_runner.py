@@ -302,6 +302,22 @@ class Forwarding(RunnerCase):
         self.assertTrue(started[0].endswith(f" -- {entry} --here run --fork me/app --now"))
         self.assertEqual(list((self.vps / "tmp").iterdir()), [])  # where the unit wrote them is gone
 
+    def test_review_actions_upgrade_the_runner_and_run_there(self):
+        engine = self.vps / ".local/share/omarchy-fork-maintenance"
+        entry = engine / "omarchy-fork-maintenance"
+        (engine / "VERSION").write_text("0.12.0\n")  # the last release without these commands
+        entry.write_text('#!/bin/sh\necho "invalid choice" >&2\nexit 2\n')
+
+        self.assertEqual(self.main("retry", "me/app"), 1, self.err.getvalue())
+        self.assertEqual((engine / "VERSION").read_text().strip(), VERSION)
+        self.assertIn("tar -xf -", self.ssh_calls[1][1])
+        self.assertEqual(self.main("dismiss", "me/app"), 1, self.err.getvalue())
+        self.assertEqual(self.out.getvalue().splitlines(), ["WARN me/app: no stopped review loop"] * 2)
+        self.assertEqual(len(self.ssh_calls), 4)  # stale, copy, retry and dismiss
+        started, = self.log(self.vps, "systemd-run")
+        self.assertTrue(started.endswith(f" -- {entry} --here retry me/app"), started)
+        self.assertIn(f'--here dismiss me/app', self.ssh_calls[-1][1])
+
     def test_an_older_engine_there_is_replaced_before_the_command_runs(self):
         engine = self.vps / ".local/share/omarchy-fork-maintenance"
         (engine / "VERSION").write_text("0.0.1\n")

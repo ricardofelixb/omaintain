@@ -17,7 +17,7 @@ import fcntl
 import json
 import os
 import tempfile
-from typing import Dict, Iterator, Optional
+from typing import Dict, Iterator, Optional, Tuple
 
 from engine import config
 
@@ -78,6 +78,12 @@ def serviced(slug: str) -> Optional[datetime.datetime]:
 def note_serviced(slug: str, when: datetime.datetime) -> None:
     """Remember that the fork was synced or already current at `when`."""
     put(slug, serviced=when.isoformat())
+
+
+def dismissal(slug: str) -> Tuple[str, str]:
+    """The dismissed upstream head and any dismissed claim left on the branch."""
+    note = load().get(slug, {})
+    return note.get("dismissed", ""), note.get("dismissedClaim", "")
 
 
 def put(slug: str, **said: str) -> None:

@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, github, review, seen, status, sync
+from engine import agents, config, github, review, schedule, seen, status, sync
 from support import listed, load_entry
 from test_sync import FakeGh, SyncCase
 
@@ -631,6 +631,147 @@ class ReviewClaim(ClaimCase):
         self.said.clear()
         self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent stopped without pushing"])
         self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "no-push"))
+
+    def loop_action(self, action):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = load_entry().main(["--here", action, "me/app"])
+        return code, out.getvalue()
+
+    def test_retry_replaces_the_draft_and_restarts_at_round_one_with_current_selection(self):
+        self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the banner\n")
+        self.assertEqual(self.run_forks(), [])
+        self.assertTrue(self.run_forks())  # the second resolver stopped without pushing
+        self.assertEqual((self.loop()["phase"], self.loop()["round"]), ("needs-you", 2))
+        codex = {"id": "codex", "name": "Codex", "path": "/bin/codex"}
+        with mock.patch.object(agents, "installed", return_value=[codex]):
+            config.set_agent({"preset": "codex", "model": "gpt-6.2-sol"})
+            code, out = self.loop_action("retry")
+        self.assertEqual(code, 0, out)
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], loop["findings"], loop["facts"]["pr"]), ("resolving", 1, "", 2))
+        self.assertEqual([(p["number"], p["draft"]) for p in self.gh.prs], [(2, True)])
+        self.assertIn("codex", self.spawned[-1][0][0][2])
+        self.assertIn("gpt-6.2-sol", self.spawned[-1][0][0][2])
+        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
+
+    def stop_without_push(self):
+        self.claimed_run()
+        Path(self.loop()["run"]["done"]).write_text("0\n")
+        self.assertTrue(self.run_forks())
+        self.assertEqual(self.loop()["phase"], "needs-you")
+
+    def test_dismiss_clears_the_warning_and_waits_for_upstream_to_move(self):
+        self.stop_without_push()
+        entry = github.fork_list(())["forks"][0]
+        self.assertEqual([n["kind"] for n in status.fork_state(entry, self.report())["needsYou"]], ["review"])
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(self.loop())
+        self.assertEqual(self.gh.prs, [])
+        self.assertFalse(self.has_branch("sync/upstream"))
+        fork = status.fork_state(entry, self.report())
+        self.assertEqual((fork["needsYou"], fork["lastRun"]["warnings"]), ([], []))
+
+        self.clock = FAR  # another scheduled slot, still at the dismissed SHA
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop(), len(self.spawned)), (None, 1))
+        moved = self.commit_to(self.upstream, "README", "a different conflict\n")
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop()["facts"]["sha"], self.loop()["round"], len(self.spawned)), (moved, 1, 2))
+
+    def test_sync_now_or_retry_can_start_again_at_the_dismissed_head(self):
+        self.stop_without_push()
+        for action in ("now", "retry"):
+            with self.subTest(action=action):
+                code, out = self.loop_action("dismiss")
+                self.assertEqual(code, 0, out)
+                if action == "now":
+                    self.assertEqual(self.run_forks(now=True), [])
+                else:
+                    code, out = self.loop_action("retry")
+                    self.assertEqual(code, 0, out)
+                self.assertEqual((self.loop()["phase"], self.loop()["round"]), ("resolving", 1))
+                self.assertTrue(self.run_forks())  # stops again without pushing
+
+    def test_retry_replaces_the_branch_when_the_draft_was_closed(self):
+        old = self.reviewing()
+        self.assertTrue(self.run_forks())  # the reviewer stopped without a verdict
+        self.assertEqual(self.loop()["phase"], "needs-you")
+        self.gh.prs.clear()  # the user closed the PR but kept the branch
+        code, out = self.loop_action("retry")
+        self.assertEqual(code, 0, out)
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("resolving", 1, 3))
+        self.assertEqual([(pr["number"], pr["draft"]) for pr in self.gh.prs], [(2, True)])
+        self.assertNotEqual(self.tip("sync/upstream"), old)
+        self.assertEqual(self.git("rev-parse", "sync/upstream^", cwd=self.origin), self.tip("main"))
+
+    def test_dismiss_deletes_the_claim_branch_when_the_draft_was_closed(self):
+        self.stop_without_push()
+        self.gh.prs.clear()
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.loop(), self.has_branch("sync/upstream"), len(self.spawned)), (None, False, 1))
+
+    def test_retry_keeps_an_unrecognized_push_after_the_draft_was_closed(self):
+        self.stop_without_push()
+        self.gh.prs.clear()
+        head = self.commit_to(self.origin, "note", "a manual edit\n", branch="sync/upstream")
+        code, out = self.loop_action("retry")
+        self.assertEqual(code, 1, out)
+        self.assertIn("is not the stopped loop's draft", out)
+        self.assertEqual((self.tip("sync/upstream"), self.loop()["phase"], len(self.spawned)), (head, "needs-you", 1))
+
+    def dismiss_readied_pr(self):
+        self.stop_without_push()
+        self.gh.prs[0]["draft"] = False
+        before = self.refs()
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.refs(), before)
+        self.assertEqual([(pr["number"], pr["draft"]) for pr in self.gh.prs], [(1, False)])
+        self.assertIsNone(self.loop())
+        self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
+        return self.tip("sync/upstream")
+
+    def test_dismiss_keeps_the_ready_pr_but_claims_moved_upstream(self):
+        old = self.dismiss_readied_pr()
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual((self.loop(), len(self.spawned)), (None, 1))
+        moved = self.commit_to(self.upstream, "README", "a different conflict\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertIsNotNone(loop, self.said)
+        self.assertEqual((loop["facts"]["sha"], loop["round"], len(self.spawned)), (moved, 1, 2))
+        self.assertEqual([pr["number"] for pr in self.gh.prs], [1])
+        self.assertEqual(self.git("rev-parse", "sync/upstream^", cwd=self.origin), old)
+
+    def test_sync_now_can_reclaim_a_dismissed_head_with_its_ready_pr(self):
+        old = self.dismiss_readied_pr()
+        self.assertEqual(self.run_forks(now=True), [])
+        loop = self.loop()
+        self.assertIsNotNone(loop, self.said)
+        self.assertEqual((loop["round"], len(self.spawned)), (1, 2))
+        self.assertEqual([pr["number"] for pr in self.gh.prs], [1])
+        self.assertEqual(self.git("rev-parse", "sync/upstream^", cwd=self.origin), old)
+
+    def test_dismiss_does_not_depend_on_the_current_default_branch(self):
+        self.stop_without_push()
+        self.git("symbolic-ref", "HEAD", "refs/heads/unavailable", cwd=self.origin)
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.loop(), self.gh.prs, self.has_branch("sync/upstream")), (None, [], False))
+
+    def test_loop_actions_leave_everything_alone_while_a_run_holds_the_lock(self):
+        self.stop_without_push()
+        before = (self.refs(), self.loop(), self.report(), len(self.gh.calls))
+        with schedule.run_lock() as free:
+            self.assertTrue(free)
+            for action in ("retry", "dismiss"):
+                self.assertEqual(self.loop_action(action), (0, "another run is going\n"))
+        self.assertEqual((self.refs(), self.loop(), self.report(), len(self.gh.calls)), before)
 
     def other_machines_claim(self, body):
         """Another machine's claim with this body, its draft PR and its agent's merge, ten hours ago; returns the merge."""

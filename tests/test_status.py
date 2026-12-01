@@ -318,6 +318,16 @@ class Review(StatusCase):
         )
         self.assertEqual(self.fork()["needsYou"], [])
 
+    def test_a_finished_resolver_is_not_working_even_with_time_left(self):
+        claim = "c" * 40
+        self.write_report(agent={"head": claim, "claim": True, "since": self.clock.isoformat()})
+        done = self.base / "resolver-1.done"
+        done.write_text("0\n")
+        for phase in ("resolving", "needs-you"):
+            with self.subTest(phase=phase):
+                self.loop(phase=phase, round=1, reason="no-push", run={"role": "resolver", "done": str(done)})
+                self.assertFalse(self.fork()["agent"]["working"])
+
     def test_a_loop_that_needs_you_says_why_once(self):
         self.write_report(warnings=["the review of the agent's merge needs you: the reviewer gave no verdict"])
         self.loop(phase="needs-you", round=3, reason="cap", findings="1. src/app.ts lost the banner")

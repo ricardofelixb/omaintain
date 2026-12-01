@@ -31,6 +31,7 @@ case "$*" in
   "enable owner/first") sleep 0.3; echo '{}' ;;
   "enable owner/pending") sleep 0.3; echo "enable saved" >> "$PANEL_TEST_CALLS"; listing ;;
   "run --fork owner/pending --now") grep -qx 'enable saved' "$PANEL_TEST_CALLS" || { echo "not switched on" >&2; exit 1; } ;;
+  "retry owner/pending"|"dismiss owner/pending") ;;
   status*) sleep 0.3; listing ;;
   forks*) echo '{"state": "ok", "forks": []}' ;;
   *) echo '{}' ;;
