@@ -176,6 +176,7 @@ that goes on keeps them, also when its fork is switched off. The last run's log 
 panel still opens that log. Every scheduled run also removes what no loop holds: of a run that crashed, a fork switched
 off or removed, and ends the loop of a fork switched off whose PR was closed or merged. Switching a fork off does the
 same at once, or after the run that is going, or at its agent's exit when that still runs.
+With no fork on, the timer stays for as long as anything of the agents is left, and the run that sweeps the last of it removes the timer.
 
 ## Recommended fork conventions
 
@@ -405,7 +406,7 @@ jq '.forks | map_values(.warnings)' ~/.local/state/omarchy-fork-maintenance/stat
 
 Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`. It checks every hour,
 with up to 15 minutes of jitter, to advance merges, checks and agents and start any due syncs. A missed check runs
-at wake-up. Switching the last fork off removes the timer. The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
+at wake-up. Switching the last fork off removes the timer, once nothing the agents left is there for a run to sweep (`schedule show` says so meanwhile). The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
 `VERSION` differs. `journalctl --user -u omarchy-fork-maintenance` holds each run's lines.
 
 ```sh
