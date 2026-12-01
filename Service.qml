@@ -376,7 +376,7 @@ Item {
             if (answer.agent)
                 agent = answer.agent;
             if (answer.review)
-                review = answer.review;
+                review = Model.reviewAfterSave(answer.review, review, agent);
             if (typeof answer.conventions === "boolean")
                 conventions = answer.conventions;
             agentNote = answer.note;

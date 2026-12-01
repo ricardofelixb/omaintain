@@ -251,6 +251,15 @@ function reviewCustom(review) {
   return customCommand({ chosen: review && review.agent })
 }
 
+// A save returns the stored choice, not the status summary. Keep the instruction source from status.
+function reviewAfterSave(saved, previous, resolver) {
+  var choice = saved.agent && Object.keys(saved.agent).length > 0 ? saved.agent : null
+  var tuning = choice || resolver || {}
+  return { enabled: saved.enabled, rounds: saved.rounds, agent: choice,
+           model: tuning.model || null, effort: tuning.effort || null,
+           instructions: previous ? previous.instructions : null }
+}
+
 // A role's harness, model and effort, as status said: the resolver's chosen agent or the first installed preset; the
 // reviewer's own agent, null when it is the resolver's ("same as resolver") or there is no agent.
 var DEFAULT = "default"
