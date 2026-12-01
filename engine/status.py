@@ -209,6 +209,7 @@ def fork_state(fork: Dict[str, Any], report: Dict[str, Any], copies: Optional[Di
         "behind": away, "pr": pr, "lastRun": last, "agent": agent_of(report, slug), "review": loop,
         "lastLog": "" if loop else agents.last_log(slug),  # of a loop that is over, kept a while to be read
         "needsYou": needs_you(pr, last, loop), "updateCommand": config.update_command(slug),
+        **config.fork_options(slug),
         "copies": (copies or {}).get(slug),  # left alone or a failed command shows, but needs no one: the fork is fine
     }  # fmt: skip
 

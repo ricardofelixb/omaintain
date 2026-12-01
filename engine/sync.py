@@ -110,7 +110,8 @@ class Job:
     ) -> None:
         self.fork, self.work, self.dry, self.say, self.warn_line = fork, work, dry, say, warn
         self.force = force  # sync now: the sync is due, and an open branch takes upstream's news at once
-        self.settings = {**config.SETTINGS, **(settings or {})}  # which steps the forks get
+        # which steps the forks get, and what this one holds of its own
+        self.settings: Dict[str, Any] = {**config.SETTINGS, **config.fork_options(fork.slug), **(settings or {})}
         self.slot = slot or schedule.slot(now())  # when all forks last were to sync
         self.verbose = verbose  # say which steps a setting skipped
         self.base = ""  # the fork's default branch

@@ -4,8 +4,13 @@ checks pass.
 
   omarchy-fork-maintenance forks [--json]          your forks, and which are switched on
   omarchy-fork-maintenance enable|disable <slug>   switch a fork on or off; the first on starts the schedule
-  omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>
+  omarchy-fork-maintenance set <sync|merge|agent> <on|off>
                                                    choose what the maintenance does with the switched-on forks
+  omarchy-fork-maintenance set <slug> <tags|local-checks> <on|off>
+                                                   that fork's own: calendar release tags, and its checks run on the
+                                                   runner instead of GitHub's
+  omarchy-fork-maintenance set <slug> check-command '<command>'|none
+                                                   the command of that fork's local checks; exit 0 is a pass
   omarchy-fork-maintenance set <slug> update-command '<command>'|none
                                                    what runs in each copy of that fork after it updated
   omarchy-fork-maintenance set-schedule [--every day|week] [--weekday <monday..sunday>] [--hour <0-23>]
@@ -81,8 +86,8 @@ def parser() -> argparse.ArgumentParser:
     forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
     for name in ("enable", "disable"):
         commands.add_parser(name, allow_abbrev=False, help=f"{name} a fork").add_argument("slug")
-    setting = commands.add_parser("set", allow_abbrev=False, help="choose what the forks get, or a fork's update command")
-    setting.add_argument("words", nargs="+", metavar="WORD", help="<setting> <on|off>, or <slug> update-command <command>")
+    setting = commands.add_parser("set", allow_abbrev=False, help="choose what the forks get, or what one fork holds of its own")
+    setting.add_argument("words", nargs="+", metavar="WORD", help="<setting> <on|off>, or <slug> and what it holds of its own")
     slot = commands.add_parser("set-schedule", allow_abbrev=False, help="when all forks sync")
     slot.add_argument("--every", metavar="day|week", help="sync every day, or every week on the weekday")
     slot.add_argument("--weekday", metavar="DAY", help="the weekday of a weekly sync, monday to sunday")
@@ -235,15 +240,27 @@ def refuse(problem: str) -> int:
 
 
 def choose(words: List[str]) -> int:
-    """`set`: one setting for all forks, answered with all of them; or the update command of a fork the config holds."""
+    """`set`: one setting for all forks, answered with all of them; or what a fork the config holds has of its own:
+    its update command, its tags, its local checks and their command."""
     try:
         if len(words) == 3 and words[1] == "update-command":
             slug, command = words[0], words[2]
             config.set_update_command(slug, "" if command == "none" else command)
             print(json.dumps({"slug": slug, "updateCommand": config.update_command(slug)}))
             return 0
+        if len(words) == 3 and words[1] in (*config.FORK_SWITCHES, "check-command"):
+            slug, name, value = words
+            if name == "check-command":
+                config.set_check_command(slug, "" if value == "none" else value)
+            elif value not in ("on", "off"):
+                return refuse(f"{value} is not on or off")
+            else:
+                config.set_fork(slug, config.FORK_SWITCHES[name], value == "on")
+            print(json.dumps({"slug": slug, **config.fork_options(slug)}))
+            return 0
         if len(words) != 2:
-            return refuse("say a setting and on or off (the settings are for all forks), or a fork, update-command and its command")
+            own = "tags, local-checks, check-command or update-command"
+            return refuse(f"say a setting and on or off (the settings are for all forks), or a fork and its {own}")
         name, value = words
         if value not in ("on", "off"):
             return refuse(f"{value} is not on or off")
