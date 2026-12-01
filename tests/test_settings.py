@@ -18,7 +18,8 @@ from support import ROOT, load_entry
 from test_sync import SyncCase
 
 TIMER = "omarchy-fork-maintenance.timer"
-DEFAULTS = {"sync": True, "merge": True, "tags": False, "agent": True}
+DEFAULTS = {"sync": True, "merge": True, "agent": True}
+OWN = {"tags": False, "localChecks": False, "checkCommand": ""}  # what a fork holds of its own, until the user says otherwise
 WEEKLY = {"every": "week", "weekday": "monday", "hour": 3}
 
 
@@ -63,28 +64,30 @@ class Settings(SettingsCase):
         self.assertEqual(config.schedule(), WEEKLY)
 
     def test_what_was_chosen_is_kept_when_a_fork_is_switched_off_and_on(self):
-        self.assertEqual(self.main("set", "tags", "on"), 0)
+        self.assertEqual(self.main("set", "me/app", "tags", "on"), 0)
         self.assertEqual(self.main("set", "merge", "off"), 0)
         self.assertEqual(self.main("set", "agent", "off"), 0)
         config.set_enabled("me/app", False)
         config.set_enabled("me/app", True)
-        self.assertEqual(config.settings(), {"sync": True, "merge": False, "tags": True, "agent": False})
+        self.assertEqual(config.settings(), {"sync": True, "merge": False, "agent": False})
+        self.assertEqual(config.fork_options("me/app"), {**OWN, "tags": True})
 
     def test_set_answers_with_the_settings(self):
         self.assertEqual(self.main("set", "sync", "off"), 0)
         self.assertEqual(json.loads(self.out.getvalue()), {"settings": {**DEFAULTS, "sync": False}})
 
     def test_set_refuses_what_it_does_not_know_with_one_line_and_exit_2(self):
-        # the last is how a fork's own switch was set before 0.10.0, as an older panel still asks
-        for argv in (("colour", "on"), ("tags", "maybe"), ("tags",), ("me/app", "tags", "on")):
+        # tags were one switch for all forks from 0.10.0 to 0.16.0, as an older panel still asks
+        own = (("me/app", "colour", "on"), ("me/app", "tags", "maybe"), ("me/other", "tags", "on"))
+        for argv in (("colour", "on"), ("sync", "maybe"), ("sync",), ("tags", "on"), *own):
             self.assertEqual(self.main("set", *argv), 2, argv)
             self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
-        self.assertEqual(config.settings(), DEFAULTS)
+        self.assertEqual((config.settings(), config.fork_options("me/app")), (DEFAULTS, OWN))
 
     def test_status_carries_the_settings_once_for_all_forks(self):
-        self.main("set", "tags", "on")
+        self.main("set", "merge", "off")
         self.assertNotIn("settings", self.status_fork())
-        self.assertEqual(json.loads(self.out.getvalue())["settings"], {**DEFAULTS, "tags": True})
+        self.assertEqual(json.loads(self.out.getvalue())["settings"], {**DEFAULTS, "merge": False})
 
     def test_with_sync_off_no_pr_is_opened_and_with_verbose_the_run_says_so(self):
         self.main("set", "sync", "off")
@@ -153,6 +156,35 @@ class Settings(SettingsCase):
         self.assertEqual(needs, [{"kind": "conflict", "text": "upstream sync conflicts in README: resolve them by hand (agent off)"}])
 
 
+class OwnOptions(SettingsCase):
+    """What a fork holds of its own: its release tags, and its local checks with their command."""
+
+    def test_a_fork_starts_without_tags_and_without_local_checks(self):
+        self.assertEqual(config.fork_options("me/app"), OWN)
+        self.assertEqual({name: self.status_fork()[name] for name in OWN}, OWN)
+
+    def test_set_saves_a_forks_own_switches_and_command_and_answers_with_them(self):
+        chain = "bun install --frozen-lockfile && bun run typecheck && for n in 1 2 3 4; do bun test --shard $n/4 || exit 1; done"
+        for words in (("tags", "on"), ("local-checks", "on"), ("check-command", chain)):
+            self.assertEqual(self.main("set", "me/app", *words), 0, self.err.getvalue())
+        own = {"tags": True, "localChecks": True, "checkCommand": chain}
+        self.assertEqual(json.loads(self.out.getvalue()), {"slug": "me/app", **own})
+        self.assertEqual(config.load()["forks"]["me/app"], {"enabled": True, **own})
+        self.assertEqual({name: self.status_fork()[name] for name in OWN}, own)
+        self.assertEqual(config.fork_options("me/two"), OWN)
+
+    def test_off_and_none_leave_the_config_as_it_was(self):
+        for words in (("tags", "on"), ("local-checks", "on"), ("check-command", "make test")):
+            self.main("set", "me/app", *words)
+        for words in (("tags", "off"), ("local-checks", "off"), ("check-command", "none")):
+            self.assertEqual(self.main("set", "me/app", *words), 0)
+        self.assertEqual(config.load()["forks"]["me/app"], {"enabled": True})
+
+    def test_the_check_command_is_one_line(self):
+        self.assertEqual(self.main("set", "me/app", "check-command", "make\ntest"), 2)
+        self.assertEqual(config.fork_options("me/app"), OWN)
+
+
 class Migration(SettingsCase):
     """Before 0.10.0 each fork held its own switches; they become the one set when the config is read."""
 
@@ -164,23 +196,22 @@ class Migration(SettingsCase):
             "me/app": {"enabled": True, "sync": False, "merge": False, "agent": False},
             "me/two": {"enabled": True, "merge": True, "agent": False},  # without a word on sync, it synced
         })
-        self.assertEqual(config.settings(), {"sync": True, "merge": True, "tags": False, "agent": False})
+        self.assertEqual(config.settings(), {"sync": True, "merge": True, "agent": False})
 
-    def test_tags_start_on_only_when_every_switched_on_fork_had_them_on(self):
-        self.hold({"me/app": {"enabled": True, "tags": True}, "me/two": {"enabled": True}})
-        self.assertFalse(config.settings()["tags"])
-        self.hold({"me/app": {"enabled": True, "tags": True}, "me/two": {"enabled": True, "tags": True}})
-        self.assertTrue(config.settings()["tags"])
+    def test_each_fork_keeps_the_tags_it_held_of_its_own(self):
+        self.hold({"me/app": {"enabled": True, "tags": True, "merge": False}, "me/two": {"enabled": True}})
+        self.assertEqual((config.fork_options("me/app")["tags"], config.fork_options("me/two")["tags"]), (True, False))
+        self.assertNotIn("tags", config.settings())
 
     def test_a_switched_off_fork_has_no_say(self):
         self.hold({
-            "me/app": {"enabled": True, "tags": True, "merge": False},
-            "me/old": {"enabled": False, "tags": False, "merge": True},
+            "me/app": {"enabled": True, "agent": True, "merge": False},
+            "me/old": {"enabled": False, "agent": False, "merge": True},
         })
-        self.assertEqual(config.settings(), {"sync": True, "merge": False, "tags": True, "agent": True})
+        self.assertEqual(config.settings(), {"sync": True, "merge": False, "agent": True})
 
     def test_with_no_fork_switched_on_the_switches_are_the_defaults(self):
-        self.hold({"me/app": {"enabled": False, "sync": False, "tags": True}})
+        self.hold({"me/app": {"enabled": False, "sync": False, "agent": False}})
         self.assertEqual(config.settings(), DEFAULTS)
 
     def test_the_next_save_writes_the_one_set_and_keeps_what_else_each_fork_held(self):
@@ -189,13 +220,13 @@ class Migration(SettingsCase):
         self.assertEqual(json.loads(self.config_file().read_text()), {
             "version": 1,
             "schedule": {**WEEKLY, "hour": 4},
-            "settings": {"sync": True, "merge": False, "tags": True, "agent": True},
-            "forks": {"me/app": {"enabled": True, "updateCommand": "make"}},
+            "settings": {"sync": True, "merge": False, "agent": True},
+            "forks": {"me/app": {"enabled": True, "tags": True, "updateCommand": "make"}},
         })  # fmt: skip
 
     def test_the_one_set_once_held_is_not_made_again_from_a_forks_own_switch(self):
         # as an engine from before 0.10.0, on another machine, may write one beside it
-        self.hold({"me/app": {"enabled": True, "tags": True}}, settings={**DEFAULTS, "merge": False})
+        self.hold({"me/app": {"enabled": True, "agent": False}}, settings={**DEFAULTS, "merge": False})
         self.assertEqual(config.settings(), {**DEFAULTS, "merge": False})
 
     def test_a_sync_every_day_becomes_the_daily_schedule_and_any_other_the_weekly_one(self):
@@ -208,11 +239,11 @@ class Migration(SettingsCase):
 
     def test_the_next_save_writes_the_schedule_and_drops_the_days_and_the_hours(self):
         self.hold({"me/app": {"enabled": True}}, syncEveryDays=1, runEveryHours=12)
-        config.set_setting("tags", True)
+        config.set_setting("merge", False)
         self.assertEqual(json.loads(self.config_file().read_text()), {
             "version": 1,
             "schedule": {**WEEKLY, "every": "day"},
-            "settings": {**DEFAULTS, "tags": True},
+            "settings": {**DEFAULTS, "merge": False},
             "forks": {"me/app": {"enabled": True}},
         })  # fmt: skip
 
@@ -220,6 +251,27 @@ class Migration(SettingsCase):
         # as an engine from before 0.11.0, on another machine, may write its days beside it
         self.hold({"me/app": {"enabled": True}}, syncEveryDays=1, schedule={**WEEKLY, "hour": 5})
         self.assertEqual(config.schedule(), {**WEEKLY, "hour": 5})
+
+    def test_the_one_tags_switch_becomes_each_switched_on_forks_own(self):
+        # from 0.10.0 to 0.16.0 tags were one switch for all forks
+        forks = {"me/app": {"enabled": True}, "me/old": {"enabled": False}, "me/two": {"enabled": True, "updateCommand": "make"}}
+        self.hold(forks, settings={"sync": True, "merge": False, "tags": True, "agent": True})
+        self.assertEqual([config.fork_options(slug)["tags"] for slug in sorted(forks)], [True, False, True])
+        self.assertEqual(config.settings(), {**DEFAULTS, "merge": False})
+        config.set_schedule(hour=4)
+        self.assertEqual(json.loads(self.config_file().read_text()), {
+            "version": 1,
+            "schedule": {**WEEKLY, "hour": 4},
+            "settings": {"sync": True, "merge": False, "agent": True},
+            "forks": {**forks, "me/app": {"enabled": True, "tags": True}, "me/two": {**forks["me/two"], "tags": True}},
+        })  # fmt: skip
+
+    def test_with_the_one_tags_switch_off_no_fork_gets_tags(self):
+        self.hold({"me/app": {"enabled": True, "tags": True}, "me/two": {"enabled": True}}, settings={**DEFAULTS, "tags": False})
+        self.assertEqual([config.fork_options(slug)["tags"] for slug in ("me/app", "me/two")], [False, False])
+        config.set_setting("merge", False)
+        saved = json.loads(self.config_file().read_text())
+        self.assertEqual((saved["settings"], saved["forks"]), ({**DEFAULTS, "merge": False}, {"me/app": {"enabled": True}, "me/two": {"enabled": True}}))
 
     def test_a_run_follows_the_migrated_switches(self):
         self.hold({"me/app": {"enabled": True, "sync": False}})
@@ -239,7 +291,7 @@ class Upgrade(SettingsCase):
         copy = self.base / ".local/share/omarchy-fork-maintenance"
         self.main("enable", "me/app")
         (copy / "VERSION").write_text("0.1.0\n")
-        for argv in (("status", "--json"), ("forks", "--json"), ("set", "tags", "on")):
+        for argv in (("status", "--json"), ("forks", "--json"), ("set", "merge", "on")):
             (copy / "VERSION").write_text("0.1.0\n")
             self.assertEqual(self.main(*argv), 0, argv)
             self.assertEqual((copy / "VERSION").read_text(), (ROOT / "VERSION").read_text(), argv)
@@ -268,7 +320,7 @@ class Races(SettingsCase):
             return data
 
         with mock.patch.object(config, "load", slow):
-            setter.append(threading.Thread(target=lambda: config.set_setting("tags", True)))
+            setter.append(threading.Thread(target=lambda: config.set_setting("merge", False)))
             setter[0].start()
             self.assertTrue(entered.wait(5))
             changer = threading.Thread(target=lambda: config.set_schedule(hour=12))
@@ -278,7 +330,7 @@ class Races(SettingsCase):
             setter[0].join(5)
             changer.join(5)
         self.assertEqual(config.schedule()["hour"], 12)
-        self.assertTrue(config.settings()["tags"])
+        self.assertFalse(config.settings()["merge"])
 
     def test_a_malformed_config_gets_the_commands_own_answer_not_a_traceback(self):
         self.main("enable", "me/app")
@@ -287,7 +339,7 @@ class Races(SettingsCase):
         self.assertEqual(json.loads(self.out.getvalue())["state"], "error")
         self.assertEqual(self.main("set-schedule", "--hour", "12"), 2)
         self.assertEqual(len(self.err.getvalue().splitlines()), 1, self.err.getvalue())
-        self.assertEqual(self.main("set", "tags", "on"), 2)
+        self.assertEqual(self.main("set", "merge", "on"), 2)
         self.assertEqual(self.main("forks", "--json"), 0)
 
 
