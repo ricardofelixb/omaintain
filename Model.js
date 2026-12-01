@@ -136,6 +136,10 @@ function agentLog(fork) {
   return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
 }
 
+function stoppedReview(fork) {
+  return !!(fork && fork.enabled && fork.review && fork.review.phase === "needs-you")
+}
+
 // The rows of what needs the user, each naming its fork and opening the PR, or the fork when there is none.
 function needsRows(forks) {
   var rows = []
@@ -145,6 +149,7 @@ function needsRows(forks) {
       rows.push({
         slug: fork.slug,
         kind: needs[j].kind,
+        stoppedReview: needs[j].kind === "review" && stoppedReview(fork),
         text: fork.slug + ": " + (needs[j].kind === "agent-stuck"
           ? "the agent stopped before resolving upstream's conflicts" + (fork.pr ? " (PR #" + fork.pr.number + ")" : "")
           : needs[j].text),
