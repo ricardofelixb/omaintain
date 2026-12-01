@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, schedule
+from engine import agents, config, schedule
 from support import ROOT, load_entry
 from test_sync import JAN_5, SyncCase
 
@@ -246,6 +246,16 @@ class Schedule(SyncCase):
         self.assertEqual(self.main("disable", "me/two"), 0)
         self.assertEqual(self.calls, [("disable", "--now", TIMER), ("daemon-reload",)])
         self.assertEqual(list(self.units.iterdir()), [])
+
+    def test_a_timer_kept_for_what_the_agents_left_says_so_and_goes_with_it(self):
+        (Path(agents.checkout_path("me/app")) / ".git").mkdir(parents=True)
+        self.assertEqual(self.main("schedule", "install"), 0)
+        self.assertEqual(self.main("schedule", "show"), 0)
+        self.assertEqual(self.out.getvalue().count("no fork is switched on: the timer stays until a run swept what the agents left"), 2)
+        self.calls.clear()
+        self.assertEqual(self.main("run"), 0)  # no fork to tend: it sweeps, and nothing is left to run for
+        self.assertEqual(self.calls, [("disable", "--now", TIMER), ("daemon-reload",)])
+        self.assertEqual((os.path.exists(agents.checkout_path("me/app")), list(self.units.iterdir())), (False, []))
 
     def test_nothing_else_in_the_users_systemd_dir_is_touched(self):
         self.units.mkdir(parents=True)

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from copy import copy
@@ -1098,6 +1099,20 @@ class ReviewClaim(ClaimCase):
         self.gh.prs.clear()  # closed on GitHub by hand: no run steps the loop of a fork that is off
         review.sweep()
         self.assertEqual((self.loop(), self.left()), (None, ["me-app.reviewer-1.log"]))
+
+    def test_the_timer_outlives_the_last_fork_on_until_a_run_finds_nothing_left(self):
+        self.reviewing()
+        timer, entry = self.base / "config/systemd/user" / schedule.TIMER, load_entry()
+        with mock.patch.object(schedule, "systemctl", return_value=(0, "")), redirect_stdout(io.StringIO()):
+            self.assertEqual(entry.main(["--here", "disable", "me/app"]), 0)
+            self.assertEqual((self.loop()["phase"], timer.exists()), ("reviewing", True))  # a run is to see its end
+            self.gh.prs.clear()  # closed on GitHub by hand, with every fork off
+            self.assertEqual(entry.main(["--here", "run"]), 0)
+            self.assertEqual((self.loop(), self.left(), timer.exists()), (None, ["me-app.reviewer-1.log"], True))
+            old = time.time() - agents.KEPT - 60  # the log has had its week
+            os.utime(self.agent_dir() / "me-app.reviewer-1.log", (old, old))
+            self.assertEqual(entry.main(["--here", "run"]), 0)
+        self.assertEqual((self.left(), timer.exists()), ([], False))
 
     def test_the_loop_of_a_fork_the_config_no_longer_holds_is_swept(self):
         self.reviewing()
