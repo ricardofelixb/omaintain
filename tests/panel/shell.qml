@@ -135,29 +135,68 @@ ShellRoot {
     },
     function() {
       expect(calls().slice(since), ["run --fork owner/pending --now", "status --json"], "sync now works after the retry")
-      const fork = {slug: "owner/pending", enabled: true, review: {phase: "needs-you"}, needsYou: [
-        {kind: "checks", text: "checks failed"}, {kind: "review", text: "review stopped"}
+      const fork = {slug: reviewSlug, enabled: true, review: {phase: "needs-you"}, needsYou: [
+        {kind: "warning", text: "sync PR has no checks"}, {kind: "review", text: "review stopped"}
       ]}
       expect(Model.needsRows([fork]).map(function(row) { return row.stoppedReview }), [false, true],
         "offer the actions only on the stopped review warning")
       forks.savedForks = [fork]
       since = calls().length
-      forks.actOnReview("retry", fork.slug)
-      forks.actOnReview("dismiss", fork.slug)  // can't start a second command yet
+      forks.actOnReview("retry", reviewSlug)
+      expect(label("retry", reviewSlug), "Retrying…", "retry acknowledges the click before the helper answers")
+      expect(label("retry", "owner/other"), "Retry", "retry feedback is for the affected fork only")
+      expect(forks.canManageReview(reviewSlug), false, "disable both actions while retry is running")
+      forks.actOnReview("dismiss", reviewSlug)  // can't start a second command yet
     },
     function() {
       expect(calls().slice(since), ["retry owner/pending", "status --json"], "retry addresses the fork and refreshes")
-      forks.savedForks = [{slug: "owner/pending", enabled: true, review: {phase: "needs-you"}}]
-      since = calls().length
-      forks.actOnReview("dismiss", "owner/pending")
+      expect(forks.reviewActionNote, "", "retry completion does not claim success")
+      expect(warnings(), ["owner/pending: sync PR has no checks", "owner/pending: review stopped"],
+        "retry completion does not clear the stopped review")
+      gate("failure")
+      forks.actOnReview("dismiss", reviewSlug)
     },
     function() {
-      expect(calls().slice(since), ["dismiss owner/pending", "status --json"], "dismiss addresses the fork and refreshes")
-      expect(forks.canManageReview("owner/pending"), false, "no actions once the stopped review is gone")
+      expect(forks.reviewActionNote, "owner/pending: the review loop is busy", "report dismissal failure")
+      expect(forks.canManageReview(reviewSlug), true, "keep the stopped review after failure")
+      gate("busy")
+      forks.actOnReview("dismiss", reviewSlug)
+    },
+    function() {
+      expect(forks.reviewActionNote, "Another run is going.", "report run-lock contention despite exit zero")
+      expect(forks.canManageReview(reviewSlug), true, "keep the stopped review on lock contention")
+      gate("hold")
+      since = calls().length
+      forks.refresh(true)
+      forks.actOnReview("dismiss", reviewSlug)
+      expect(label("dismiss", reviewSlug), "Dismissing…", "dismiss acknowledges the click before the helper answers")
+      expect(label("retry", reviewSlug), "Retry", "dismiss does not show retry in progress")
+      expect(forks.canManageReview(reviewSlug), false, "disable both actions while dismiss is running")
+      forks.actOnReview("dismiss", reviewSlug)
+    },
+    function() {
+      expect(forks.loading && calls().slice(since).includes("old status held"), true, "the old status is still held")
+      expect(calls().slice(since).filter(function(line) { return line === "dismiss owner/pending" }).length, 1,
+        "send only one dismissal")
+      expect(forks.reviewActionNote, "owner/pending: Review dismissed.", "confirm dismissal before status refresh")
+      expect(warnings(), ["owner/pending: sync PR has no checks"], "hide only the dismissed warning immediately")
+      shownForks = []
+      gate("release")
+    },
+    function() {
+      expect(forks.loading, false, "the status refresh finished")
+      expect(calls().slice(since).filter(function(line) { return line === "status --json" }).length, 2,
+        "request a fresh status after the old one completes")
+      expect(shownForks.some(function(rows) {
+        return Model.needsRows(rows).some(function(row) { return row.kind === "review" })
+      }), false, "an old status response must not bring the dismissed warning back")
+      expect(warnings(), ["owner/pending: sync PR has no checks"], "retain the unrelated warning after refresh")
+      expect(forks.canManageReview(reviewSlug), false, "no actions once the stopped review is gone")
     },
   ]
   property int step: 0
   property int since: 0
+  readonly property string reviewSlug: "owner/pending"
   property var shown: []  // each value the settings took since it was emptied
   property var shownForks: []
 
@@ -174,10 +213,18 @@ ShellRoot {
     request.send()
     return request.responseText.split("\n").filter(function(line) { return line !== "" })
   }
-  function reset() {
+  function reset(suffix = "") {
     var request = new XMLHttpRequest()
-    request.open("PUT", "file://" + Quickshell.env("PANEL_TEST_CALLS"), false)
+    request.open("PUT", "file://" + Quickshell.env("PANEL_TEST_CALLS") + suffix, false)
     request.send("")
+  }
+  function gate(name) { reset("." + name) }
+  function label(action, slug) {
+    return typeof forks.reviewActionLabel === "function" ? forks.reviewActionLabel(action, slug)
+      : action === "retry" ? "Retry" : "Dismiss"
+  }
+  function warnings() {
+    return Model.needsRows(forks.forks).map(function(row) { return row.text })
   }
   function expect(got, wanted, what) {
     if (JSON.stringify(got) !== JSON.stringify(wanted))

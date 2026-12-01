@@ -8,6 +8,11 @@ listing() {
   fi
 }
 
+gate() { [[ -f "$PANEL_TEST_CALLS.$1" ]]; }
+review_listing() {
+  echo '{"state":"ok","forks":[{"slug":"owner/pending","enabled":true,"review":'"$1"',"needsYou":[{"kind":"warning","text":"sync PR has no checks"}'"$2"']}]}'
+}
+
 echo "$*" >> "$PANEL_TEST_CALLS"
 case "$*" in
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
@@ -31,8 +36,30 @@ case "$*" in
   "enable owner/first") sleep 0.3; echo '{}' ;;
   "enable owner/pending") sleep 0.3; echo "enable saved" >> "$PANEL_TEST_CALLS"; listing ;;
   "run --fork owner/pending --now") grep -qx 'enable saved' "$PANEL_TEST_CALLS" || { echo "not switched on" >&2; exit 1; } ;;
-  "retry owner/pending"|"dismiss owner/pending") ;;
-  status*) sleep 0.3; listing ;;
+  "retry owner/pending") sleep 0.4 ;;
+  "dismiss owner/pending")
+    sleep 0.4
+    if ! gate hold; then
+      if gate busy; then
+        echo 'another run is going'
+      elif gate failure; then
+        echo 'WARN owner/pending: the review loop is busy'
+        exit 1
+      fi
+    fi
+    ;;
+  status*)
+    if gate release; then
+      review_listing null ''
+    elif gate hold; then
+      echo 'old status held' >> "$PANEL_TEST_CALLS"
+      until gate release; do sleep 0.05; done
+      review_listing '{"phase":"needs-you"}' ',{"kind":"review","text":"review stopped"}'
+    else
+      sleep 0.3
+      listing
+    fi
+    ;;
   forks*) echo '{"state": "ok", "forks": []}' ;;
   *) echo '{}' ;;
 esac
