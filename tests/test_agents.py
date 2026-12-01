@@ -113,6 +113,12 @@ class Agents(SyncCase):
         self.assertTrue(text.endswith("THE INSTRUCTIONS\n"))
         self.assertLess(text.index("README"), text.index("THE INSTRUCTIONS"))
 
+    def test_the_prompt_names_the_merge_report_command_by_its_path(self):
+        facts = agents.Facts("me/app", "main", "main", "abc123", ["README"], "sync/upstream", 7, "/state/agents/me-app")
+        entry = str(ROOT / "omarchy-fork-maintenance")
+        self.assertIn(f"- Merge report: `{entry} merge-report`", agents.prompt(facts, "THE INSTRUCTIONS\n").split("THE INSTRUCTIONS")[0])
+        self.assertIn("Run in this checkout once the merge is committed", agents.instructions())
+
     def test_the_shipped_instructions_are_read(self):
         self.assertIn("BLOCKED:", agents.instructions())
 

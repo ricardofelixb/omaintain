@@ -31,21 +31,40 @@ CLAUDE.md and the like on the fork's default branch), read and follow them.
 - Otherwise keep both edits, combined where they touch the same lines.
 - Lockfiles are taken from upstream and regenerated with the repo's package manager, never merged by hand.
 
+## The merge report
+
+The facts above name the merge report command. Run in this checkout once the merge is committed, it works out what you
+would otherwise work out by hand, and the reviewer of your merge reads the same report:
+
+- each file that conflicted, how the merge resolved it, and a flag when the result equals one side whole;
+- each fork change the result no longer holds though upstream left its lines alone;
+- the repo's quick checks, run once, with each failure marked "new" or "also fails on upstream".
+
+Run it after you commit the merge, and again before you push or hand off. It remembers what passed and how upstream
+did, so the second run is quick; `--fresh` runs everything again. What it flags are candidates, not verdicts: look at
+each one, and fix it or say in your report why it is right. It runs only the repo's own checks.
+
 ## The checks
 
-1. Run the repo's quick checks (lint, type check, build if it is quick) and the tests of the files the merge touched.
+1. Run the merge report for the repo's quick checks (lint, type check, build if it is quick), and run the tests of the
+   files the merge touched.
 2. Push the merge to `sync/upstream` and mark the draft ready: `gh pr ready <number> -R <fork>`.
 3. Watch every check of the pushed head until each has finished (`gh pr checks <number> -R <fork> --watch`).
-4. Fix what the merge broke, with new commits on the branch. Never delete, skip or weaken a test to make a check pass.
+4. Fix every failing check, whoever broke it: the merge, the fork, an earlier change or upstream. Never delete, skip or
+   weaken a test to make a check pass.
 5. A check that failed for a reason of infrastructure (a runner lost, a download timed out) gets one rerun.
-6. A failure that also happens on upstream alone is upstream's: report it and don't fix it.
+6. Each fix of a failing check is its own focused commit on the branch, separate from the merge commit. A failure that
+   also happens on upstream alone is fixed like any other: the merge report's "also fails on upstream" mark goes in the
+   fix's commit message and is no reason to stop.
 7. The CLA check is exempt: it means nothing to a fork.
 8. Never merge the pull request and never enable auto-merge: the maintenance merges it when every check has passed.
 
 ## Stop rather than guess
 
-When a fork change can't be carried onto upstream's code without guessing what it should do, or a check fails for a
-reason the merge can't fix, stop without pushing anything and start your report with `BLOCKED:` and the reason.
+When a fork change can't be carried onto upstream's code without guessing what it should do, or fixing a failing check
+needs a decision that is the owner's to make (a choice of product or behavior), stop without pushing anything and start
+your report with `BLOCKED:` and the reason. A check that was already red before the merge, or is red on upstream too,
+is not such a reason: fix it.
 
 ## The report
 
@@ -53,4 +72,4 @@ End with a short report that has:
 
 - each conflict and how it was resolved;
 - each fork change that upstream now replaces, with the upstream commit;
-- each check you saw red and what you did about it.
+- each check you saw red, whether it also fails on upstream, and the commit that fixes it.

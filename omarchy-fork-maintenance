@@ -39,6 +39,11 @@ checks pass.
   omarchy-fork-maintenance machines [--json] [--any-os]
                                                    this machine and the Linux peers of your tailnet; --any-os adds
                                                    the macOS ones
+  omarchy-fork-maintenance merge-report [--json] [--merge <commit>] [--fresh] [--timeout <seconds>]
+                                                   for the agents of a conflict, in a checkout whose HEAD holds the
+                                                   merge of upstream: the files that conflicted and how each was
+                                                   resolved, the fork changes the result lost, and the repo's quick
+                                                   checks, with whether each failure is new or upstream's too
   omarchy-fork-maintenance runner use <target>|local
                                                    the machine that runs the maintenance: set it up over ssh, and
                                                    from then on the commands above run there (skills, machines,
@@ -51,13 +56,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import agents, config, copies, github, review, runner, schedule, skills, status, sync, tailnet  # noqa: E402
+from engine import agents, config, copies, github, merge_report, review, runner, schedule, skills, status, sync, tailnet  # noqa: E402
 
 
 def tuning(command: argparse.ArgumentParser) -> None:
@@ -136,6 +142,11 @@ def parser() -> argparse.ArgumentParser:
     choices = runner_.add_subparsers(dest="action", required=True)
     choices.add_parser("use", allow_abbrev=False, help="run the maintenance there").add_argument("target")
     choices.add_parser("receive", allow_abbrev=False, help="on a new runner: the config sent on stdin")
+    report = commands.add_parser("merge-report", allow_abbrev=False, help="the facts of the merge of upstream under HEAD")
+    report.add_argument("--json", action="store_true")
+    report.add_argument("--merge", metavar="COMMIT", help="the merge to report on, not the newest one of upstream")
+    report.add_argument("--fresh", action="store_true", help="run every check again, whatever earlier runs remembered")
+    report.add_argument("--timeout", type=float, default=merge_report.TIMEOUT, metavar="SECONDS", help="how long a check may take")
     return top
 
 
@@ -659,11 +670,25 @@ def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]
     return runner.forward(target, argv, data, detach=detach)
 
 
+def report_merge(merge: Optional[str], fresh: bool, limit: float, as_json: bool) -> int:
+    """`merge-report`: what an agent of a conflict needs to know of the merge in the checkout it runs in."""
+    for stop in (signal.SIGTERM, signal.SIGHUP):  # a harness that stops the command gets the same clean-up as Ctrl-C
+        signal.signal(stop, lambda number, _: sys.exit(128 + number))
+    try:
+        report = merge_report.build(os.getcwd(), merge, fresh, limit)
+    except merge_report.Error as error:
+        return refuse(str(error))
+    print(json.dumps(report, indent=2) if as_json else merge_report.render(report), end="\n" if as_json else "")
+    return 0
+
+
 def main(argv: List[str]) -> int:
     top = parser()
     args = top.parse_args(argv)  # an unknown argument is refused here, before anything runs
     if args.command == "run" and args.now and not args.fork:
         top.error("--now needs --fork")
+    if args.command == "merge-report":  # about the checkout it runs in, so here whatever machine runs the maintenance
+        return report_merge(args.merge, args.fresh, args.timeout, args.json)
     chosen = (tailnet.LOCAL, "") if args.here else runner.choice()
     if args.command == "updates" and args.action == "pull":
         return pull_updates() if not args.here else 0  # a pull is this machine's, from its runner

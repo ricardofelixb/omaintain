@@ -17,14 +17,25 @@ before it can reach the fork's default branch. The checkout you are in is a deta
 
 ## What to check
 
-1. Each conflict kept the intent of both sides. `git show --remerge-diff <merge>` shows how each conflict was resolved;
-   `git log -p --merge` and the log of each parent show what each side meant.
-2. No file both sides had changed was taken whole from one side: for each conflicting file,
-   `git diff --quiet <merge>^1 <merge> -- <file>` and `git diff --quiet <merge>^2 <merge> -- <file>` must both report a
-   difference.
-3. No fork change was dropped: each hunk of `git diff <merge-base> <merge>^1` is still in the merge, or upstream now
-   does the same thing and the other agent's report names the upstream commit that does it.
-4. The repo's quick checks pass (its linters and fast tests), run in this worktree.
+First run the merge report command named in the facts above, in this worktree. It prints each file that conflicted with
+how it was resolved, each fork change the result no longer holds, and the repo's quick checks with each failure marked
+"new" or "also fails on upstream"; the other agent read the same report. What it flags are candidates, not verdicts:
+judge each one, and dig further with the commands below wherever the report doesn't settle it.
+
+1. Each conflict kept the intent of both sides. The report shows how each conflict was resolved
+   (`git show --remerge-diff <merge>` shows all of it); `git log -p --merge` and the log of each parent show what each
+   side meant.
+2. No file both sides had changed was taken whole from one side. The report flags a conflicting file that equals one
+   side whole: `git diff --quiet <merge>^1 <merge> -- <file>` and `git diff --quiet <merge>^2 <merge> -- <file>` must
+   both report a difference.
+3. No fork change was dropped. Each change the report lists as dropped, and each hunk of `git diff <merge-base> <merge>^1`
+   inside a conflict, is still in the merge, or upstream now does the same thing and the other agent's report names the
+   upstream commit that does it.
+4. The repo's quick checks pass (its linters and fast tests): the report runs them in this worktree. A check that also
+   fails on upstream is a finding like any other, as the other agent fixes every failing check, whoever broke it.
+5. Each fix of a failing check is a real fix. Those commits are part of what you review, also when the failure was
+   upstream's or older than the merge: each one fixes the cause in a commit of its own, and none deletes, skips or
+   weakens a test or switches a check off.
 
 ## The verdict
 

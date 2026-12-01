@@ -84,6 +84,13 @@ NO_READY = (
     "A second agent reviews your merge after you exit. Leave the PR a draft; do not run `gh pr ready`, whatever the "
     "instructions below say."
 )
+ENTRY = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), config.NAME)
+# A fact of both agents' prompts: the instructions say when to run it, by this name.
+MERGE_REPORT = (
+    f"- Merge report: `{shlex.quote(ENTRY)} merge-report`, run in the checkout once HEAD holds the merge (`--json` for "
+    "JSON): the files that conflicted and how each was resolved, the fork changes the result lost, and the repo's quick "
+    "checks, each failure marked new or also upstream's."
+)
 # The skill is written for an agent that someone answers; the one of a conflict has nobody.
 UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
 
@@ -617,6 +624,7 @@ def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False)
         f"- Conflicting files: {shown}.",
         f"- Branch: `{facts.branch}`, at a claim commit with the fork's own files; {pr}.",
         f"- Checkout: {facts.checkout} (remotes `origin`, the fork, and `upstream`).",
+        MERGE_REPORT,
     ]
     if facts.lacks_base:
         lines.append(f"- The branch lacks the newest commits of the fork's `{facts.base}`: also merge `origin/{facts.base}` into it, before upstream.")
