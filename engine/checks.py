@@ -60,7 +60,7 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     for left in (run, done):
         agents.remove(left)
     os.makedirs(where, mode=0o700)
-    fetch = f"{shlex.join(('git', *github.GIT_AUTH))} fetch -q --depth 1 {shlex.quote(url)} {sha}"
+    fetch = f"{shlex.join(('git', *github.GIT_AUTH))} fetch -q --depth 1 {shlex.quote(url)} {shlex.quote(sha)}"
     checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
     cmd = f"(\n{agents.clearing(checked, run)}\n); echo $? > {shlex.quote(done)}"
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
