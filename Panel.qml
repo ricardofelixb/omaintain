@@ -675,7 +675,7 @@ Panel {
 
                   sourceComponent: ColumnLayout {
                     id: strip
-                    readonly property string copies: Model.copiesText(forkRow.fork, forks.localCopies)
+                    readonly property var copyNote: Model.localCopyNote(forkRow.fork, Quickshell.env("HOME"), forks.localCopies)
                     spacing: Style.space(6)
 
                     RowLayout {
@@ -713,8 +713,8 @@ Panel {
                     }
 
                     Button {
-                      visible: strip.copies !== ""
-                      text: strip.copies
+                      visible: strip.copyNote.summary !== ""
+                      text: strip.copyNote.summary
                       foreground: root.foreground
                       fontFamily: root.fontFamily
                       fontSize: Style.font.caption
@@ -722,8 +722,7 @@ Panel {
                     }
 
                     Repeater {
-                      model: root.copiesSlug === forkRow.modelData
-                        ? Model.copyRows(forkRow.fork, Quickshell.env("HOME"), forks.localCopies) : []
+                      model: root.copiesSlug === forkRow.modelData ? strip.copyNote.rows : []
 
                       Text {
                         required property var modelData
@@ -1076,10 +1075,10 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                visible: forks.agentNote !== ""
+                visible: text !== ""
                 width: agentSection.width
-                text: forks.agentNote
-                color: forks.agentFailed ? root.urgent : root.dim
+                text: forks.agentFeedback
+                color: !forks.agentSaving && forks.agentFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
@@ -1169,10 +1168,10 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                visible: forks.agentNote !== ""
+                visible: text !== ""
                 width: reviewTab.width
-                text: forks.agentNote
-                color: forks.agentFailed ? root.urgent : root.dim
+                text: forks.agentFeedback
+                color: !forks.agentSaving && forks.agentFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap

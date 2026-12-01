@@ -13,13 +13,13 @@ ShellRoot {
       forks.agent = {chosen: {custom: "my-agent", model: "old"}, model: "old"}
       forks.setTuning(false, "--model", "sonnet")
       forks.setTuning(false, "--effort", "high")
-      expect(agentFeedback(), "Saving…", "Agent shows pending before the helper answers")
+      expect(forks.agentFeedback, "Saving…", "Agent shows pending before the helper answers")
       expect(forks.agent.model, "old", "Agent keeps the confirmed choice while saving")
     },
     function() {
       expect(calls(), ["set-agent --model sonnet", "set-agent --effort high", "status --json"], "both changes")
       expect(forks.agentFailed, false, "no failure")
-      expect(agentFeedback(), "Saved: the custom command", "Agent shows success only after the save")
+      expect(forks.agentFeedback, "Saved: the custom command", "Agent shows success only after the save")
       expect(forks.agent.model, "sonnet", "Agent uses the confirmed setting without waiting for status")
       reset()
       forks.setTuning(false, "--model", "too-long")  // refused, so the effort picked after it is not sent
@@ -30,8 +30,9 @@ ShellRoot {
     function() {
       expect(calls(), ["set-agent --model too-long", "set auto-merge off", "status --json"],
         "the changes after a refused one")
-      expect([forks.agentFailed, forks.agentNote],
+      expect([forks.agentFailed, forks.agentFeedback],
         [true, "model name is longer than 200 characters (the changes after it were not made)"], "the refusal")
+      expect(forks.agent.model, "sonnet", "a refused setting does not change the confirmed Agent choice")
       expect(forks.settingFailed, false, "the other control's change")
       reset()
       forks.changeMachine("add", "vps")  // checked and updated at once, with a progress line until it answers
@@ -61,7 +62,7 @@ ShellRoot {
       forks.review = {enabled: true, rounds: 3}
       forks.refresh(true)
       forks.setReview(false)  // queued behind the listing
-      expect(agentFeedback(), "Saving…", "Review shows pending even while queued behind status")
+      expect(forks.agentFeedback, "Saving…", "Review shows pending even while queued behind status")
       expect(forks.review.enabled, true, "Review keeps the confirmed switch value while saving")
       forks.setSetting("merge", false)
       forks.setEnabled("owner/fork", true)
@@ -69,7 +70,7 @@ ShellRoot {
     function() {
       expect(calls(), ["status --json", "set-review off", "set merge off", "merge saved", "enable owner/fork", "status --json"],
         "the fork waits for settings queued behind the listing")
-      expect(agentFeedback(), "Saved: review off", "Review shows success only after the save")
+      expect(forks.agentFeedback, "Saved: review off", "Review shows success only after the save")
       expect(forks.review.enabled, false, "Review uses the confirmed setting without waiting for status")
       reset()
       forks.setSetting("merge", false)  // starts before the fork is switched on
@@ -210,7 +211,7 @@ ShellRoot {
       forks.agent = {chosen: {preset: "pi"}}
       forks.review = {enabled: true, agent: {preset: "codex"}}
       expect([forks.listings.pi, forks.listings.codex], ["listing", "listing"], "model discovery starts on role data")
-      expect(agentFeedback(), "Saved: review off", "discovering models is not a settings save")
+      expect(forks.agentFeedback, "Saved: review off", "discovering models is not a settings save")
     },
     function() {
       expect(calls().slice(since), ["models --json pi", "pi models answered", "models --json codex", "codex models answered"],
@@ -246,15 +247,11 @@ ShellRoot {
     return typeof forks.reviewActionLabel === "function" ? forks.reviewActionLabel(action, slug)
       : action === "retry" ? "Retry" : "Dismiss"
   }
-  function agentFeedback() { return forks.agentFeedback === undefined ? forks.agentNote : forks.agentFeedback }
-
   function expectCopyNotes() {
     const fork = {slug: "owner/copies", enabled: true, behind: 134}
     const copies = [{path: "/home/me/current", state: "current"}, {path: "/home/me/updated", state: "updated", command: "ok"}]
     function note(extra) {
-      const local = {"owner/copies": {copies: copies.concat(extra)}}
-      return typeof Model.localCopyNote === "function" ? Model.localCopyNote(fork, "/home/me", local)
-        : {summary: Model.copiesText(fork, local), rows: Model.copyRows(fork, "/home/me", local)}
+      return Model.localCopyNote(fork, "/home/me", {"owner/copies": {copies: copies.concat(extra)}})
     }
     expect(Model.statusText(fork, 0), "134 commits behind upstream", "explicitly label upstream lag")
     expect(note([]), {summary: "", rows: []}, "local copy successes stay hidden")

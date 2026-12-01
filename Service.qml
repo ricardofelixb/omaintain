@@ -34,6 +34,9 @@ Item {
     property var agent: null
     property string agentNote: ""
     property bool agentFailed: false
+    readonly property bool agentSaving: (changing && changeTarget === "agent" && changeRunner === runner)
+        || changeQueue.some(function(c) { return c.target === "agent" })
+    readonly property string agentFeedback: agentSaving ? "Saving…" : agentNote
     // "Recommended fork conventions": the runner's switch, as its listings say, and this machine's harnesses with
     // whose fork-maintenance skill each holds, as `skills` answered (null until it has).
     property bool conventions: false
@@ -168,7 +171,7 @@ Item {
             return ;
         if (detailed)
             pull();
-        if (loading || listProcess.running || switchProcess.running || settingProcess.running) {
+        if (loading || listProcess.running || switchProcess.running || changing || settingProcess.running) {
             if (detailed)
                 detailedQueued = true;
             return ;
@@ -316,14 +319,14 @@ Item {
 
     function nextChange() {
         if (!ready || changeQueue.length === 0 || changing || settingProcess.running
-                || switching !== null || switchProcess.running || listProcess.running)
+                || switching !== null || switchProcess.running || loading || listProcess.running)
             return ;
-        changing = true;
         const command = changeQueue[0].command;
         const target = changeQueue[0].target;
-        changeQueue = changeQueue.slice(1);
         changeTarget = target;
         changeRunner = runner;
+        changing = true;
+        changeQueue = changeQueue.slice(1);
         pending = ({ exit: null, out: null, err: null });
         note(target, { failed: false, note: "" });
         settingProcess.command = [helperPath()].concat(command);
@@ -336,8 +339,8 @@ Item {
             return ;
         let answer = Model.changeAnswer(pending.exit, pending.out, pending.err);
         pending = ({ exit: null, out: null, err: null });
-        changing = false;
         if (changeRunner !== runner) {
+            changing = false;
             Qt.callLater(root.continueChanges);
             return ;
         }
@@ -356,6 +359,7 @@ Item {
             settings = Model.withQueued(answer.settings, changeQueue);
         if (!answer.failed && typeof answer.conventions === "boolean")
             tendSkills(answer.conventions ? "install" : "remove");
+        changing = false;
         Qt.callLater(root.continueChanges);
     }
 
@@ -369,6 +373,12 @@ Item {
             updatesNote = answer.note;
             updatesFailed = answer.failed;
         } else if (target === "agent") {
+            if (answer.agent)
+                agent = answer.agent;
+            if (answer.review)
+                review = answer.review;
+            if (typeof answer.conventions === "boolean")
+                conventions = answer.conventions;
             agentNote = answer.note;
             agentFailed = answer.failed;
         } else if (target === "fork") {
@@ -507,8 +517,7 @@ Item {
     }
 
     function canManageReview(slug) {
-        return !unreachable && canSync(slug) && Model.stoppedReview(Model.forkOf(savedForks, slug))
-            && !(changing && changeTarget === "agent") && !changeQueue.some(function(c) { return c.target === "agent" });
+        return !unreachable && canSync(slug) && !agentSaving && Model.stoppedReview(Model.forkOf(savedForks, slug));
     }
 
     function reviewActionFor(slug) {

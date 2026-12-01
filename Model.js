@@ -69,11 +69,11 @@ function ordered(forks) {
   return on.concat(off)
 }
 
-// "up to date" or "N commits behind"; nothing when the engine couldn't count.
+// Compare the fork to its upstream, not the local checkout to the fork.
 function behindText(fork) {
   if (typeof fork.behind !== "number") return ""
-  if (fork.behind <= 0) return "up to date"
-  return fork.behind + (fork.behind === 1 ? " commit behind" : " commits behind")
+  if (fork.behind <= 0) return "up to date with upstream"
+  return plural(fork.behind, "commit") + " behind upstream"
 }
 
 // "#4 checks failing", or what is missing.
@@ -393,9 +393,9 @@ function copyList(fork, local) {
   }) : []
 }
 
-// The line in a fork's strip: "2 copies updated", "1 copy updated, 1 left alone"; empty for a fork with no copy.
-function copiesText(fork, local) {
-  var list = copyList(fork, local), parts = []
+// A summary for another machine, including routine updates.
+function copiesText(list) {
+  var parts = []
   COPY_STATES.forEach(function(pair) {
     var count = list.filter(function(copy) { return copy.state === pair[0] }).length
     if (count === 0) return
@@ -408,11 +408,21 @@ function homePath(path, home) {
   return home && (path === home || path.indexOf(home + "/") === 0) ? "~" + path.slice(home.length) : path
 }
 
+// Local copies only need a note when the update or its follow-up command didn't finish cleanly.
+function localCopyNote(fork, home, local) {
+  var exceptions = copyList(fork, local).filter(function(copy) {
+    return copy.state === "left-alone" || copy.state === "failed" || (copy.command && copy.command !== "ok")
+  })
+  var count = exceptions.length
+  var summary = count === 1 ? "1 copy needs attention" : count + " copies need attention"
+  return { summary: count > 0 ? "Local updates: " + summary : "", rows: copyRows(exceptions, home) }
+}
+
 // Each copy's path, kind, state and reason, and how its update command went.
-function copyRows(fork, home, local) {
+function copyRows(list, home) {
   var words = {}
   COPY_STATES.forEach(function(pair) { words[pair[0]] = pair[1] })
-  return copyList(fork, local).map(function(copy) {
+  return list.map(function(copy) {
     var state = (words[copy.state] || copy.state) + (copy.reason ? ": " + String(copy.reason) : "")
     var ran = copy.command === "ok" ? " · update command ran" : copy.command ? " · " + String(copy.command) : ""
     return { text: homePath(copy.path, home) + " · " + (copy.kind === "plugin" ? "Omarchy plugin" : "clone") + " · " + state + ran }
@@ -454,7 +464,7 @@ function changeAnswer(exitCode, out, err) {
       return { failed: false, note: "Saved: fork conventions " + (answer.conventions ? "on" : "off"), conventions: answer.conventions }
     if (answer.chosen !== undefined)
       return { failed: false, note: answer.chosen && answer.chosen.custom !== undefined ? "Saved: the custom command"
-               : "Saved: " + String(answer.chosen && answer.chosen.preset) }
+               : "Saved: " + String(answer.chosen && answer.chosen.preset), agent: answer }
     if (answer.every === "day" || answer.every === "week")
       return {
         failed: false,
@@ -540,9 +550,9 @@ function otherMachineRows(updates, nowMs) {
     var forks = record && record.forks && typeof record.forks === "object" ? record.forks : {}
     var rows = []
     Object.keys(forks).sort().forEach(function(slug) {
-      var fork = { enabled: true, copies: forks[slug] }
-      rows.push({ text: slug + ": " + (copiesText(fork) || "no copy found") })
-      copyRows(fork, "").forEach(function(row) { rows.push({ text: "    " + row.text }) })
+      var copies = copyList({ enabled: true, copies: forks[slug] })
+      rows.push({ text: slug + ": " + (copiesText(copies) || "no copy found") })
+      copyRows(copies, "").forEach(function(row) { rows.push({ text: "    " + row.text }) })
     })
     return { target: String(machine.target), line: line, rows: rows }
   })
