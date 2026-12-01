@@ -119,6 +119,11 @@ class MergeReport(unittest.TestCase):
         lost = [(d["kind"], d["lines"]) for d in merge_report.build(repo)["dropped"] if d["file"] == "pair.txt"]
         self.assertEqual(lost, [("removed", ["line 2", "line 3"])])  # as many of each line as a merge would hold
 
+    def test_a_line_the_fork_moved_is_no_candidate_where_the_result_holds_it_once(self):
+        moved = numbered({14: "line 15", 15: "new fork\nline 14"})  # `line 14` now below `line 15`, after a new line
+        repo = self.fork({"docs/fork.md": QUICK, "moved.txt": moved}, {"moved.txt": ({15: "fifteen upstream"}, {14: "new fork\nline 14", 15: "fifteen upstream"})})
+        self.assertEqual([d for d in merge_report.build(repo)["dropped"] if d["file"] == "moved.txt"], [])
+
     def test_a_fork_change_the_result_lost_is_a_candidate_and_one_it_kept_is_not(self):
         report = merge_report.build(self.fork())
         self.assertEqual([(d["file"], d["line"], d["lines"]) for d in report["dropped"]], [("dropped.txt", 2, ["two fork"])])
