@@ -127,9 +127,8 @@ A preset wrapped in a sandbox that can write only the clone and Claude's own sta
 omarchy-fork-maintenance set-agent --custom 'bwrap --ro-bind / / --dev /dev --proc /proc --bind {checkout} {checkout} --bind ~/.claude ~/.claude --chdir {checkout} claude -p --dangerously-skip-permissions < {prompt}'
 ```
 
-The "Agent resolves conflicts" switch (`set agent on|off`, on by default) turns the agent off when you'd rather merge
-by hand: a conflict is then the warning `upstream sync conflicts in <files>: resolve them by
-hand (agent off)`, listed in status with kind `conflict`.
+The agent resolves conflicts by default. To handle them by hand, run `omarchy-fork-maintenance set agent off`.
+Conflicts then appear in status with kind `conflict`. Run `omarchy-fork-maintenance set agent on` to turn it back on.
 
 The instructions are one file for all forks. `omarchy-fork-maintenance instructions edit` copies the shipped
 `prompts/fork-conflicts.md` to `$XDG_CONFIG_HOME/omarchy-fork-maintenance/fork-conflicts.md` when it isn't there and
@@ -316,9 +315,9 @@ fork keeps its entry.
 
 ## Settings
 
-The panel's gear turns it to the settings, in the tabs Sync, Agent, Review and Machines. The Sync tab starts with four
-switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on, and the
-same from a terminal:
+The panel's gear turns it to the settings, in the tabs Sync, Agent, Review and Machines. The Sync tab starts with three
+switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on. A terminal
+sets the same three and `agent`, which the panel leaves out:
 
 ```sh
 omarchy-fork-maintenance set <sync|merge|tags|agent> <on|off>

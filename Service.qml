@@ -422,16 +422,16 @@ Item {
         change(["set-schedule", "--" + field, String(value)], "schedule");
     }
 
-    function agentSaveText(forReview) {
+    function agentSaveText(forReview, field) {
         if (changing && changeTarget === "agent" && changeRunner === runner) {
-            const active = Model.agentSaveLabel(changeCommand, forReview);
+            const active = Model.agentSaveLabel(changeCommand, forReview, field);
             if (active !== "")
                 return active;
         }
         for (const item of changeQueue) {
             if (item.target !== "agent")
                 continue;
-            const queued = Model.agentSaveLabel(item.command, forReview);
+            const queued = Model.agentSaveLabel(item.command, forReview, field);
             if (queued !== "")
                 return queued;
         }

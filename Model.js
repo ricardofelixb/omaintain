@@ -54,8 +54,10 @@ function settingsPlaceholder(tab, choosing, runnerName, state, loading, enabledC
   return agentReady ? "" : "Checking agents on " + runnerName + "…"
 }
 
-function agentSaveLabel(command, forReview) {
+function agentSaveLabel(command, forReview, field) {
   var action = command[0], flag = command[1]
+  var tuningField = flag === "--model" || flag === "--effort" ? flag : ""
+  if (field !== undefined && field !== tuningField) return ""
   if (action === "set-conventions") return forReview ? "" : "Saving fork conventions…"
   if (action !== (forReview ? "set-review" : "set-agent")) return ""
   if (flag === "--model") return "Saving model…"
@@ -225,8 +227,7 @@ function withSwitches(forks, switches) {
 var SETTINGS = [
   { name: "sync", title: "Sync PR", subtitle: "Opens a PR with upstream's changes" },
   { name: "merge", title: "Merge when checks pass", subtitle: "" },
-  { name: "tags", title: "Release tags", subtitle: "Tags like v2026.105.1 once checks pass" },
-  { name: "agent", title: "Agent resolves conflicts", subtitle: "" }
+  { name: "tags", title: "Release tags", subtitle: "Tags like v2026.105.1 once checks pass" }
 ]
 
 // What a custom command may hold, as the engine fills them in, shell-quoted.
@@ -404,13 +405,6 @@ function scheduleOf(chosen) {
   return chosen || { every: "week", weekday: "monday", hour: 3 }
 }
 
-// What a saved setting says, in the engine's own words for its values.
-function savedText(answer) {
-  var chosen = answer && answer.settings
-  if (!chosen) return ""
-  return "Saved: " + SETTINGS.map(function(row) { return row.name + " " + (chosen[row.name] ? "on" : "off") }).join(", ")
-}
-
 // "Update my machines after a merge": what became of a fork's copies at the last update, on the machine that runs the
 // maintenance, or with `local` (copies.json's forks) on this one. A copy left alone or a failed update command shows
 // here, but needs no one: the fork is fine.
@@ -487,7 +481,7 @@ function changeAnswer(exitCode, out, err) {
       return { failed: false, note: answer.updateCommand ? "Saved: after an update, run " + answer.updateCommand : "Saved: nothing runs after an update" }
     if (Array.isArray(answer.searched))
       return { failed: false, note: "Saved: updates " + (answer.enabled ? "on" : "off") + ". " + foldersText(answer), updates: answer }
-    if (answer.settings) return { failed: false, note: savedText(answer), settings: answer.settings }
+    if (answer.settings) return { failed: false, note: "", settings: answer.settings }
     if (typeof answer.rounds === "number" && typeof answer.enabled === "boolean")
       return { failed: false, note: "Saved: review " + (answer.enabled ? "on, " + plural(answer.rounds, "round") : "off"), review: answer }
     if (typeof answer.conventions === "boolean")

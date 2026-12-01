@@ -184,6 +184,11 @@ Panel {
       if (value !== (current || Model.DEFAULT)) tuning.service.setTuning(forReview, flag, value)
     }
 
+    function fieldLabel(label, flag) {
+      return tuning.service && tuning.service.agentSaveText(tuning.forReview, flag) !== ""
+        ? label + " · Saving…" : label
+    }
+
     Text {
       textFormat: Text.PlainText
       visible: tuning.held === "listing"
@@ -197,7 +202,7 @@ Panel {
       id: modelList
       visible: tuning.listing !== null && tuning.listing.listed
       Layout.fillWidth: true
-      label: "Model"
+      label: tuning.fieldLabel("Model", "--model")
       fontFamily: tuning.owner.fontFamily
       value: tuning.model || Model.DEFAULT
       options: Model.modelOptions(tuning.listing, tuning.model)
@@ -210,7 +215,7 @@ Panel {
     Text {
       textFormat: Text.PlainText
       visible: tuning.listing !== null && !tuning.listing.listed
-      text: "Model"
+      text: tuning.fieldLabel("Model", "--model")
       color: tuning.owner.dim
       font.family: tuning.owner.fontFamily
       font.pixelSize: Style.font.caption
@@ -242,7 +247,7 @@ Panel {
       id: effortList
       visible: tuning.listing !== null && tuning.levels.length > 0
       Layout.fillWidth: true
-      label: "Effort"
+      label: tuning.fieldLabel("Effort", "--effort")
       fontFamily: tuning.owner.fontFamily
       value: tuning.effort || Model.DEFAULT
       options: Model.effortOptions(tuning.listing, tuning.model)
@@ -860,7 +865,7 @@ Panel {
               width: parent.width
               text: {
                 if (failed) return forks.unreachable ? "Can't reach " + forks.runnerName + "." : forks.error
-                if (view.roleTab && view.rolesReady) return forks.agentSaveText(view.tab === "review")
+                if (view.roleTab && view.rolesReady) return forks.agentSaveText(view.tab === "review", "")
                 return Model.settingsPlaceholder(view.tab, forks.choosing, forks.runnerName, forks.status,
                   forks.loading, forks.enabledCount, view.rolesReady, forks.message)
               }
@@ -893,10 +898,10 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                visible: forks.settingNote !== ""
+                visible: forks.settingFailed
                 width: switchesSide.width
                 text: forks.settingNote
-                color: forks.settingFailed ? root.urgent : root.dim
+                color: root.urgent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
