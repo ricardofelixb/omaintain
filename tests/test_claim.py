@@ -98,6 +98,10 @@ class ClaimCase(SyncCase):
     def agent_dir(self):
         return self.base / "state/omarchy-fork-maintenance/agents"
 
+    def left(self):
+        """What the agents folder holds of the forks, without the machine's own record of its agent."""
+        return sorted(path.name for path in self.agent_dir().iterdir() if not path.name.startswith("."))
+
     def merges(self):
         return [c for c in self.gh.calls if c[:2] == ("pr", "merge")]
 
@@ -495,6 +499,29 @@ class Claim(ClaimCase):
         self.advance(7)
         self.assertEqual(self.run_forks(), [STUCK])
         self.assertEqual((self.readies(), self.merges()), ([], []))  # a draft with only the claim is not readied
+
+
+class Sweep(ClaimCase):
+    """Without a review loop nothing ends the agent's run for the engine: each run sweeps what no loop holds."""
+
+    def test_a_run_sweeps_what_no_loop_holds_once_no_agent_runs(self):
+        child = self.keep_agent_running()
+        with mock.patch.object(sync, "spawn", return_value=child):
+            self.claimed_run()
+        for folder in ("gone-fork/.git", "gone-fork.tmp/build"):  # of a fork since removed
+            (self.agent_dir() / folder).mkdir(parents=True)
+        (self.agent_dir() / "gone-fork.lock").write_text("")
+        (self.agent_dir() / "me-app.tmp/bundle").write_text("scratch")
+        self.assertEqual(self.spawned, [])
+        self.run_forks()
+        self.assertEqual(self.left(), ["gone-fork", "gone-fork.lock", "gone-fork.tmp", "me-app", "me-app.log", "me-app.prompt.md", "me-app.tmp"])
+        child.terminate()
+        child.wait()
+        self.run_forks()
+        self.assertEqual(self.left(), ["me-app.log"])  # the panel opens it; a week on it goes too
+        os.utime(self.agent_dir() / "me-app.log", (0, 0))
+        self.run_forks()
+        self.assertEqual(self.left(), [])
 
 
 class ReviewClaim(ClaimCase):
@@ -968,6 +995,58 @@ class ReviewClaim(ClaimCase):
         with mock.patch.object(sync, "spawn", spawn):
             self.claimed_run()
         self.assertEqual(held, [True])
+
+    def test_a_merged_sync_pr_leaves_only_its_last_log_and_verdict_for_a_week(self):
+        self.reviewing()
+        self.verdict("VERDICT: clean\n")
+        self.assertEqual(self.run_forks(), [])  # merged, its branch deleted
+        self.assertIn("me-app", self.left())
+        self.assertEqual(self.run_forks(), [])  # the loop sees its claim gone
+        self.assertEqual(self.left(), ["me-app.lock", "me-app.reviewer-1.log", "me-app.verdict.md"])
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.left(), ["me-app.reviewer-1.log", "me-app.verdict.md"])
+        self.assertEqual(self.run_forks(), [])  # a second sweep changes nothing
+        self.assertEqual(self.left(), ["me-app.reviewer-1.log", "me-app.verdict.md"])
+        for name in self.left():
+            os.utime(self.agent_dir() / name, (0, 0))
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.left(), [])
+
+    def test_a_loop_that_needs_you_keeps_its_clone_and_files(self):
+        self.stop_without_push()
+        self.run_forks()
+        kept = ["me-app", "me-app.lock", "me-app.loop.json", "me-app.prompt.md", "me-app.resolver-1.done", "me-app.resolver-1.log"]
+        self.assertEqual(self.left(), kept)
+
+    def test_dismiss_leaves_only_the_last_log(self):
+        self.stop_without_push()
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.left(), ["me-app.lock", "me-app.resolver-1.log"])
+        self.run_forks()
+        self.assertEqual(self.left(), ["me-app.resolver-1.log"])
+
+    def test_a_fork_switched_off_keeps_its_loop_but_not_its_clone(self):
+        self.stop_without_push()
+        config.set_enabled("me/app", False)
+        review.sweep()
+        self.assertEqual(self.left(), ["me-app.lock", "me-app.loop.json", "me-app.resolver-1.log"])
+        self.assertEqual(self.loop()["phase"], "needs-you")
+
+    def test_each_run_has_a_temp_folder_of_its_own_that_goes_when_it_ends(self):
+        self.claimed_run()
+        tmp = self.agent_dir() / "me-app.tmp"
+        self.assertEqual({self.spawned[0][1]["env"][name] for name in ("TMPDIR", "TMP", "TEMP")}, {str(tmp)})
+        (tmp / "bundle").write_text("scratch")
+        with mock.patch.object(review, "finished", return_value=(False, None)):
+            self.run_forks()
+        self.assertTrue((tmp / "bundle").exists())  # the resolver still runs
+        head = self.agent_pushes()
+        self.gh.runs[head] = ["completed success CI"]
+        self.run_forks()
+        self.assertEqual((self.spawned[1][1]["env"]["TMPDIR"], list(tmp.iterdir())), (str(tmp), []))  # the reviewer's
+        self.run_forks()  # it stopped, with no verdict
+        self.assertEqual((self.loop()["phase"], tmp.exists()), ("needs-you", False))
 
     def test_a_finished_loop_whose_claim_left_the_branch_is_dropped(self):
         self.claimed_run()
