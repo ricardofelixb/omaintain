@@ -112,14 +112,17 @@ of the levels below; a model or level the harness rejects makes its run fail, sh
 
 | preset   | model flag | models listed from                     | effort flag                     | levels |
 | -------- | ---------- | -------------------------------------- | ------------------------------- | ------ |
-| `claude` | `--model`  | none: typed, `fable`, `opus`, `sonnet` suggested | `--effort`            | low, medium, high, xhigh, max |
+| `claude` | `--model`  | its `initialize` answer (below)        | `--effort`                      | the model's own levels; low to max for the default model |
 | `codex`  | `-m`       | `codex debug models`                   | `-c model_reasoning_effort="<e>"` | the model's own levels; low to max for the default model |
 | `pi`     | `--model`  | `pi --list-models`                     | `--thinking`                    | off, minimal, low, medium, high, xhigh, max |
 | `agy`    | `--model`  | `agy models`                           | `--effort`                      | low, medium, high, xhigh, max |
 | `gemini` | `-m`       | `gemini models` (from v0.67.0)         | none                            | none |
 
 The lists are read through your login shell when the Agent section opens, for up to 20 seconds; a harness that lists
-none, or fails to, gets a typed model. A model that carries its level, pi's `provider/id:high` or Antigravity's
+none, or fails to, gets a typed model (Claude Code: `fable`, `opus` and `sonnet` suggested). Claude Code is asked
+to `initialize` over its stream-json protocol (`claude -p --input-format stream-json --output-format stream-json
+--verbose --strict-mcp-config --settings '{"disableAllHooks":true}'`, one request on stdin): no session, prompt or
+tokens, and no hooks or MCP servers start. A model that carries its level, pi's `provider/id:high` or Antigravity's
 `gemini-4-hydrogen-high`, takes no effort, so the field hides. Gemini CLI sets thinking only in its own settings file,
 which this plugin doesn't write. A custom command gets them as `{model}` and `{effort}`, typed in the two fields under
 it, `''` when unset. Each run's log line names the model and effort, or "default model" and "default effort".
