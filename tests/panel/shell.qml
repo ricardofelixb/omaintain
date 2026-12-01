@@ -72,6 +72,8 @@ ShellRoot {
         "the fork waits for settings queued behind the listing")
       expect(forks.agentFeedback, "Saved: review off", "Review shows success only after the save")
       expect(forks.review.enabled, false, "Review uses the confirmed setting without waiting for status")
+      expect(forks.review.agent, null, "the shared reviewer has no separate agent")
+      expect(forks.review.model, "sonnet", "the shared reviewer inherits the resolver's model")
       reset()
       forks.setSetting("merge", false)  // starts before the fork is switched on
       forks.setEnabled("owner/fork", true)
@@ -216,6 +218,30 @@ ShellRoot {
     function() {
       expect(calls().slice(since), ["models --json pi", "pi models answered", "models --json codex", "codex models answered"],
         "model discovery for distinct roles runs serially, without opening either tab")
+      forks.apply('{"state":"ok","forks":[],"review":{"enabled":true,"rounds":3,"agent":{"custom":"my-review","model":"old","effort":"low"},"model":"old","effort":"low","instructions":"user"}}', "")
+      gate("hold-review")
+      since = calls().length
+      forks.setTuning(true, "--model", "sonnet")
+      forks.setTuning(true, "--effort", "high")
+    },
+    function() {
+      expect(calls().slice(since), ["set-review --model sonnet", "set-review --effort high", "status --json"],
+        "save the model and effort before the held status refresh")
+      expect(forks.loading, true, "status has not answered yet")
+      const role = Model.tuningOf(forks.agent, forks.review, true)
+      expect([role.model, role.effort], ["sonnet", "high"], "show confirmed reviewer tuning before status answers")
+      expect(forks.review.instructions, "user", "keep Reset visible for user instructions")
+      since = calls().length
+      // The controls only send Default when the displayed choice is not already Default.
+      if (role.model) forks.setTuning(true, "--model", Model.DEFAULT)
+      if (role.effort) forks.setTuning(true, "--effort", Model.DEFAULT)
+      gate("release-review")
+    },
+    function() {
+      expect(calls().slice(since), ["set-review --model default", "set-review --effort default", "status --json"],
+        "selecting Default after confirmation sends both changes")
+      const role = Model.tuningOf(forks.agent, forks.review, true)
+      expect([role.model, role.effort], ["", ""], "show defaults after clearing reviewer tuning")
     },
   ]
   property int step: 0
@@ -274,7 +300,7 @@ ShellRoot {
   }
 
   Timer {
-    interval: 2500
+    interval: 2250
     running: true
     repeat: true
     triggeredOnStart: true
