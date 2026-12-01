@@ -50,16 +50,21 @@ each one, and fix it or say in your report why it is right. It runs only the rep
    files the merge touched.
 2. Push the merge to `sync/upstream` and mark the draft ready: `gh pr ready <number> -R <fork>`.
 3. Watch every check of the pushed head until each has finished (`gh pr checks <number> -R <fork> --watch`).
-4. Fix what the merge broke, with new commits on the branch. Never delete, skip or weaken a test to make a check pass.
+4. Fix every failing check, whoever broke it: the merge, the fork, an earlier change or upstream. Never delete, skip or
+   weaken a test to make a check pass.
 5. A check that failed for a reason of infrastructure (a runner lost, a download timed out) gets one rerun.
-6. A failure that also happens on upstream alone is upstream's: report it and don't fix it.
+6. Each fix of a failing check is its own focused commit on the branch, separate from the merge commit. A failure that
+   also happens on upstream alone is fixed like any other: the merge report's "also fails on upstream" mark goes in the
+   fix's commit message and is no reason to stop.
 7. The CLA check is exempt: it means nothing to a fork.
 8. Never merge the pull request and never enable auto-merge: the maintenance merges it when every check has passed.
 
 ## Stop rather than guess
 
-When a fork change can't be carried onto upstream's code without guessing what it should do, or a check fails for a
-reason the merge can't fix, stop without pushing anything and start your report with `BLOCKED:` and the reason.
+When a fork change can't be carried onto upstream's code without guessing what it should do, or fixing a failing check
+needs a decision that is the owner's to make (a choice of product or behavior), stop without pushing anything and start
+your report with `BLOCKED:` and the reason. A check that was already red before the merge, or is red on upstream too,
+is not such a reason: fix it.
 
 ## The report
 
@@ -67,4 +72,4 @@ End with a short report that has:
 
 - each conflict and how it was resolved;
 - each fork change that upstream now replaces, with the upstream commit;
-- each check you saw red and what you did about it.
+- each check you saw red, whether it also fails on upstream, and the commit that fixes it.

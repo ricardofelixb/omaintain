@@ -94,6 +94,9 @@ stops carrying.
 - Run builds and servers in a worktree or container, never in the checkout that serves the
   user's live app: building there changes what the user sees.
 - Failures on the known-flaky list in `docs/fork.md` get one rerun alone. If one passes alone,
-  report it and move on. A failure that also happens on plain upstream is upstream's: report it,
-  don't fix it in the fork.
+  report it and move on.
+- Fix every other failing check, whoever broke it: the merge, the fork, an earlier change or
+  upstream. A failure that also happens on plain upstream is fixed in the fork all the same, and
+  its commit message says it came from upstream. Each fix is its own focused commit, apart from
+  the merge commit, and never deletes, skips or weakens a test.
 - Fix a failing browser script by rerunning only that script, not the whole suite.

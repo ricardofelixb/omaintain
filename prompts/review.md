@@ -31,7 +31,11 @@ judge each one, and dig further with the commands below wherever the report does
 3. No fork change was dropped. Each change the report lists as dropped, and each hunk of `git diff <merge-base> <merge>^1`
    inside a conflict, is still in the merge, or upstream now does the same thing and the other agent's report names the
    upstream commit that does it.
-4. The repo's quick checks pass (its linters and fast tests): the report runs them in this worktree.
+4. The repo's quick checks pass (its linters and fast tests): the report runs them in this worktree. A check that also
+   fails on upstream is a finding like any other, as the other agent fixes every failing check, whoever broke it.
+5. Each fix of a failing check is a real fix. Those commits are part of what you review, also when the failure was
+   upstream's or older than the merge: each one fixes the cause in a commit of its own, and none deletes, skips or
+   weakens a test or switches a check off.
 
 ## The verdict
 
