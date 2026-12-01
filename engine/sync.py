@@ -188,6 +188,11 @@ class Job:
     def sync(self) -> None:
         base, theirs, mine = f"origin/{self.base}", f"upstream/{self.theirs}", f"origin/{BRANCH}"
         off = not self.settings["sync"]  # an open PR is still tended, but upstream's news aren't merged or opened
+        dismissed = seen.dismissed(self.fork.slug)
+        if dismissed and not self.force and self.rev(theirs) == dismissed:
+            return self.log("review dismissed; waiting for upstream to move")
+        if dismissed and not off and not self.dry:
+            seen.put(self.fork.slug, dismissed="")
         if off and self.force:
             self.log("sync is off; nothing merged from upstream")
         elif off and self.verbose:
@@ -902,12 +907,14 @@ class Report:
         return ""
 
 
-def clear_review(slug: str, say: Callable[[str], object]) -> None:
-    """Clear a stopped review before retrying it. The caller holds the run lock."""
+def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None:
+    """Clear a stopped review or allow a dismissed fork to retry. The caller holds the run lock."""
     with review.lock(slug, review.WAKE_WAIT) as free:
         if not free:
             raise Failed("the review loop is busy")
         state = review.load(slug)
+        if not state and not dismiss and seen.dismissed(slug):
+            return  # the draft and loop were already cleared; the forced sync overrides the dismissal
         if not state or state["phase"] != "needs-you":
             raise Failed("no stopped review loop")
         if state.get("run") and not review.finished(state["run"])[0]:
@@ -916,8 +923,11 @@ def clear_review(slug: str, say: Callable[[str], object]) -> None:
         os.makedirs(root, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
             job = Job(Fork(slug, state["facts"]["parent"]), work, False, say, lambda line: None)
-            if not job.close_review_draft(state):
+            if not job.close_review_draft(state) and not dismiss:
                 raise Failed(f"{BRANCH} is not the stopped loop's draft")
+        if dismiss:
+            # A new upstream head is due even when the old one was dismissed in an already serviced slot.
+            seen.put(slug, dismissed=state["facts"]["sha"], serviced="")
         report = Report(dry=False)
         last = report.data["forks"].get(slug)
         if isinstance(last, dict):

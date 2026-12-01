@@ -80,6 +80,11 @@ def note_serviced(slug: str, when: datetime.datetime) -> None:
     put(slug, serviced=when.isoformat())
 
 
+def dismissed(slug: str) -> str:
+    """The upstream head a stopped review was dismissed for, or '' if there is none."""
+    return load().get(slug, {}).get("dismissed", "")
+
+
 def put(slug: str, **said: str) -> None:
     with locked(path()):
         notes = load()
