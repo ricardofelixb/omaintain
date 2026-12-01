@@ -174,7 +174,8 @@ The agents leave nothing behind. Each run gets a temp folder of its own (`TMPDIR
 you dismissed or retried the loop, the clone, the review worktree, the prompts and the runs' files are removed; a loop
 that goes on keeps them, also when its fork is switched off. The last run's log and the verdict stay a week, and the
 panel still opens that log. Every scheduled run also removes what no loop holds: of a run that crashed, a fork switched
-off or removed. Switching a fork off does the same at once, or its agent's exit when that still runs.
+off or removed, and ends the loop of a fork switched off whose PR was closed or merged. Switching a fork off does the
+same at once, or after the run that is going, or at its agent's exit when that still runs.
 
 ## Recommended fork conventions
 

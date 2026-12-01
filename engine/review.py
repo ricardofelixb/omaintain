@@ -361,18 +361,24 @@ def end(slug: str) -> None:
 def sweep() -> None:
     """What agents left of the forks that have no loop here: after a crash, an update in the middle of a run, a fork
     switched off or removed. A loop keeps what it holds, also when its fork is switched off: it goes on from that.
+    No run steps that one, so its end is seen here: its PR closed or merged by hand, its fork gone from the config.
     Nothing is touched while an agent runs on this machine, or a step holds the fork."""
     try:
+        forks = {os.path.basename(agents.named(slug)): slug for slug in config.load()["forks"]}
+        on = config.enabled_slugs()
         with agent_slot() as free:
             for name in agents.leftovers() if free else ():
                 with lock(name) as mine:
-                    if mine and load(name) is None:
+                    state, slug = load(name) if mine else None, forks.get(name)
+                    if state and slug not in on and (slug is None or look(slug, state) is None):
+                        state = None
+                    if mine and state is None:
                         agents.forget(name)
-                        drop(name)  # one that can't be read
+                        drop(name)  # also one that can't be read
                         # no loop is left for a step that waited on this lock to act on, and none is made meanwhile:
                         # that takes the run lock, which this run holds
                         agents.remove(agents.named(name, ".lock"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, config.ConfigError):
         pass  # the next run sweeps
 
 

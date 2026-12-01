@@ -204,11 +204,23 @@ def switch(slug: str, on: bool) -> int:
     return 2
 
 
-def sweep() -> None:
-    """What the agents left that no loop holds, removed now; not while a run goes on, which sweeps for itself."""
-    with contextlib.suppress(schedule.Error), schedule.run_lock() as free:
+def sweep(wait: bool = False) -> None:
+    """What the agents left that no loop holds, removed now. A run that goes on swept at its start: this is done after
+    it, here when `wait`, else by a detached `schedule refresh`."""
+    with contextlib.suppress(schedule.Error, OSError), schedule.run_lock(wait) as free:
         if free:
             review.sweep()
+        else:
+            after_run()
+
+
+def after_run() -> None:
+    """A detached `schedule refresh`, which waits for the run that is going to end."""
+    subprocess.Popen(
+        [sys.executable, os.path.realpath(__file__), "schedule", "refresh"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def refuse(problem: str) -> int:
@@ -321,7 +333,7 @@ def step(slug: str) -> int:
     try:
         review.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
         if not config.enabled_slugs():
-            sweep()  # no run is to come: the wake of a run that outlived its fork's switch is the last to sweep
+            sweep(wait=True)  # no run is to come: the wake of a run that outlived its fork's switch is the last to sweep
     except (OSError, ValueError, config.ConfigError) as error:
         print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True)
         return 1
@@ -413,11 +425,7 @@ def refresh_schedule() -> None:
     try:
         with schedule.run_lock() as free:
             if not free:
-                subprocess.Popen(
-                    [sys.executable, os.path.realpath(__file__), "schedule", "refresh"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
+                after_run()
             elif config.enabled_slugs():
                 schedule.refresh()
     except config.ConfigError:
@@ -427,11 +435,14 @@ def refresh_schedule() -> None:
 
 
 def wait_and_refresh() -> int:
-    """`schedule refresh`: once no run is going, bring the installed copy and the units up to date."""
+    """`schedule refresh`: once no run is going, bring the installed copy and the units up to date; with no fork on,
+    and so no run to come, sweep what the agents left."""
     try:
         with schedule.run_lock(wait=True):
             if config.enabled_slugs():
                 schedule.refresh()
+            else:
+                review.sweep()
     except (schedule.Error, config.ConfigError) as error:
         print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
         return 1
