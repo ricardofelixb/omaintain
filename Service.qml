@@ -36,7 +36,6 @@ Item {
     property bool agentFailed: false
     readonly property bool agentSaving: (changing && changeTarget === "agent" && changeRunner === runner)
         || changeQueue.some(function(c) { return c.target === "agent" })
-    readonly property string agentFeedback: agentSaving ? "Saving…" : agentNote
     // "Recommended fork conventions": the runner's switch, as its listings say, and this machine's harnesses with
     // whose fork-maintenance skill each holds, as `skills` answered (null until it has).
     property bool conventions: false
@@ -72,6 +71,7 @@ Item {
     // Which control the change in flight came from, so that its answer shows beside it.
     property string changeTarget: ""
     property string changeRunner: ""
+    property var changeCommand: []
     // Changes asked for while another command runs, run in order after it: a model then an effort picked fast both land.
     property var changeQueue: []
     property bool changing: false  // from its start to its answer: `running` turns true only once the process starts
@@ -156,6 +156,10 @@ Item {
         settingFailed = false;
         dismissNoteTimer.stop();
         reviewActionNote = "";
+        agent = null;
+        review = null;
+        agentNote = "";
+        agentFailed = false;
         forgetListings();
         changeQueue = [];  // asked of the machine before
         switchQueue = [];
@@ -325,6 +329,7 @@ Item {
         const target = changeQueue[0].target;
         changeTarget = target;
         changeRunner = runner;
+        changeCommand = command;
         changing = true;
         changeQueue = changeQueue.slice(1);
         pending = ({ exit: null, out: null, err: null });
@@ -417,6 +422,22 @@ Item {
         change(["set-schedule", "--" + field, String(value)], "schedule");
     }
 
+    function agentSaveText(forReview) {
+        if (changing && changeTarget === "agent" && changeRunner === runner) {
+            const active = Model.agentSaveLabel(changeCommand, forReview);
+            if (active !== "")
+                return active;
+        }
+        for (const item of changeQueue) {
+            if (item.target !== "agent")
+                continue;
+            const queued = Model.agentSaveLabel(item.command, forReview);
+            if (queued !== "")
+                return queued;
+        }
+        return "";
+    }
+
     function setAgent(id) {
         change(["set-agent", id], "agent");
     }
@@ -449,8 +470,8 @@ Item {
         change([forReview ? "set-review" : "set-agent", flag, value === "" ? Model.DEFAULT : value], "agent");
     }
 
-    onAgentChanged: listRoles()
-    onReviewChanged: listRoles()
+    onAgentChanged: if (agent !== null) listRoles()
+    onReviewChanged: if (review !== null) listRoles()
 
     function forgetListings() {
         listings = ({});

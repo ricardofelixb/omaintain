@@ -44,6 +44,27 @@ function emptyText(state, loading) {
   return state === "ok" ? "You have no forks on GitHub yet." : ""
 }
 
+function settingsPlaceholder(tab, choosing, runnerName, state, loading, enabledCount, agentReady, message) {
+  if (tab === "machines") return ""
+  if (tab === "sync") return state === "ok" ? "" : emptyText(state, loading) || message
+  if (choosing) return "Switching machines…"
+  if (state === "" || (loading && state !== "ok")) return "Checking agents on " + runnerName + "…"
+  if (state !== "ok") return message
+  if (enabledCount === 0) return "Switch a fork on first."
+  return agentReady ? "" : "Checking agents on " + runnerName + "…"
+}
+
+function agentSaveLabel(command, forReview) {
+  var action = command[0], flag = command[1]
+  if (action === "set-conventions") return forReview ? "" : "Saving fork conventions…"
+  if (action !== (forReview ? "set-review" : "set-agent")) return ""
+  if (flag === "--model") return "Saving model…"
+  if (flag === "--effort") return "Saving effort…"
+  if (!forReview) return "Saving agent…"
+  if (flag === "--agent" || flag === "--custom") return "Saving reviewer…"
+  return "Saving review settings…"
+}
+
 // Engine text is untrusted: a link opens only when it is on github.com and holds nothing a shell or a browser
 // could take for more than a path.
 function safeUrl(url) {

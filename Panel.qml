@@ -371,6 +371,10 @@ Panel {
     id: view
     property bool flipped: false
     property string tab: "sync"
+    readonly property bool roleTab: tab === "agent" || tab === "review"
+    readonly property bool rolesReady: forks.choosing === "" && forks.status === "ok"
+      && forks.enabledCount > 0 && forks.agent !== null
+      && (tab !== "review" || forks.review !== null)
 
     function show() {
       backFlick.contentY = 0
@@ -850,12 +854,17 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              visible: view.tab !== "machines"
-                && (forks.status !== "ok" || (view.tab !== "sync" && (forks.enabledCount === 0 || forks.agent === null)))
+              readonly property bool failed: view.roleTab && forks.choosing === ""
+                && (forks.unreachable || (!view.rolesReady && forks.error !== ""))
+              visible: text !== ""
               width: parent.width
-              text: forks.status !== "ok" ? Model.emptyText(forks.status, forks.loading) || forks.message
-                : forks.enabledCount === 0 ? "Switch a fork on first." : "Reading the settings…"
-              color: root.dim
+              text: {
+                if (failed) return forks.unreachable ? "Can't reach " + forks.runnerName + "." : forks.error
+                if (view.roleTab && view.rolesReady) return forks.agentSaveText(view.tab === "review")
+                return Model.settingsPlaceholder(view.tab, forks.choosing, forks.runnerName, forks.status,
+                  forks.loading, forks.enabledCount, view.rolesReady, forks.message)
+              }
+              color: failed ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
@@ -1016,7 +1025,7 @@ Panel {
 
             Column {
               id: agentSection
-              visible: view.tab === "agent" && forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null
+              visible: view.tab === "agent" && view.rolesReady
               width: parent.width
               spacing: Style.space(6)
 
@@ -1077,8 +1086,8 @@ Panel {
                 textFormat: Text.PlainText
                 visible: text !== ""
                 width: agentSection.width
-                text: forks.agentFeedback
-                color: !forks.agentSaving && forks.agentFailed ? root.urgent : root.dim
+                text: forks.agentSaving ? "" : forks.agentNote
+                color: forks.agentFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
@@ -1087,7 +1096,7 @@ Panel {
 
             Column {
               id: reviewTab
-              visible: view.tab === "review" && forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null
+              visible: view.tab === "review" && view.rolesReady
               width: parent.width
               spacing: Style.space(6)
 
@@ -1170,8 +1179,8 @@ Panel {
                 textFormat: Text.PlainText
                 visible: text !== ""
                 width: reviewTab.width
-                text: forks.agentFeedback
-                color: !forks.agentSaving && forks.agentFailed ? root.urgent : root.dim
+                text: forks.agentSaving ? "" : forks.agentNote
+                color: forks.agentFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.WordWrap
