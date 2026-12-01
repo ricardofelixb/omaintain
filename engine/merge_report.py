@@ -121,12 +121,25 @@ def meet(one: Tuple[int, int], other: Tuple[int, int]) -> bool:
     return first < end and begin < last if first < last and begin < end else first <= end and begin <= last
 
 
+def lands(changes: List[Tuple[int, int, int, List[str], List[str]]], at: int) -> int:
+    """The line of the new file that line `at` of the old one became, or 0 when one of the changes removed it."""
+    moved = 0
+    for start, count, _, _, added in changes:
+        first, last = span(start, count)
+        if first <= at < last:
+            return 0
+        moved += len(added) - count if at >= last else 0
+    return at + moved
+
+
 def dropped(repo: str, base: str, fork: str, upstream: str, head: str) -> List[Dict[str, Any]]:
     """The fork's own changes (merge base to the fork's side) that HEAD no longer holds though upstream left their
     lines alone: of the lines the fork added, those the way from the fork's file to HEAD's removes, else of the lines
-    the fork removed, those HEAD's file has more often than a merge of the two sides would (as often as the fork's,
-    and once more for each time upstream added the same line, a `}` say, anywhere). Where upstream changed the same
-    lines the two sides conflicted, which `conflicts` reports."""
+    the fork removed, those back in HEAD. A removed line is back when the way from the base's file to HEAD's keeps it
+    and the way from the fork's file to HEAD's adds that very line (so the fork only moving it doesn't count), or when
+    HEAD's file has it more often than a merge of the two sides would (as often as the fork's, and once more for each
+    time upstream added the same line, a `}` say, anywhere), which finds one that is back some lines away. Where
+    upstream changed the same lines the two sides conflicted, which `conflicts` reports."""
     def names(*revs: str) -> List[str]:
         return list(filter(None, git(repo, "diff", "--name-only", "-z", "--no-renames", *revs)[1].split("\0")))
 
@@ -135,12 +148,15 @@ def dropped(repo: str, base: str, fork: str, upstream: str, head: str) -> List[D
     for file in own and names(fork, head, "--", *own):  # a file HEAD has as the fork had it lost nothing
         theirs = [span(start, count) for start, count, _, _, _ in hunks(repo, base, upstream, file)]
         was, ours, plain, result = (collections.Counter(lines_at(repo, at, file)) for at in (base, fork, upstream, head))
-        lost = {at + n for at, count, _, _, _ in hunks(repo, fork, head, file) for n in range(count)}  # of the fork's file
+        since, ahead = hunks(repo, base, head, file), hunks(repo, fork, head, file)
+        lost = {at + n for at, count, _, _, _ in ahead for n in range(count)}  # of the fork's file
+        new = {at + n for _, _, at, _, added in ahead for n in range(len(added))}  # of HEAD's
         for start, count, line, removed, added in hunks(repo, base, fork, file):
             if any(meet(span(start, count), place) for place in theirs):
                 continue
             gone = [n for n in range(len(added)) if line + n in lost and added[n].strip()]
-            back = [] if gone else [text for text in removed if text.strip() and result[text] > ours[text] + plain[text] - was[text]]
+            more = {text for text in removed if result[text] > ours[text] + plain[text] - was[text]}
+            back = [] if gone else [text for n, text in enumerate(removed) if text.strip() and (lands(since, start + n) in new or text in more)]
             lines, kind, where = ([added[n] for n in gone], "added", line + gone[0]) if gone else (back, "removed", line)
             if lines:
                 found.append({"file": file, "line": where, "kind": kind, "count": len(lines), "lines": lines[:HUNK_LINES]})
