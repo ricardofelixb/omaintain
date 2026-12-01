@@ -405,7 +405,7 @@ class Job:
             return True
         if state["phase"] == "needs-you":
             self.loop_said = True
-            self.warn(f"the review of the agent's merge needs you: {review.words(state)}")
+            self.warn(review.WARNING + review.words(state))
         return False
 
     def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
@@ -521,10 +521,12 @@ class Job:
             raise Failed(f"push of {BRANCH} failed (exit {code}): {github.last(out)}")
         self.log(f"{BRANCH} was pushed by another machine")
 
-    def prs(self) -> List[PR]:
-        """The open sync PRs: from this repo's own branch, into its default branch."""
+    def prs(self, all_bases: bool = False) -> List[PR]:
+        """The open PRs from this repo's own sync branch, normally into its default branch."""
         fields = "number,headRefOid,title,baseRefName,isCrossRepository,url,isDraft"
         code, out = github.gh(self.fork.slug, "pr", "list", "--state", "open", "--head", BRANCH, "--json", fields, json_out=True)
+        if code:
+            raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}")
         try:
             return [
                 PR(
@@ -535,10 +537,39 @@ class Job:
                     bool(pr.get("isDraft")),
                 )
                 for pr in json.loads(out)
-                if not pr.get("isCrossRepository") and pr.get("baseRefName", self.base) == self.base
+                if not pr.get("isCrossRepository") and (all_bases or pr.get("baseRefName", self.base) == self.base)
             ]
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
+
+    def close_review_draft(self, state: Dict[str, Any]) -> bool:
+        """Remove only this loop's draft and branch. False when another PR or branch is in the way."""
+        slug, ref = self.fork.slug, f"refs/heads/{BRANCH}"
+        self.must("init", "-q")
+        self.must("remote", "add", "origin", github.remote_url(slug))
+        self.base = self.default_of("origin")
+        self.must("fetch", "-q", "--no-tags", "origin")
+        tip = self.rev(f"origin/{BRANCH}")
+        listed = self.prs(all_bases=True)
+        if listed:
+            pr = listed[0]
+            if len(listed) != 1 or pr.number != state["facts"].get("pr") or not pr.draft or pr.head != tip:
+                return False
+            found = self.review_claim(tip)
+            if not found or found[0] != state["claim"]:
+                return False
+            state["closingHead"] = tip  # a second try can finish the deletion if only the close took
+            review.save(slug, state)
+            code, out = github.gh(slug, "pr", "close", str(pr.number))
+            if code:
+                raise Failed(f"closing sync PR #{pr.number} failed (exit {code}): {github.last(out)}")
+            self.log(f"closed sync PR #{pr.number}")
+        if not tip:
+            return True
+        if tip != state.get("closingHead"):
+            return False
+        self.must("push", "-q", f"--force-with-lease={ref}:{tip}", "origin", f":{ref}")
+        return True
 
     def open_pr(self, news: int, draft: bool = False) -> None:
         if self.prs():
@@ -869,6 +900,34 @@ class Report:
         except OSError as error:
             return str(error)
         return ""
+
+
+def clear_review(slug: str, say: Callable[[str], object]) -> None:
+    """Clear a stopped review before retrying it. The caller holds the run lock."""
+    with review.lock(slug, review.WAKE_WAIT) as free:
+        if not free:
+            raise Failed("the review loop is busy")
+        state = review.load(slug)
+        if not state or state["phase"] != "needs-you":
+            raise Failed("no stopped review loop")
+        if state.get("run") and not review.finished(state["run"])[0]:
+            raise Failed("the agent is still running")
+        root = config.work_dir()
+        os.makedirs(root, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
+            job = Job(Fork(slug, state["facts"]["parent"]), work, False, say, lambda line: None)
+            if not job.close_review_draft(state):
+                raise Failed(f"{BRANCH} is not the stopped loop's draft")
+        report = Report(dry=False)
+        last = report.data["forks"].get(slug)
+        if isinstance(last, dict):
+            last["agent"] = None
+            last["warnings"] = [line for line in last.get("warnings") or [] if not str(line).startswith(review.WARNING)]
+            error = report.save(done=True)
+            if error:
+                raise Failed(f"can't write the report: {error}")
+        review.remove_review(slug)
+        review.drop(slug)
 
 
 def run_forks(

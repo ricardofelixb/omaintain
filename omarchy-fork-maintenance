@@ -53,7 +53,7 @@ import json
 import os
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
@@ -107,6 +107,7 @@ def parser() -> argparse.ArgumentParser:
     reviewing.add_argument("--custom", metavar="COMMAND", help="a command that starts the reviewer")
     tuning(reviewing)
     commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
+    commands.add_parser("retry", allow_abbrev=False, help="restart a stopped review loop").add_argument("slug")
     skills_ = commands.add_parser("skills", allow_abbrev=False, help="the fork-maintenance skill in this machine's harnesses")
     skills_.add_argument("action", choices=("install", "remove", "status"))
     skills_.add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -413,17 +414,35 @@ def wait_and_refresh() -> int:
     return 0
 
 
-def run(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
+def with_run_lock(task: Callable[[], int]) -> int:
     """One run at a time on this machine: a run that finds another going says so and leaves it be."""
     try:
         with schedule.run_lock() as free:
             if not free:
                 print("another run is going", flush=True)
                 return 0
-            return tend(dry, only, now, verbose)
+            return task()
     except schedule.Error as error:
         print(f"WARN {github.redact(str(error))}", flush=True)
         return 1
+
+
+def run(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
+    return with_run_lock(lambda: tend(dry, only, now, verbose))
+
+
+def retry(slug: str) -> int:
+    def task() -> int:
+        try:
+            if slug not in config.enabled_slugs():
+                raise sync.Failed("not switched on")
+            sync.clear_review(slug, lambda line: print(line, flush=True))
+        except (config.ConfigError, sync.Failed, OSError) as error:
+            print(f"WARN {github.redact(f'{slug}: {error}')}", flush=True)
+            return 1
+        return tend(False, slug, True)
+
+    return with_run_lock(task)
 
 
 def show_status(as_json: bool) -> int:
@@ -607,7 +626,7 @@ def choose_runner(action: str, target: str) -> int:
 
 
 FORWARDED = ("forks", "enable", "disable", "set", "set-schedule", "set-agent", "set-conventions", "set-review", "agents", "status", "run",
-             "instructions", "models", "updates")
+             "instructions", "models", "updates", "retry")
 
 
 def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
@@ -635,7 +654,8 @@ def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]
             return 1  # not 2, which says the runner is unreachable
     if args.command == "instructions" and args.action == "put":
         data = sys.stdin.buffer.read()
-    return runner.forward(target, argv, data, detach=args.command == "run" and args.now)
+    detach = args.command == "retry" or (args.command == "run" and args.now)
+    return runner.forward(target, argv, data, detach=detach)
 
 
 def main(argv: List[str]) -> int:
@@ -658,6 +678,8 @@ def main(argv: List[str]) -> int:
         return list_forks(args.json)
     if args.command == "run":
         return run(args.dry_run, args.fork, args.now, args.verbose)
+    if args.command == "retry":
+        return retry(args.slug)
     if args.command == "set":
         return choose(args.words)
     if args.command == "set-schedule":

@@ -23,7 +23,6 @@ STUCK = re.compile(r"^upstream sync conflicts in .*: the agent didn't resolve th
 NO_AGENT = re.compile(r"^upstream sync conflicts in .*: no agent is installed")
 BY_HAND = re.compile(r"^upstream sync conflicts in .*: resolve them by hand")  # the fork's agent is off
 CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning the PR's live checks say better
-REVIEW_WARNING = re.compile(r"^the review of the agent's merge needs you")  # a run's warning the loop says better
 
 
 def behind(slug: str, branch: str, parent: str, theirs: Optional[str] = None) -> Optional[int]:
@@ -184,9 +183,9 @@ def needs_you(
     if pr and pr["checks"] == "failed":
         found.append({"kind": "checks-failed", "text": f"sync PR #{pr['number']} checks failed: {', '.join(pr['failed'])}"})
     if loop and loop["phase"] == "needs-you":
-        found.append({"kind": "review", "text": f"the review of the agent's merge needs you: {loop['reason']}"})
+        found.append({"kind": "review", "text": review.WARNING + loop["reason"]})
     for warning in last["warnings"] if last else []:
-        if loop and REVIEW_WARNING.match(warning):
+        if loop and warning.startswith(review.WARNING):
             continue
         if pr is None or not CHECKS_FAILED.match(warning):
             kinds = ((STUCK, "agent-stuck"), (NO_AGENT, "no-agent"), (BY_HAND, "conflict"))

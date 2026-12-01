@@ -28,6 +28,7 @@ CONVENTIONS = (
     "The fork keeps a `docs/fork.md` inventory: every entry on the default branch must still be present after the "
     "merge and still true; a hook or fork-owned file that disappeared is a finding."
 )
+WARNING = "the review of the agent's merge needs you: "
 REASONS = {
     "cap": "the reviewer still had findings after {rounds} rounds",
     "no-verdict": "the reviewer gave no verdict",
@@ -381,7 +382,7 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     log, done = run_files(slug, role, round_)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(done)
-    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{int(time.time())}")
+    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
     found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit)
     remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
