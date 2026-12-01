@@ -476,9 +476,12 @@ class Job:
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
                     unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
-                    tmp = agents.tmp_dir(slug)  # nothing wakes at this run's exit: its command clears it
-                    cmd = agents.clearing(agents.command(preset, prompt_path, facts), tmp)
-                    review.remember_agent(agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp))
+                    tmp, done = agents.tmp_dir(slug), agents.named(slug, ".done")
+                    # no loop wakes at this run's exit: its command clears the temp folder, and the wake sweeps the rest
+                    # when no run is to come
+                    cmd = review.wrap(agents.clearing(agents.command(preset, prompt_path, facts), tmp), done, slug)
+                    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp)
+                    review.remember_agent({**found, "done": done})
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
             except (agents.Error, OSError, ValueError) as error:

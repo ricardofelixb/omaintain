@@ -172,9 +172,9 @@ Each run writes its own log, `agents/<owner>-<name>.<resolver|reviewer>-<round>.
 The agents leave nothing behind. Each run gets a temp folder of its own (`TMPDIR`, `TMP` and `TEMP` point at
 `agents/.tmp-<owner>-<name>`), removed when the run ends. Once the sync PR merged or was closed, its branch is gone, or
 you dismissed or retried the loop, the clone, the review worktree, the prompts and the runs' files are removed; a loop
-that needs you keeps them, also when its fork is switched off. The last run's log and the verdict stay a week, and the
+that goes on keeps them, also when its fork is switched off. The last run's log and the verdict stay a week, and the
 panel still opens that log. Every scheduled run also removes what no loop holds: of a run that crashed, a fork switched
-off or removed. Switching a fork off does the same at once.
+off or removed. Switching a fork off does the same at once, or its agent's exit when that still runs.
 
 ## Recommended fork conventions
 

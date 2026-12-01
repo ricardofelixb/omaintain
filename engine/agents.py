@@ -82,7 +82,7 @@ SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read once their loop is over
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
-    r"\.(review|log|prompt\.md|review\.prompt\.md|verdict\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
+    r"\.(review|log|done|prompt\.md|review\.prompt\.md|verdict\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
 TMP = ".tmp-"  # before <owner>-<name>: a run's temp folder, a name no fork's clone or file has
 LOOP = (".lock", ".loop.json")  # the review loop's own: review drops its state, and its sweep the lock
@@ -662,7 +662,7 @@ def tmp_dir(slug: str) -> str:
 
 
 def clearing(cmd: str, tmp: str) -> str:
-    """The command of a run whose exit wakes nothing, then its temp folder gone; its exit code stays."""
+    """The command of a run no loop removes the temp folder of, then that folder gone; its exit code stays."""
     return f"(\n{cmd}\n); code=$?; rm -rf -- {shlex.quote(tmp)}; exit $code"
 
 
