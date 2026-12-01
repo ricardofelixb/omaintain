@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from engine import config, github, skills
@@ -79,6 +80,11 @@ REVIEW_PLACEHOLDERS = PLACEHOLDERS + ("verdict", "sha")  # the reviewer's: its v
 PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}")  # ${NAME} is the shell's
 SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
+KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read once their loop is over
+LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
+    r"\.(review|tmp|log|prompt\.md|review\.prompt\.md|verdict\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
+)
+LOOP = (".lock", ".loop.json")  # the review loop's own, which it removes itself
 # Told to the resolver when a second agent reviews its merge: the engine readies the PR once the review is clean.
 NO_READY = (
     "A second agent reviews your merge after you exit. Leave the PR a draft; do not run `gh pr ready`, whatever the "
@@ -649,6 +655,48 @@ def checkout_path(slug: str) -> str:
     return named(slug)
 
 
+def tmp_dir(slug: str) -> str:
+    """The temp folder of the fork's run: made empty when a run starts, removed once it ended."""
+    return named(slug, ".tmp")
+
+
+def leftovers() -> Dict[str, List[str]]:
+    """What is in the agents folder, by the <owner>-<name> it is of; not the machine's own record of its agent."""
+    found: Dict[str, List[str]] = {}
+    with contextlib.suppress(FileNotFoundError):
+        for name in sorted(os.listdir(agents_dir())):
+            if not name.startswith("."):
+                found.setdefault(LEFT.sub("", name), []).append(os.path.join(agents_dir(), name))
+    return found
+
+
+def remove(path: str) -> None:
+    """The file or folder, gone; nothing when it isn't there."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+def forget(slug: str, keep: float = KEPT) -> None:
+    """What the fork's agents left is removed: the clone with its worktrees, the temp folder and each run's files.
+    The last run's log and the verdict stay until `keep` seconds after they were written, to be read. The caller
+    knows that no agent runs there; a second call, or one with nothing there, does nothing."""
+
+    def written(path: str) -> float:
+        with contextlib.suppress(OSError):
+            return os.path.getmtime(path)
+        return 0.0  # gone since it was listed
+
+    paths = [path for path in leftovers().get(slug.replace("/", "-"), []) if not path.endswith(LOOP)]
+    logs = [path for path in paths if path.endswith(".log")]
+    last = max(logs, key=written, default="")
+    for path in paths:
+        if not ((path == last or path.endswith(".verdict.md")) and time.time() - written(path) < keep):
+            remove(path)
+
+
 def checkout(slug: str, parent: str, theirs: str, branch: str, claim: str, env: Optional[Dict[str, str]] = None) -> str:
     """The agent's own clone of the fork, made anew: `branch` at the claim, the parent as `upstream` with its default
     branch fetched, and the gh credential helper in its config. Returns where it is."""
@@ -661,7 +709,7 @@ def checkout(slug: str, parent: str, theirs: str, branch: str, claim: str, env: 
         return out
 
     try:
-        shutil.rmtree(path, ignore_errors=True)
+        forget(slug, keep=0)  # nothing of an earlier claim's agents, their logs included
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     except OSError as error:
         raise Error(f"can't make {path}: {error}") from None
@@ -683,14 +731,20 @@ def private(path: str, mode: int = 0o600) -> None:
 
 
 def start(
-    cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = ""
-) -> Dict[str, Any]:
+    cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = "",
+    tmp: str = "",
+) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
-    systemd as a unit of its own, named `unit` when given; otherwise in a session of its own. Returns how to tell it
-    still runs: {"unit": name} or {"pid": pid}."""
+    systemd as a unit of its own, named `unit` when given; otherwise in a session of its own. `tmp` is made its temp
+    folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
+    {"unit": name} or {"pid": pid}."""
     argv = [login_shell(), "-lc", cmd]
     try:
         private(log)
+        if tmp:
+            remove(tmp)
+            os.makedirs(tmp, mode=0o700)
+            env = {**env, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
         if os.environ.get("INVOCATION_ID") and shutil.which("systemd-run"):
             # a bare --setenv=NAME takes its value from the environment of systemd-run, which is `env`: no secret is
             # on a command line; the user manager's own CI, which `env -u` removes, never reaches the agent
