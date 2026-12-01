@@ -404,6 +404,20 @@ Item {
         change(["set", name, on ? "on" : "off"], "setting");
     }
 
+    // A fork's own switch flips at once too; the status read after its save has what the engine kept.
+    function setForkSetting(slug, row, on) {
+        savedForks = savedForks.map(function(fork) {
+            const flipped = {};
+            flipped[row.key] = on;
+            return fork.slug === slug ? Object.assign({}, fork, flipped) : fork;
+        });
+        change(["set", slug, row.name, on ? "on" : "off"], "fork");
+    }
+
+    function setCheckCommand(slug, command) {
+        change(["set", slug, "check-command", command.trim() === "" ? "none" : command.trim()], "fork");
+    }
+
     // An empty command runs nothing after an update.
     function setUpdateCommand(slug, command) {
         change(["set", slug, "update-command", command.trim() === "" ? "none" : command.trim()], "fork");

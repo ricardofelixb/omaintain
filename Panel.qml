@@ -674,7 +674,32 @@ Panel {
                   }
                 }
 
-                // The fork's strip: its sync PR, a sync now, its copies and what runs after an update.
+                RowLayout {
+                  visible: Model.checkText(forkRow.fork) !== ""
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: Model.checkText(forkRow.fork)
+                    color: forkRow.fork.check && forkRow.fork.check.state === "failed" ? root.urgent : root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+
+                  Button {
+                    visible: Model.checkLog(forkRow.fork) !== ""
+                    text: "Open log"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    onClicked: forks.openLog(Model.checkLog(forkRow.fork))
+                  }
+                }
+
+                // The fork's strip: its sync PR, a sync now, its copies, what runs after an update and its own settings.
                 Loader {
                   active: forkRow.expanded
                   visible: active
@@ -762,6 +787,32 @@ Panel {
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                       onEditingFinished: if (text.trim() !== saved) forks.setUpdateCommand(forkRow.modelData, text)
+                    }
+
+                    Repeater {
+                      model: Model.forkSettingRows(forkRow.fork)
+
+                      SettingRow {
+                        required property var modelData
+                        owner: root
+                        Layout.fillWidth: true
+                        title: modelData.title
+                        subtitle: modelData.subtitle
+                        checked: modelData.on
+                        onFlipped: forks.setForkSetting(forkRow.modelData, modelData, !modelData.on)
+                      }
+                    }
+
+                    TextField {
+                      readonly property string saved: String(forkRow.fork.checkCommand || "")
+                      visible: forkRow.fork.localChecks === true
+                      Layout.fillWidth: true
+                      text: saved
+                      placeholderText: "The check command, e.g. make test"
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      onEditingFinished: if (text.trim() !== saved) forks.setCheckCommand(forkRow.modelData, text)
                     }
 
                     Text {

@@ -35,13 +35,13 @@ case "$*" in
     echo "merge saved" >> "$PANEL_TEST_CALLS"
     echo '{"settings": {"sync": false, "merge": false}}'
     ;;
-  "set tags off")
+  "set agent off")
     sleep 0.3
-    if [[ $(grep -xc 'set tags off' "$PANEL_TEST_CALLS") == 1 ]]; then
+    if [[ $(grep -xc 'set agent off' "$PANEL_TEST_CALLS") == 1 ]]; then
       echo "the runner vps is unreachable" >&2
       exit 1
     fi
-    echo '{"settings": {"sync": false, "merge": false, "tags": false}}'
+    echo '{"settings": {"sync": false, "merge": false, "agent": false}}'
     ;;
   "enable owner/first") sleep 0.3; echo '{}' ;;
   "enable owner/pending") sleep 0.3; echo "enable saved" >> "$PANEL_TEST_CALLS"; listing ;;
