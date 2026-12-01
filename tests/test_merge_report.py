@@ -4,6 +4,8 @@ one conflict by hand, took upstream's side whole for another, dropped one fork c
 # pyright: basic
 
 import collections
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -161,6 +163,41 @@ class MergeReport(unittest.TestCase):
             merge_report.build(repo)
         self.assertFalse(os.path.exists(seen[0]))
         self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def said(self, *argv):
+        """(exit code, stdout, stderr) of the command, run in the checkout as an agent runs it."""
+        out, err, was = io.StringIO(), io.StringIO(), os.getcwd()
+        os.chdir(self.repo)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = load_entry().main(["merge-report", *argv])
+        finally:
+            os.chdir(was)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_command_prints_the_report_for_people_and_as_json(self):
+        self.fork()
+        code, text, _ = self.said()
+        self.assertEqual(code, 0)  # the report was made; what it flags is for the agent to judge
+        for part in (
+            f"merge {self.merge[:12]}", "1 commit after the merge", "hand.txt: resolved by hand", "+two fork and upstream",
+            "whole.txt: EQUALS UPSTREAM'S SIDE WHOLE", "dropped.txt:2", "+two fork", "Checks (from docs/fork.md",
+            "FAIL  sh checks/both.sh (exit 1): also fails on upstream", "both is broken", "FAIL  sh checks/new.sh (exit 1): new",
+            "pass  sh checks/pass.sh",
+        ):  # fmt: skip
+            self.assertIn(part, text)
+        code, text, _ = self.said("--json", "--merge", self.merge)
+        report = json.loads(text)
+        self.assertEqual((code, report["merge"], len(report["conflicts"]), len(report["dropped"])), (0, self.merge, 2, 1))
+        self.assertIn("pass  sh checks/pass.sh (remembered)", self.said()[1])
+
+    def test_the_command_refuses_a_checkout_without_a_merge(self):
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.commit("base", {"a.txt": "x\n"})
+        code, out, err = self.said()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("HEAD has no merge commit", err)
 
 
 if __name__ == "__main__":
