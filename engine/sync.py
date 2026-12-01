@@ -550,9 +550,9 @@ class Job:
     def close_review_draft(self, state: Dict[str, Any]) -> bool:
         """Remove only this loop's draft and branch. False when another PR or branch is in the way."""
         slug, ref = self.fork.slug, f"refs/heads/{BRANCH}"
+        self.base = state["facts"]["base"]
         self.must("init", "-q")
         self.must("remote", "add", "origin", github.remote_url(slug))
-        self.base = self.default_of("origin")
         self.must("fetch", "-q", "--no-tags", "origin")
         tip = self.rev(f"origin/{BRANCH}")
         listed = self.prs(all_bases=True)
