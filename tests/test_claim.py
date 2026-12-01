@@ -694,6 +694,35 @@ class ReviewClaim(ClaimCase):
                 self.assertEqual((self.loop()["phase"], self.loop()["round"]), ("resolving", 1))
                 self.assertTrue(self.run_forks())  # stops again without pushing
 
+    def test_retry_replaces_the_branch_when_the_draft_was_closed(self):
+        old = self.reviewing()
+        self.assertTrue(self.run_forks())  # the reviewer stopped without a verdict
+        self.assertEqual(self.loop()["phase"], "needs-you")
+        self.gh.prs.clear()  # the user closed the PR but kept the branch
+        code, out = self.loop_action("retry")
+        self.assertEqual(code, 0, out)
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("resolving", 1, 3))
+        self.assertEqual([(pr["number"], pr["draft"]) for pr in self.gh.prs], [(2, True)])
+        self.assertNotEqual(self.tip("sync/upstream"), old)
+        self.assertEqual(self.git("rev-parse", "sync/upstream^", cwd=self.origin), self.tip("main"))
+
+    def test_dismiss_deletes_the_claim_branch_when_the_draft_was_closed(self):
+        self.stop_without_push()
+        self.gh.prs.clear()
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.loop(), self.has_branch("sync/upstream"), len(self.spawned)), (None, False, 1))
+
+    def test_retry_keeps_an_unrecognized_push_after_the_draft_was_closed(self):
+        self.stop_without_push()
+        self.gh.prs.clear()
+        head = self.commit_to(self.origin, "note", "a manual edit\n", branch="sync/upstream")
+        code, out = self.loop_action("retry")
+        self.assertEqual(code, 1, out)
+        self.assertIn("is not the stopped loop's draft", out)
+        self.assertEqual((self.tip("sync/upstream"), self.loop()["phase"], len(self.spawned)), (head, "needs-you", 1))
+
     def dismiss_readied_pr(self):
         self.stop_without_push()
         self.gh.prs[0]["draft"] = False
