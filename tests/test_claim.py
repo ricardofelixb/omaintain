@@ -705,6 +705,13 @@ class ReviewClaim(ClaimCase):
         self.assertIsNone(self.loop())
         self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
 
+    def test_dismiss_does_not_depend_on_the_current_default_branch(self):
+        self.stop_without_push()
+        self.git("symbolic-ref", "HEAD", "refs/heads/unavailable", cwd=self.origin)
+        code, out = self.loop_action("dismiss")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.loop(), self.gh.prs, self.has_branch("sync/upstream")), (None, [], False))
+
     def test_loop_actions_leave_everything_alone_while_a_run_holds_the_lock(self):
         self.stop_without_push()
         before = (self.refs(), self.loop(), self.report(), len(self.gh.calls))
