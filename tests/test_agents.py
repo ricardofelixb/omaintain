@@ -249,6 +249,15 @@ class Agents(SyncCase):
         agents.forget("me/app")  # a week on, nobody reads them any more
         self.assertEqual((self.left(), agents.last_log("me/app")), (kept, ""))
 
+    def test_a_clone_named_as_a_loops_own_file_is_forgotten_and_that_loops_files_stay(self):
+        root = Path(agents.agents_dir())
+        for slug in ("me/app.lock", "me/app.loop.json"):
+            (Path(agents.checkout_path(slug)) / ".git").mkdir(parents=True)
+            for own in agents.LOOP:
+                Path(agents.named(slug, own)).write_text("x")
+            agents.forget(slug, keep=0)
+        self.assertEqual(self.left(), ["me-app.lock.lock", "me-app.lock.loop.json", "me-app.loop.json.lock", "me-app.loop.json.loop.json"])
+
     def test_a_clone_is_its_forks_whatever_its_name_ends_in(self):
         root = Path(agents.agents_dir())
         clones = ["me-app.log", "me-app.review", "me-app.tmp"]  # of me/app.log, me/app.review and me/app.tmp
