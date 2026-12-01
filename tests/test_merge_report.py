@@ -86,6 +86,15 @@ class MergeReport(unittest.TestCase):
         self.assertIn("+two fork and upstream", conflicts["hand.txt"]["diff"])
         self.assertEqual(conflicts["whole.txt"]["whole"], "upstream")
 
+    def test_a_fork_change_the_result_lost_is_a_candidate_and_one_it_kept_is_not(self):
+        report = merge_report.build(self.fork())
+        self.assertEqual([(d["file"], d["line"], d["lines"]) for d in report["dropped"]], [("dropped.txt", 2, ["two fork"])])
+        self.commit("fix: carry the fork's line", {"dropped.txt": numbered({2: "two fork", 20: "twenty upstream"})})
+        self.assertEqual(merge_report.build(str(self.repo))["dropped"], [])  # a fix after the merge restored it
+        os.unlink(self.repo / "fork-only.txt")
+        self.commit("fix: tidy", {})
+        self.assertEqual([(d["file"], d["line"]) for d in merge_report.build(str(self.repo))["dropped"]], [("fork-only.txt", 1)])
+
 
 if __name__ == "__main__":
     unittest.main()
