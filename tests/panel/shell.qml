@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import "Model.js" as Model
 
 // Changes picked faster than the engine answers: tests/run.sh runs this with quickshell, beside a copy of Service.qml
 // whose engine is tests/panel/helper. It prints "panel: ok" or what went wrong.
@@ -134,6 +135,25 @@ ShellRoot {
     },
     function() {
       expect(calls().slice(since), ["run --fork owner/pending --now", "status --json"], "sync now works after the retry")
+      const fork = {slug: "owner/pending", enabled: true, review: {phase: "needs-you"}, needsYou: [
+        {kind: "checks", text: "checks failed"}, {kind: "review", text: "review stopped"}
+      ]}
+      expect(Model.needsRows([fork]).map(function(row) { return row.stoppedReview }), [false, true],
+        "offer the actions only on the stopped review warning")
+      forks.savedForks = [fork]
+      since = calls().length
+      forks.actOnReview("retry", fork.slug)
+      forks.actOnReview("dismiss", fork.slug)  // can't start a second command yet
+    },
+    function() {
+      expect(calls().slice(since), ["retry owner/pending", "status --json"], "retry addresses the fork and refreshes")
+      forks.savedForks = [{slug: "owner/pending", enabled: true, review: {phase: "needs-you"}}]
+      since = calls().length
+      forks.actOnReview("dismiss", "owner/pending")
+    },
+    function() {
+      expect(calls().slice(since), ["dismiss owner/pending", "status --json"], "dismiss addresses the fork and refreshes")
+      expect(forks.canManageReview("owner/pending"), false, "no actions once the stopped review is gone")
     },
   ]
   property int step: 0
