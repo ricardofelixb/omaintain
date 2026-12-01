@@ -84,7 +84,7 @@ KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read o
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
     r"\.(review|tmp|log|prompt\.md|review\.prompt\.md|verdict\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
-LOOP = (".lock", ".loop.json")  # the review loop's own, which it removes itself
+LOOP = (".lock", ".loop.json")  # the review loop's own: review drops its state, and its sweep the lock
 # Told to the resolver when a second agent reviews its merge: the engine readies the PR once the review is clean.
 NO_READY = (
     "A second agent reviews your merge after you exit. Leave the PR a draft; do not run `gh pr ready`, whatever the "

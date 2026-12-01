@@ -341,6 +341,28 @@ def finished(run_: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
     return True, None
 
 
+def sweep() -> None:
+    """What agents left of the forks that have no loop here, or are switched off: after a crash, an update in the
+    middle of a run, a fork removed. A fork that is on keeps what its loop holds, and one switched off its loop alone.
+    Nothing is touched while an agent runs on this machine, or a step holds the fork."""
+    try:
+        on = {os.path.basename(agents.named(slug)) for slug in config.enabled_slugs()}
+        with agent_slot() as free:
+            for name in agents.leftovers() if free else ():
+                with lock(name) as mine:
+                    held = load(name) is not None
+                    if not mine or (held and name in on):
+                        continue
+                    agents.forget(name)
+                    if not held:
+                        drop(name)  # one that can't be read
+                        # no loop is left for a step that waited on this lock to act on, and none is made meanwhile:
+                        # that takes the run lock, which this run holds
+                        agents.remove(agents.named(name, ".lock"))
+    except (OSError, ValueError, config.ConfigError):
+        pass  # the next run sweeps
+
+
 def tail(path: str, size: int = 65536) -> str:
     try:
         with open(path, "rb") as f:
@@ -384,7 +406,7 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     with contextlib.suppress(FileNotFoundError):
         os.unlink(done)
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
-    found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit)
+    found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit, tmp=agents.tmp_dir(slug))
     remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
 
@@ -530,10 +552,13 @@ def advance(
             return None
         seen = look(slug, state)
         if seen is None:
-            if not (state.get("run") and not finished(state["run"])[0]):
+            if not (state.get("run") and not finished(state["run"])[0]):  # else the sweep, once it exited
                 remove_review(slug)
+                agents.forget(slug)
             drop(slug)
             return None
+        if not seen["running"]:
+            agents.remove(agents.tmp_dir(slug))  # the run that ended leaves no scratch files
         next_state, actions = step(state, seen, clock())
         starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
         with (agent_slot() if starts_agent else contextlib.nullcontext(True)) as free:

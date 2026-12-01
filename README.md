@@ -169,6 +169,12 @@ In a reviewer's custom command `{checkout}` is the review worktree, `{verdict}` 
 under review; `{prompt}` is required. Every round runs two agents, so a fork that needs 3 rounds costs up to six runs.
 Each run writes its own log, `agents/<owner>-<name>.<resolver|reviewer>-<round>.log`.
 
+The agents leave nothing behind. Each run gets a temp folder of its own (`TMPDIR`, `TMP` and `TEMP` point at
+`agents/<owner>-<name>.tmp`), removed when the run ends. Once the sync PR merged or its branch is gone, or you dismissed
+or retried the loop, the clone, the review worktree, the prompts and the runs' files are removed; a loop that needs you
+keeps them. The last run's log and the verdict stay a week to be read. Every scheduled run also removes what no loop
+holds: of a run that crashed, a fork switched off or removed, an agent started with the review off.
+
 ## Recommended fork conventions
 
 An optional extra, off by default: the panel's "Recommended fork conventions" switch in the Agent section, or

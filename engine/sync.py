@@ -476,7 +476,7 @@ class Job:
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
                     unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
-                    review.remember_agent(agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn, unit=unit))
+                    review.remember_agent(agents.start(agents.command(preset, prompt_path, facts), where, log, env, spawn=spawn, unit=unit, tmp=agents.tmp_dir(slug)))
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
             except (agents.Error, OSError, ValueError) as error:
@@ -938,6 +938,7 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
                 raise Failed(f"can't write the report: {error}")
         review.remove_review(slug)
         review.drop(slug)
+        agents.forget(slug)
 
 
 def run_forks(
@@ -965,6 +966,8 @@ def run_forks(
     try:
         os.makedirs(root, exist_ok=True)
         clear_stale(root)
+        if not dry:
+            review.sweep()
     except OSError as error:
         for slug in slugs:
             report.begin(slug)

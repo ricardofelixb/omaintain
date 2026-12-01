@@ -514,7 +514,8 @@ class Sweep(ClaimCase):
         (self.agent_dir() / "me-app.tmp/bundle").write_text("scratch")
         self.assertEqual(self.spawned, [])
         self.run_forks()
-        self.assertEqual(self.left(), ["gone-fork", "gone-fork.lock", "gone-fork.tmp", "me-app", "me-app.log", "me-app.prompt.md", "me-app.tmp"])
+        running = ["me-app", "me-app.lock", "me-app.log", "me-app.prompt.md", "me-app.tmp"]
+        self.assertEqual(self.left(), ["gone-fork", "gone-fork.lock", "gone-fork.tmp"] + running)  # an agent runs: nothing is touched
         child.terminate()
         child.wait()
         self.run_forks()
