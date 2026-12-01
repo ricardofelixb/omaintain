@@ -10,16 +10,26 @@ ShellRoot {
   property var steps: [
     function() {  // a model then an effort, the second picked while the first is saved: both land, in order
       expectCopyNotes()
+      expect(Model.settingsPlaceholder("agent", "vps", "this machine", "ok", false, 1, false, ""),
+        "Switching machines…", "Agent shows the machine change in flight")
+      expect(Model.settingsPlaceholder("review", "", "vps", "", true, 0, false, ""),
+        "Checking agents on vps…", "Review loads runner capabilities, not forks")
+      expect(Model.settingsPlaceholder("sync", "", "vps", "", true, 0, false, ""),
+        "Reading your forks…", "Sync keeps its fork loading message")
+      expect(Model.settingsPlaceholder("agent", "", "vps", "ok", false, 0, false, ""),
+        "Switch a fork on first.", "An empty runner is not loading")
       forks.agent = {chosen: {custom: "my-agent", model: "old"}, model: "old"}
       forks.setTuning(false, "--model", "sonnet")
       forks.setTuning(false, "--effort", "high")
-      expect(forks.agentFeedback, "Saving…", "Agent shows pending before the helper answers")
+      expect(forks.agentSaveText(false), "Saving model…", "Agent shows the active selection before the helper answers")
+      expect(forks.agentSaveText(true), "", "The Agent save does not appear in Review")
       expect(forks.agent.model, "old", "Agent keeps the confirmed choice while saving")
     },
     function() {
       expect(calls(), ["set-agent --model sonnet", "set-agent --effort high", "status --json"], "both changes")
       expect(forks.agentFailed, false, "no failure")
-      expect(forks.agentFeedback, "Saved: the custom command", "Agent shows success only after the save")
+      expect(forks.agentSaveText(false), "", "Agent has finished saving")
+      expect(forks.agentNote, "Saved: the custom command", "Agent shows success only after the save")
       expect(forks.agent.model, "sonnet", "Agent uses the confirmed setting without waiting for status")
       reset()
       forks.setTuning(false, "--model", "too-long")  // refused, so the effort picked after it is not sent
@@ -30,7 +40,7 @@ ShellRoot {
     function() {
       expect(calls(), ["set-agent --model too-long", "set auto-merge off", "status --json"],
         "the changes after a refused one")
-      expect([forks.agentFailed, forks.agentFeedback],
+      expect([forks.agentFailed, forks.agentNote],
         [true, "model name is longer than 200 characters (the changes after it were not made)"], "the refusal")
       expect(forks.agent.model, "sonnet", "a refused setting does not change the confirmed Agent choice")
       expect(forks.settingFailed, false, "the other control's change")
@@ -62,7 +72,8 @@ ShellRoot {
       forks.review = {enabled: true, rounds: 3}
       forks.refresh(true)
       forks.setReview(false)  // queued behind the listing
-      expect(forks.agentFeedback, "Saving…", "Review shows pending even while queued behind status")
+      expect(forks.agentSaveText(true), "Saving review settings…", "Review shows pending even while queued behind status")
+      expect(forks.agentSaveText(false), "", "The Review save does not appear in Agent")
       expect(forks.review.enabled, true, "Review keeps the confirmed switch value while saving")
       forks.setSetting("merge", false)
       forks.setEnabled("owner/fork", true)
@@ -70,7 +81,8 @@ ShellRoot {
     function() {
       expect(calls(), ["status --json", "set-review off", "set merge off", "merge saved", "enable owner/fork", "status --json"],
         "the fork waits for settings queued behind the listing")
-      expect(forks.agentFeedback, "Saved: review off", "Review shows success only after the save")
+      expect(forks.agentSaveText(true), "", "Review has finished saving")
+      expect(forks.agentNote, "Saved: review off", "Review shows success only after the save")
       expect(forks.review.enabled, false, "Review uses the confirmed setting without waiting for status")
       expect(forks.review.agent, null, "the shared reviewer has no separate agent")
       expect(forks.review.model, "sonnet", "the shared reviewer inherits the resolver's model")
@@ -213,7 +225,7 @@ ShellRoot {
       forks.agent = {chosen: {preset: "pi"}}
       forks.review = {enabled: true, agent: {preset: "codex"}}
       expect([forks.listings.pi, forks.listings.codex], ["listing", "listing"], "model discovery starts on role data")
-      expect(forks.agentFeedback, "Saved: review off", "discovering models is not a settings save")
+      expect(forks.agentSaveText(true), "", "discovering models is not a settings save")
     },
     function() {
       expect(calls().slice(since), ["models --json pi", "pi models answered", "models --json codex", "codex models answered"],
