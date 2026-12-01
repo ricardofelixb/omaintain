@@ -623,7 +623,7 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.readies(), [("pr", "ready", "1")])
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
-        self.assertEqual((self.loop()["phase"], worktree.exists(), len(self.comments)), ("clean", False, 1))
+        self.assertEqual((self.loop(), worktree.exists(), len(self.comments)), (None, False, 1))  # merged: the loop is over
 
     def test_findings_go_back_to_the_resolver_in_the_same_clone(self):
         head = self.reviewing()

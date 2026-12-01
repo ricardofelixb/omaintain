@@ -341,6 +341,23 @@ def finished(run_: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
     return True, None
 
 
+def over(slug: str, state: Dict[str, Any]) -> None:
+    """The loop is dropped, with what its agents left; under an agent that still runs the sweep removes that, once
+    it exited. The caller holds the fork's lock."""
+    if not (state.get("run") and not finished(state["run"])[0]):
+        remove_review(slug)
+        agents.forget(slug)
+    drop(slug)
+
+
+def end(slug: str) -> None:
+    """The fork's branch is gone, merged: its loop is over for good. Nothing when another step holds the fork."""
+    with lock(slug) as mine:
+        state = load(slug) if mine else None
+        if state is not None:
+            over(slug, state)
+
+
 def sweep() -> None:
     """What agents left of the forks that have no loop here, or are switched off: after a crash, an update in the
     middle of a run, a fork removed. A fork that is on keeps what its loop holds, and one switched off its loop alone.
@@ -552,10 +569,7 @@ def advance(
             return None
         seen = look(slug, state)
         if seen is None:
-            if not (state.get("run") and not finished(state["run"])[0]):  # else the sweep, once it exited
-                remove_review(slug)
-                agents.forget(slug)
-            drop(slug)
+            over(slug, state)
             return None
         if not seen["running"]:
             agents.remove(agents.tmp_dir(slug))  # the run that ended leaves no scratch files

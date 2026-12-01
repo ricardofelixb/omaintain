@@ -664,6 +664,7 @@ class Job:
             args = ("pr", "merge", str(number), "--merge", "--delete-branch", "--match-head-commit", pr.head)
             code, out = github.gh(self.fork.slug, *args)
             if code == 0:
+                review.end(self.fork.slug)
                 return self.log(f"merged PR #{number}")
             still = [open_pr for open_pr in self.prs() if open_pr.number == number]  # else merged by another machine
             if still and still[0].head != pr.head:
