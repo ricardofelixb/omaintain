@@ -707,13 +707,13 @@ def forget(slug: str, keep: float = KEPT) -> None:
     The last run's log and the verdict stay until `keep` seconds after they were written, to be read. The caller
     knows that no agent runs there; a second call, or one with nothing there, does nothing."""
 
-    last = last_log(slug)
+    last, own = last_log(slug), [named(slug, suffix) for suffix in LOOP]
     for path in leftovers().get(slug.replace("/", "-"), []):
         read = path == last or (path.endswith(".verdict.md") and os.path.isfile(path))
         with contextlib.suppress(OSError):
             if read and time.time() - os.path.getmtime(path) < keep:
                 continue
-        if not path.endswith(LOOP):
+        if path not in own:  # not the clone of a fork named as one of them
             remove(path)
 
 
