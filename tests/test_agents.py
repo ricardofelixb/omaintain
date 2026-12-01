@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, schedule, sync
+from engine import agents, config, review, schedule, sync
 from support import ROOT, load_entry
 from test_sync import SyncCase
 
@@ -337,7 +337,8 @@ class Choice(SyncCase):
         self.conflict()
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
-        self.assertEqual(self.command_run(), agents.clearing(f'pi -p "$(cat {prompt})"', agents.tmp_dir("me/app")))
+        ran = agents.clearing(f'pi -p "$(cat {prompt})"', agents.tmp_dir("me/app"))
+        self.assertEqual(self.command_run(), review.wrap(ran, str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn("me/app: started pi (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
     def test_set_agent_refuses_a_preset_that_is_not_installed_or_unknown(self):

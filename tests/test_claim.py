@@ -177,7 +177,8 @@ class Claim(ClaimCase):
         prompt = self.agent_dir() / "me-app.prompt.md"
         self.assertEqual(kwargs["cwd"], str(checkout))
         ran = f"claude -p --dangerously-skip-permissions < {prompt}"
-        self.assertEqual(args[0][1:], ["-lc", agents.clearing(ran, agents.tmp_dir("me/app"))])  # nothing wakes at its exit
+        woken = review.wrap(agents.clearing(ran, agents.tmp_dir("me/app")), str(self.agent_dir() / "me-app.done"), "me/app")
+        self.assertEqual(args[0][1:], ["-lc", woken])  # no loop to wake: its exit sweeps when no run is to come
         self.assertNotIn("CI", kwargs["env"])
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout), claim)
         self.assertEqual(self.git("branch", "--show-current", cwd=checkout), "sync/upstream")
@@ -518,6 +519,17 @@ class Sweep(ClaimCase):
         (self.agent_dir() / "gone-fork/.git").mkdir(parents=True)
         with redirect_stdout(io.StringIO()):
             self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)  # the wake of a run that outlived the switch
+        self.assertEqual(self.left(), ["me-app.log"])
+
+    def test_the_exit_of_a_run_that_outlived_the_last_fork_on_sweeps_what_it_left(self):
+        child = self.keep_agent_running()  # as the shell that ran the agent still does, when its exit wakes the sweep
+        with mock.patch.object(sync, "spawn", return_value=child):
+            self.claimed_run()
+        with mock.patch.object(schedule, "keep"), redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "disable", "me/app"]), 0)
+            self.assertIn("me-app", self.left())  # its agent runs
+            (self.agent_dir() / "me-app.done").write_text("0\n")
+            self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)
         self.assertEqual(self.left(), ["me-app.log"])
 
     def test_a_run_sweeps_what_no_loop_holds_once_no_agent_runs(self):
@@ -1046,19 +1058,20 @@ class ReviewClaim(ClaimCase):
         self.run_forks()
         self.assertEqual(self.left(), ["me-app.resolver-1.log"])
 
-    def test_a_fork_switched_off_keeps_its_loop_but_not_its_clone(self):
-        self.reviewing()
+    def switched_off_keeps(self):
+        kept, phase = self.left(), self.loop()["phase"]
         config.set_enabled("me/app", False)
         review.sweep()
-        self.assertEqual(self.left(), ["me-app.lock", "me-app.loop.json", "me-app.reviewer-1.log"])
-        self.assertEqual(self.loop()["phase"], "reviewing")
+        self.assertEqual((self.left(), self.loop()["phase"]), (kept, phase))
+        self.assertLessEqual({"me-app", "me-app.prompt.md"}, set(kept))
+
+    def test_a_fork_switched_off_keeps_what_its_loops_next_round_starts_from(self):
+        self.reviewing()
+        self.switched_off_keeps()
 
     def test_a_fork_switched_off_keeps_what_its_loop_waits_for_you_with(self):
         self.stop_without_push()
-        kept = self.left()
-        config.set_enabled("me/app", False)
-        review.sweep()
-        self.assertEqual((self.left(), self.loop()["phase"], "me-app" in kept), (kept, "needs-you", True))  # to retry from
+        self.switched_off_keeps()  # to retry from
 
     def test_a_loop_whose_pr_was_closed_is_over_once_its_agent_stopped(self):
         self.claimed_run()
