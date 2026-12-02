@@ -804,8 +804,8 @@ def start(
     tmp: str = "", contained: bool = False, limit: int = 0, tag: str = "",
 ) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
-    systemd as a unit of its own, named `unit` when given, as is a `contained` run whenever the user has a systemd
-    session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tag`, NAME=VALUE, is set in
+    systemd as a unit of its own, named `unit` when given; a `contained` run instead whenever, and only when, the user
+    has a systemd session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tag`, NAME=VALUE, is set in
     its environment. One with a `limit` is killed after that many seconds: by systemd its whole unit, else by
     deadline.py its session and what carries its tag. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
@@ -820,7 +820,8 @@ def start(
             remove(tmp)
             os.makedirs(tmp, mode=0o700)
             env = {**env, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
-        if (os.environ.get("INVOCATION_ID") or (contained and user_session())) and shutil.which("systemd-run"):
+        # a system service has INVOCATION_ID too but no user manager: a contained run asks for the session itself
+        if (user_session() if contained else os.environ.get("INVOCATION_ID")) and shutil.which("systemd-run"):
             # a bare --setenv=NAME takes its value from the environment of systemd-run, which is `env`: no secret is
             # on a command line; the user manager's own CI, which `env -u` removes, never reaches the agent
             sets = [f"--setenv={k}" for k in env if SETENV.match(k) and k != "CI"]
