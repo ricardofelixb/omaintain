@@ -18,7 +18,7 @@ checks pass.
                                                    every week on that weekday, at that hour
   omaintain set-agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
   omaintain models --json <id>      the models and effort levels an installed harness offers
-  omaintain instructions show|edit|reset|put
+  omaintain instructions show|edit|reset|put [--review | --upkeep | --upkeep-review]
                                                    put: the instructions become what stdin holds
   omaintain set-conventions <on|off>
                                                    whether the agent of a conflict also follows the omaintain-forks
@@ -51,7 +51,7 @@ checks pass.
                                                    checks, with whether each failure is new or upstream's too
   omaintain upkeep repos|status [--json]
                                                    your own non-fork repos with their upkeep switches; status adds
-                                                   upkeep's schedule and agent
+                                                   upkeep's schedule, agent and reviewer
   omaintain upkeep on|off <slug>    switch upkeep on a repo of yours on or off
   omaintain upkeep merge <slug> <on|off>
                                                    merge that repo's PR once its checks pass (on), or leave a draft
@@ -59,6 +59,8 @@ checks pass.
                                                    when upkeep runs, on the runner's own clock
   omaintain upkeep agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
                                                    upkeep's own agent, apart from the forks'
+  omaintain upkeep review [--agent <id>|same | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
+                                                   the agent that reviews upkeep's change; same is upkeep's agent
   omaintain upkeep run [--repo <slug> [--now]]
                                                    start the agent on the next folder of a due repo (or the one
                                                    named, due or not with --now); the timer does this after the forks
@@ -124,7 +126,10 @@ def parser() -> argparse.ArgumentParser:
     instructions.add_argument("action", choices=("show", "edit", "reset", "put"))
     instructions.add_argument("--edited", action="store_true",
                               help="with put: send the runner the copy of its instructions that edit opened")
-    instructions.add_argument("--review", action="store_true", help="the reviewer's instructions, not the conflict's")
+    whose = instructions.add_mutually_exclusive_group()
+    whose.add_argument("--review", action="store_true", help="the reviewer's instructions, not the conflict's")
+    whose.add_argument("--upkeep", action="store_true", help="upkeep's agent's instructions")
+    whose.add_argument("--upkeep-review", action="store_true", help="upkeep's reviewer's instructions")
     commands.add_parser("set-conventions", allow_abbrev=False, help="recommended fork conventions, on or off").add_argument("value")
     reviewing = commands.add_parser("set-review", allow_abbrev=False, help="the second agent that reviews the merge")
     reviewing.add_argument("value", nargs="?", choices=("on", "off"))
@@ -151,6 +156,10 @@ def parser() -> argparse.ArgumentParser:
     pick.add_argument("preset", nargs="?")
     pick.add_argument("--custom", metavar="COMMAND")
     tuning(chosen_)
+    reviewer = steps.add_parser("review", allow_abbrev=False, help="choose the agent that reviews upkeep's change")
+    reviewer.add_argument("--agent", metavar="ID", help="an installed preset, or same for upkeep's agent")
+    reviewer.add_argument("--custom", metavar="COMMAND", help="a command that starts the reviewer")
+    tuning(reviewer)
     running = steps.add_parser("run", allow_abbrev=False, help="start the next upkeep run of a due repo, or of the one named")
     running.add_argument("--repo", metavar="SLUG", help="the repo to run")
     running.add_argument("--now", action="store_true", help="with --repo: start it now, due or not")
@@ -353,36 +362,56 @@ def choose_review(
     """`set-review`: what is given of the review, checked and saved, answered with what the config holds."""
     if value is None and preset is None and custom is None and model is None and effort is None:
         return refuse("say on, off, --agent, --custom, --model or --effort")
-    if preset is not None and custom is not None:
-        return refuse("choose --agent or --custom, not both")
-    choice: Optional[Dict[str, str]] = None
     try:
-        if custom is not None:
-            problem = agents.custom_problem(custom, review=True)
-            if problem:
-                return refuse(problem)
-            choice = {"custom": custom}
-        elif preset == "same":
-            choice = {}
-        elif preset is not None:
-            if preset not in {agent["id"] for agent in agents.installed()}:
-                return refuse(f"the chosen agent {preset} is not installed")
-            choice = {"preset": preset}
-        if choice != {}:
-            current = config.review()["agent"]
-            if not current and choice is None and (model is not None or effort is not None):
-                return refuse("the reviewer is the resolver's agent, with its model and effort: choose --agent first")
-            choice, problem = agents.settle(current, choice, model, effort)
-            if problem:
-                return refuse(problem)
-            choice = choice if choice != current else None
-        elif model is not None or effort is not None:
-            return refuse("the same agent as the resolver takes its model and effort")
+        choice, problem = reviewer_choice(config.review()["agent"], preset, custom, model, effort, "the resolver's agent")
+        if problem:
+            return refuse(problem)
         config.set_review(None if value is None else value == "on", choice)
         print(json.dumps(config.review()))
     except (config.ConfigError, OSError) as error:
         return refuse(str(error))
     return 0
+
+
+def choose_upkeep_reviewer(preset: Optional[str], custom: Optional[str], model: Optional[str], effort: Optional[str]) -> int:
+    """`upkeep review`: upkeep's reviewer, checked as `set-review` checks the forks', answered as status says it."""
+    if preset is None and custom is None and model is None and effort is None:
+        return refuse("say --agent, --custom, --model or --effort")
+    try:
+        choice, problem = reviewer_choice(config.upkeep()["reviewer"], preset, custom, model, effort, "upkeep's agent")
+        if problem:
+            return refuse(problem)
+        if choice is not None:
+            config.set_upkeep_reviewer(choice)
+        print(json.dumps({"review": upkeep.review_summary(config.upkeep())}))
+    except (config.ConfigError, OSError) as error:
+        return refuse(str(error))
+    return 0
+
+
+def reviewer_choice(
+    current: Dict[str, str], preset: Optional[str], custom: Optional[str], model: Optional[str], effort: Optional[str], same: str
+) -> Tuple[Optional[Dict[str, str]], str]:
+    """A reviewer's new choice from `current` and what is given, and why it is refused: None when it stays as it is, {}
+    for `same`, the agent it reviews with (with that agent's model and effort)."""
+    if preset is not None and custom is not None:
+        return None, "choose --agent or --custom, not both"
+    choice: Optional[Dict[str, str]] = None
+    if custom is not None:
+        problem = agents.custom_problem(custom, review=True)
+        if problem:
+            return None, problem
+        choice = {"custom": custom}
+    elif preset == "same":
+        return ({}, "") if model is None and effort is None else (None, f"the reviewer as {same} takes its model and effort")
+    elif preset is not None:
+        if preset not in {agent["id"] for agent in agents.installed()}:
+            return None, f"the chosen agent {preset} is not installed"
+        choice = {"preset": preset}
+    if not current and choice is None and (model is not None or effort is not None):
+        return None, f"the reviewer is {same}, with its model and effort: choose --agent first"
+    choice, problem = agents.settle(current, choice, model, effort)
+    return (None, problem) if problem else (choice if choice != current else None, "")
 
 
 def upkeep_answer() -> Dict[str, Any]:
@@ -445,7 +474,10 @@ def upkeep_status() -> int:
     answer = upkeep_answer()
     try:
         held = config.upkeep()
-        answer = {**answer, "schedule": held["schedule"], "agent": agents.summary(agents.installed(), held["agent"])}
+        answer = {
+            **answer, "schedule": held["schedule"], "agent": agents.summary(agents.installed(), held["agent"], agents.UPKEEP),
+            "review": upkeep.review_summary(held),
+        }  # fmt: skip
         answer["repos"] = [{**repo, "run": upkeep.status_of(repo["slug"])} for repo in answer.get("repos", [])]
     except config.ConfigError as error:
         answer = {"state": "error", "login": "", "message": github.redact(str(error)), "repos": []}
@@ -469,6 +501,9 @@ def show_upkeep(with_settings: bool) -> int:
         agent = chosen.get("preset") or chosen.get("custom") or "none installed"
         print(f"runs {', '.join(when['weekdays'])} at {when['hour']:02d}:00")
         print(f"agent {agent}, model {chosen.get('model', 'default')}, effort {chosen.get('effort', 'default')}")
+        reviewer = upkeep.review_summary(held)
+        print(f"reviewer {(reviewer['agent'] or {}).get('preset') or (reviewer['agent'] or {}).get('custom') or 'the agent'}"
+              f", model {reviewer['model'] or 'default'}, effort {reviewer['effort'] or 'default'}")
     return 0
 
 
@@ -507,6 +542,8 @@ def manage_upkeep(args: argparse.Namespace) -> int:
         return with_run_lock(lambda: tend_upkeep(args.repo, args.now))
     if args.step == "step":
         return upkeep_step(args.slug)
+    if args.step == "review":
+        return choose_upkeep_reviewer(args.agent, args.custom, args.model, args.effort)
     return choose_agent(args.preset, args.custom, args.model, args.effort, upkeep=True)
 
 
@@ -542,7 +579,7 @@ def manage_skills(action: str, as_json: bool) -> int:
     return 0
 
 
-def instructions(action: str, review_: bool = False) -> int:
+def instructions(action: str, review_: agents.Which = False) -> int:
     """`instructions`: edit prints the user's file (a copy of the shipped one at first), reset removes it, show prints
     whose is in use, where, and what it says."""
     try:
@@ -559,6 +596,12 @@ def instructions(action: str, review_: bool = False) -> int:
     except (OSError, ValueError) as error:
         return refuse(str(error))
     return 0
+
+
+def whose(args: argparse.Namespace) -> agents.Which:
+    """Whose instructions `instructions` is about: the conflict agent's, the fork reviewer's, or upkeep's agent's or
+    reviewer's."""
+    return agents.UPKEEP if args.upkeep else agents.UPKEEP_REVIEW if args.upkeep_review else args.review
 
 
 def whole(text: Optional[str]) -> Optional[int]:
@@ -865,7 +908,7 @@ def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]
     target = chosen[0]
     if args.command == "instructions" and args.action == "edit":
         try:
-            print(runner.pull_instructions(target, args.review))
+            print(runner.pull_instructions(target, whose(args)))
         except runner.Error as error:
             refuse(str(error))
             return 2 if isinstance(error, runner.Unreachable) else 1
@@ -945,7 +988,7 @@ def main(argv: List[str]) -> int:
         if args.edited:  # the panel's save of a runner's copy, arriving after this machine became the runner
             refuse("this machine runs the maintenance now: choose Edit instructions again")
             return 1
-        return instructions(args.action, args.review)
+        return instructions(args.action, whose(args))
     if args.command == "status":
         return show_status(args.json)
     if args.command == "agents":

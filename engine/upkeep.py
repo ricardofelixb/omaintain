@@ -110,7 +110,7 @@ def shipped(name: str) -> str:
 
 def prompt(pass_: str, folder: str) -> str:
     """The unattended rules, then the pass with the folder put in."""
-    return f"{shipped('upkeep.md')}\n\n{PASSES[pass_].replace('{}', folder, 1)}\n"
+    return f"{agents.instructions(agents.UPKEEP).rstrip()}\n\n{PASSES[pass_].replace('{}', folder, 1)}\n"
 
 
 def with_findings(first: str, findings: str) -> str:
@@ -119,10 +119,10 @@ def with_findings(first: str, findings: str) -> str:
 
 
 def review_prompt(state: Dict[str, Any], summary: str, head: str) -> str:
-    """The reviewer's: the shipped review rules, the change to read, the pass the agent had to keep, the agent's summary
+    """The reviewer's: the user's review rules (else the shipped ones), the change to read, the pass the agent had to keep, the agent's summary
     and the findings it answers, if any."""
     told = [
-        shipped("upkeep-review.md"), "",
+        agents.instructions(agents.UPKEEP_REVIEW).rstrip(), "",
         "# The change", "",
         f"- Read it with `git diff {state['base']}..HEAD`; the change is at {head}, the default branch is `{state['default']}`.",
         f"- Verdict file: {state['verdict']}", "",
@@ -383,23 +383,43 @@ def spawn(*args: Any, **kwargs: Any) -> Any:
     return subprocess.Popen(*args, **kwargs)
 
 
-def chosen(state: Dict[str, Any]) -> agents.Preset:
-    """The agent of the run, its reviewer's and fixer's too: resolved from the setting at its first launch and kept in
-    the state as `choice`, so a setting changed or an agent installed meanwhile changes nothing. A state without one
-    (made before this) takes the setting now. Raises agents.Error."""
-    preset = agents.chosen(state["choice"] if "choice" in state else config.upkeep()["agent"])
+def chosen(state: Dict[str, Any], review: bool = False) -> agents.Preset:
+    """The agent of the run (its fixer's too), or with `review` its reviewer: resolved from the setting at the run's
+    first launch and kept in the state as `choice` and `review_choice`, so a setting changed or an agent installed
+    meanwhile changes nothing. No reviewer set is the agent. A state without one (made before this) takes the setting
+    now. Raises agents.Error."""
+    key = "review_choice" if review else "choice"
+    if key in state:
+        held = state[key]
+    else:
+        held = config.upkeep()["reviewer" if review else "agent"]
+        if review and not held:
+            chosen(state)
+            held = state["choice"]
+    preset = agents.chosen(held, review=review)
     if not preset:
         raise agents.Error("no agent is installed")
     kind, value = (agents.CUSTOM, preset.command) if preset.id == agents.CUSTOM else ("preset", preset.id)
-    state["choice"] = {k: v for k, v in {kind: value, "model": preset.model, "effort": preset.effort}.items() if v}
+    state[key] = {k: v for k, v in {kind: value, "model": preset.model, "effort": preset.effort}.items() if v}
     return preset
+
+
+def review_summary(held: Dict[str, Any]) -> Dict[str, Any]:
+    """What status says of upkeep's reviewer: its own choice (None for the agent), the model and effort it runs with,
+    and whose review instructions are in use. `held` is config.upkeep()."""
+    try:
+        whose = agents.instructions_in_use(agents.UPKEEP_REVIEW)[0]
+    except (OSError, ValueError):
+        whose = "user"  # there, but unreadable: the run says why
+    runs = held["reviewer"] or held["agent"]
+    return {"agent": held["reviewer"] or None, "model": runs.get("model"), "effort": runs.get("effort"), "instructions": whose}
 
 
 def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any], role: str, text: str, extra: Optional[Dict[str, str]] = None) -> None:
     """Write the prompt and start the agent of the run's `role` (implement, review, fix or ci) in its clone, wrapped so
     that its exit wakes the repo's next step; `state` takes the run and one more launch, of the CI agent's own count for
     the role ci. Raises agents.Error."""
-    preset, path, tmp = chosen(state), clone_path(slug), tmp_dir(slug)
+    preset, path, tmp = chosen(state, role == "review"), clone_path(slug), tmp_dir(slug)
     log, done = named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")
     try:
         for stale in (done, tmp):
@@ -422,7 +442,7 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
 def launch(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any]) -> None:
     """Clone, pick the folder and start the first agent in the clone; `state` takes what is learned on the way, so that
     a failure leaves it as far as it got. Raises agents.Error."""
-    chosen(state)  # before the clone: no agent, no run
+    chosen(state), chosen(state, review=True)  # before the clone: no agent, no run
     state["branch"] = f"{BRANCH}{at:%Y%m%d-%H%M}"
     state["branch"], state["default"], state["base"], names = clone(slug, state["branch"])
     if not names:

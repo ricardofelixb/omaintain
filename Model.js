@@ -45,8 +45,7 @@ function emptyText(state, loading) {
 }
 
 function settingsPlaceholder(tab, choosing, runnerName, state, loading, enabledCount, agentReady, message) {
-  if (tab === "machines") return ""
-  if (tab === "sync") return state === "ok" ? "" : emptyText(state, loading) || message
+  if (tab === "schedule") return state === "ok" ? "" : emptyText(state, loading) || message
   if (choosing) return "Switching machines…"
   if (state === "" || (loading && state !== "ok")) return "Checking agents on " + runnerName + "…"
   if (state !== "ok") return message
@@ -54,7 +53,10 @@ function settingsPlaceholder(tab, choosing, runnerName, state, loading, enabledC
   return agentReady ? "" : "Checking agents on " + runnerName + "…"
 }
 
+// Upkeep's saves (`upkeep agent|review ...`) are named as the forks' ones (`set-agent|set-review ...`).
 function agentSaveLabel(command, forReview, field) {
+  if (command[0] === "upkeep")
+    command = [{ agent: "set-agent", review: "set-review" }[command[1]] || ""].concat(command.slice(2))
   var action = command[0], flag = command[1]
   var tuningField = flag === "--model" || flag === "--effort" ? flag : ""
   if (field !== undefined && field !== tuningField) return ""
@@ -65,16 +67,6 @@ function agentSaveLabel(command, forReview, field) {
   if (!forReview) return "Saving agent…"
   if (flag === "--agent" || flag === "--custom") return "Saving reviewer…"
   return "Saving review settings…"
-}
-
-// What an upkeep agent save in flight is called, as agentSaveLabel does for the forks'; `field` is "--model", "--effort" or
-// "" for the agent itself, and undefined for any.
-function upkeepAgentSaveLabel(command, field) {
-  if (command[0] !== "upkeep" || command[1] !== "agent") return ""
-  var flag = command[2]
-  var tuningField = flag === "--model" || flag === "--effort" ? flag : ""
-  if (field !== undefined && field !== tuningField) return ""
-  return flag === "--model" ? "Saving model…" : flag === "--effort" ? "Saving effort…" : "Saving agent…"
 }
 
 // Engine text is untrusted: a link opens only when it is on github.com and holds nothing a shell or a browser
@@ -310,7 +302,7 @@ function noAgent(agent) {
 function reviewChoices(review, agent) {
   var chosen = (review && review.agent) || {}
   var rows = agentChoices({ chosen: chosen, installed: agent && agent.installed })
-  rows.unshift({ id: "same", title: "Same as resolver", hint: "", custom: false, current: !chosen.preset && typeof chosen.custom !== "string" })
+  rows.unshift({ id: "same", title: "Same as the agent", hint: "", custom: false, current: !chosen.preset && typeof chosen.custom !== "string" })
   return rows
 }
 
@@ -562,6 +554,11 @@ function changeAnswer(exitCode, out, err) {
     if (answer.settings) return { failed: false, note: "", settings: answer.settings }
     if (typeof answer.enabled === "boolean" && answer.agent !== undefined)
       return { failed: false, note: "Saved: review " + (answer.enabled ? "on" : "off"), review: answer }
+    if (answer.review && typeof answer.review === "object") {
+      var reviewer = answer.review.agent
+      return { failed: false, upkeepReview: answer.review,
+               note: !reviewer ? "Saved: same as the agent" : reviewer.custom !== undefined ? "Saved: the custom command" : "Saved: " + String(reviewer.preset) }
+    }
     if (typeof answer.conventions === "boolean")
       return { failed: false, note: "Saved: fork conventions " + (answer.conventions ? "on" : "off"), conventions: answer.conventions }
     if (answer.chosen !== undefined)
@@ -597,8 +594,11 @@ function runnerOf(panel) {
 }
 
 // The copy of the runner's instructions open for editing, which the service watches; "" when none is.
-function editingOf(panel, review) {
-  var path = panel && (review ? panel.editingReview : panel.editing)
+// `which` is false, true for the reviewer's, "upkeep" for upkeep's agent's or "upkeep-review" for its reviewer's.
+function editingOf(panel, which) {
+  var key = which === "upkeep" ? "editingUpkeep" : which === "upkeep-review" ? "editingUpkeepReview"
+    : which ? "editingReview" : "editing"
+  var path = panel && panel[key]
   return runnerOf(panel) !== LOCAL && typeof path === "string" && path.charAt(0) === "/" ? path : ""
 }
 
@@ -624,8 +624,8 @@ function runnerName(machines, runner) {
 }
 
 // The line that says which machine every view reads, or since when it can't be reached.
-function runnerText(name, unreachable, sinceMs) {
-  if (!unreachable) return "Running on " + name
+function runnerText(name, unreachable, sinceMs, local) {
+  if (!unreachable) return local ? "Runs here" : "Runs on " + name
   var at = new Date(sinceMs)
   var pad = function(n) { return (n < 10 ? "0" : "") + n }
   return name + " unreachable since " + (isFinite(at.getTime()) ? pad(at.getHours()) + ":" + pad(at.getMinutes()) : "now")
