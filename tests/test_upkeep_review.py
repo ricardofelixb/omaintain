@@ -182,7 +182,7 @@ class Loop(Remote):
         self.assertEqual(self.remote_branches(), ["main", state["branch"]])
         self.assertEqual(len(self.gh_calls), 1)
         self.assertFalse(os.path.exists(upkeep.tmp_dir(SLUG)))
-        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))  # a draft ends the loop: its checkout is let go
 
     def test_the_reviewer_runs_in_the_clone_with_its_prompt_the_pass_the_summary_and_the_diff_to_read(self):
         self.start()

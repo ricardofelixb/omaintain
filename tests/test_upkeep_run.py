@@ -165,7 +165,7 @@ class Step(unittest.TestCase):
         state, actions = upkeep.step(implementing(phase="reviewing", launches=2), clean, self.LATER)
         self.assertEqual((state["phase"], actions), ("draft", [{"do": "publish", "draft": True}]))
         state, actions = upkeep.step(implementing(phase="reviewing", launches=2), {**clean, "merge": True}, self.LATER)
-        self.assertEqual((state["phase"], actions), ("open", [{"do": "publish", "draft": False}]))
+        self.assertEqual((state["phase"], actions), ("checks", [{"do": "publish", "draft": False}]))
 
     def test_the_given_state_is_left_as_it_is(self):
         held = implementing()
@@ -437,7 +437,7 @@ class After(Remote):
         self.assertIn("An Omaintain upkeep run made this change from folder `.`", body)
         self.assertEqual(upkeep.load(SLUG), state)
         self.assertFalse(os.path.exists(upkeep.tmp_dir(SLUG)))  # the run's scratch is gone with the agent
-        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))  # its checkout stays until the next run
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))  # a draft ends the loop: its checkout is let go
         self.assertTrue(any("draft" in line for line in self.said))
 
     def test_with_merge_on_the_pr_opens_ready(self):
@@ -445,7 +445,7 @@ class After(Remote):
         self.start()
         self.finish(summary="Merge two helpers\n\nThey were copies.\n")
         state = self.reviewed()
-        self.assertEqual(state["phase"], "open")
+        self.assertEqual(state["phase"], "checks")  # ready, and waiting for its checks
         self.assertNotIn("--draft", self.gh_calls[0][1])
         self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "Merge two helpers")
         self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Merge two helpers")
@@ -620,8 +620,8 @@ class After(Remote):
 
     def test_the_fork_sweep_leaves_upkeeps_files(self):
         self.start()
-        self.finish(edit=False)
-        self.advance()
+        self.finish()
+        self.advance()  # in review, with its clone
         before = sorted(p.name for p in Path(upkeep.upkeep_dir()).iterdir())
         self.assertIn("me-app", before)
         review.sweep()
@@ -650,7 +650,7 @@ class Status(Remote):
             self.assertEqual(self.main("--here", "upkeep", "status", "--json"), 0)
         repos = {repo["slug"]: repo for repo in json.loads(self.out.getvalue())["repos"]}
         state = upkeep.load(SLUG)
-        self.assertEqual(repos[SLUG]["run"], {key: state[key] for key in ("phase", "folder", "pr", "reason", "log", "at", "findings")})
+        self.assertEqual(repos[SLUG]["run"], {key: state[key] for key in ("phase", "folder", "pr", "reason", "log", "at", "findings")} | {"ci": {"failed": [], "log": ""}})
         self.assertEqual(repos[SLUG]["run"]["phase"], "reviewing")
         self.assertIsNone(repos["me/other"]["run"])
 

@@ -38,7 +38,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
 from engine import agents, checks, ci, config, copies, github, review, runner, schedule, seen, tags
-from engine.ci import GRACE, Failed, Run
+from engine.ci import GRACE, Failed, Run  # noqa: F401  (GRACE: the fork tests read sync.GRACE)
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"

@@ -590,6 +590,8 @@ def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> in
         print(f"WARN {github.redact(only)}: not switched on", flush=True)
         return 1
     warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now, verbose)
+    if not dry and not only:  # before the schedule is decided: its sweep may remove the last of what the timer stays for
+        warnings += upkeep.tend(lambda line: print(line, flush=True))
     if not dry:
         try:
             if schedule.wanted():
@@ -599,8 +601,6 @@ def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> in
         except (schedule.Error, config.ConfigError, OSError) as error:
             print(f"WARN schedule: {github.redact(str(error))}", flush=True)
             return 1
-    if not dry and not only:
-        warnings += upkeep.tend(lambda line: print(line, flush=True))
     return 1 if warnings else 0
 
 

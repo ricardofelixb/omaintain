@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -88,7 +89,9 @@ class Ci(Remote):
         self.agent_ends()
         self.assertEqual(self.tick()["phase"], "reviewing")
         self.review_ends("VERDICT: clean\n")
-        return self.tick()
+        state = self.tick()
+        self.starts.clear()  # the reviewer's
+        return state
 
     def in_fixing(self, failed=("test",)):
         self.in_checks()
@@ -187,7 +190,7 @@ class Phase(Ci):
         self.verdict, self.merge_answer, self.after_merge = "passed", (1, "head branch was modified"), "e" * 40
         state = self.tick()
         self.assertEqual((state["phase"], state["reason"]), ("checks", ""))
-        self.pr_head = self.after_merge = None
+        self.pr_head, self.after_merge, self.merge_answer = None, None, (0, "")
         self.assertEqual(self.tick()["phase"], "merged")
 
     def test_a_draft_ends_the_loop_when_it_opens_and_its_checks_are_never_judged(self):
@@ -345,8 +348,11 @@ class Off(Ci):
     def test_the_timer_ends_the_loop_of_a_repo_switched_off_too(self):
         self.in_checks()
         config.set_upkeep_enabled(SLUG, False)
+        self.said = []
         self.tend(T0 + datetime.timedelta(hours=2))
-        self.assertEqual(upkeep.load(SLUG)["phase"], "nothing")
+        self.assertIn(f"upkeep {SLUG}: upkeep was switched off", self.said)  # and with it over, the sweep removed its files
+        self.assertEqual(self.calls("pr", "merge"), [])
+        self.assertEqual(os.listdir(upkeep.upkeep_dir()), [])
 
     def test_switched_off_while_the_ci_agent_runs_leaves_it_running_and_its_exit_ends_the_loop_without_a_push(self):
         state = self.in_fixing()
@@ -377,7 +383,7 @@ class Sweep(Remote):
             path.mkdir()
         else:
             path.write_text(text)
-        stamp = T0.timestamp() - age
+        stamp = time.time() - age
         os.utime(path, (stamp, stamp))
         return path
 
@@ -433,7 +439,7 @@ class Sweep(Remote):
     def test_logs_verdicts_and_done_files_past_kept_go_and_younger_ones_stay(self):
         self.make()
         for name in ("me-app.implement-20261203-030400.log", "me-app.implement-20261203-030400.done", "me-app.verdict-20261203-031000.md"):
-            os.utime(Path(upkeep.upkeep_dir()) / name, (T0.timestamp() - agents.KEPT - 60,) * 2)
+            os.utime(Path(upkeep.upkeep_dir()) / name, (time.time() - agents.KEPT - 60,) * 2)
         self.put("me-app.review-20261203-040000.log", "recent", age=3600)
         upkeep.sweep(T0)
         names = self.names()
@@ -445,6 +451,7 @@ class Sweep(Remote):
 
     def test_a_repo_whose_name_has_hyphens_is_matched_by_its_files(self):
         config.set_upkeep_enabled("me/my-app", True)
+        config.set_upkeep_enabled(SLUG, False)
         self.make(key="me-my-app", phase="needs-you", at=T0 - datetime.timedelta(days=8))
         self.make(key="me-app")
         upkeep.sweep(T0)  # me/app is off: all its files go; me/my-app is on: only its old clone
