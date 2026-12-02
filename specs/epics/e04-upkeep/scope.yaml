@@ -11,9 +11,9 @@ summary: |
   works in the run's own checkout with today's simplify prompt, word for word. The same agent then reviews the change,
   findings going back to the agent, until the verdict is clean. The engine pushes the branch and opens the PR: a
   draft when the repo's "Merge when checks pass" is off (today's `--no-merge`), else a ready PR whose failing CI the
-  same agent fixes until it is green, squash-merged then. There are no round limits, no line cap and no way for an
-  agent to give up; only real failures (an agent process crashing or out of quota, a git or GitHub error) make a
-  repo need the user. What a run leaves is released once the run is over.
+  same agent fixes until it is green, squash-merged then. Each loop stops after 20 agent launches (baked in, no setting), with no line cap and no
+  way for an agent to give up; past the limit, or on a real failure (an agent process crashing or out of quota, a git
+  or GitHub error), the repo needs the user. What a run leaves is released once the run is over.
 
   Upkeep is independent of the fork settings. It has its own list of repos: the user's own non-archived repos that are
   not forks. Forks never get upkeep, as cleanups of upstream's code turn into conflicts at every sync. It also has
@@ -44,12 +44,12 @@ in_scope:
   - id: IS-3
     item: >-
       Review before the PR - the upkeep agent with its model and effort reviews the change, findings back to the
-      agent, looping with no limit until a clean verdict opens the PR
+      agent, looping until a clean verdict opens the PR, up to 20 agent launches
     story: e04s03
   - id: IS-4
     item: >-
       CI and merge - CI judged as fork PRs are (the judging moved out of the fork job to be shared), failing CI fixed
-      by the same agent until green with no limit, squash merge with --delete-branch and --match-head-commit, the run's checkout
+      by the same agent until green, up to 20 agent launches, squash merge with --delete-branch and --match-head-commit, the run's checkout
       and temp files released when its loop is over, logs kept 7 days
     story: e04s04
   - id: IS-5
@@ -81,10 +81,10 @@ out_of_scope:
     why: Owner's decisions - the Upkeep tab lists every own repo and one shared schedule serves all of them.
   - item: Editing the upkeep prompts from the panel, or custom instructions for upkeep
     why: Today's prompt is fixed in the extension; editing is a later epic's, with the passes.
-  - item: A separate reviewer agent, round limits, round counters, or any round setting
+  - item: A separate reviewer agent, or any setting for the loop limit
     why: Owner's decisions - the reviewer is the upkeep agent with its own model and effort; review loops until clean
-      and CI fixing until green, with no stop on the agent's side. A separate job removes the fork review's round
-      limit, and e04 neither depends on nor reintroduces `rounds`.
+      and CI fixing until green, each limited to 20 agent launches that is baked in, as the fork review's now is, with
+      no setting.
   - item: A size cap on upkeep PRs, or line counting
     why: Owner's decision - the 600-line cap was orchestrate's own PR-size rule and does not carry over.
   - item: Local checks for upkeep repos

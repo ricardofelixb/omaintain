@@ -24,16 +24,20 @@ Accepted limits:
 - A draft PR (merge off) ends the loop when it opens. Its CI is not fixed, as `/maintain --no-merge` left a draft.
 - A repo that needs the user keeps its clone until its next run, until upkeep is switched off for it, or for 7 days,
   whichever is first.
-- There is no stop on CI fixes: no limit, no counter and no way for the agent to give up. Fixing goes on until the
-  checks pass, as the owner decided. A fix loop that never settles, or a failure the change didn't cause, keeps the
-  one-agent slot until the user switches the repo off (R4).
+- The CI fix loop has a baked-in limit and no setting: it stops after 20 agent launches, counting every launch (each
+  CI fix agent start, and no other). The repo then needs the user with the latest failed checks and the reason "still
+  going after 20 rounds", as the fork review does, and the PR stays open. The review loop's launches (e04s03) are
+  counted apart. A failure the change didn't cause holds the one-agent slot only until then, or until the user
+  switches the repo off (R4).
 
 ## 3. Context
 
 Today (orchestrate.ts:1837) a run marks its PR ready, has CI fixed until green, and squash-merges it unless
 `--no-merge`. Its worktree is released once GitHub has the work. Owner's decision for e04: the same agent fixes
-failing CI until the checks pass. Nothing on the agent's side stops it and no code counts fix rounds. Only real
-failures (the agent process crashing, quota, a git or GitHub error) surface in the panel. The plugin judges a commit's checks inside the fork
+failing CI until the checks pass, within `MAX_LAUNCHES = 20` of e04s03. Nothing on the agent's side stops it before
+that. Only real
+failures (the agent process crashing, quota, a git or GitHub error) surface in the panel. Owner's later decision: the
+loop is limited to 20 agent launches, baked in with no setting, as the fork review's is now. The plugin judges a commit's checks inside the fork
 job: `Job.checks` → `judge`, `relevant`, `check_runs`, `statuses`, `required`, `workflows` and `first_seen`
 (engine/sync.py:260 and :762 to :870), `GRACE` (:48). Those return `passed`, `pending`, `failed` or `missing` with
 the failed names. Forks merge with `gh pr merge N --merge --delete-branch --match-head-commit`. The fork sweep
@@ -65,7 +69,7 @@ exit judge the PR's head:
 - `failed` starts the agent in the run's clone with `prompts/upkeep-ci.md`. That prompt names the failed checks and
   gives the tail of `gh run view <id> --log-failed` for each, capped at `review.FINDINGS_MAX` in all. Its rule: fix
   the code so the checks pass with no behavior change. Its step commits, pushes plainly and goes back to `checks`.
-  This repeats with no limit.
+  This repeats until the limit of R5.
 - When the CI agent changes nothing, the engine reruns the failed jobs (`gh run rerun <id> --failed`) and goes back
   to `checks`, so a flaky check gets its rerun and a real failure goes back to the agent.
 - A CI agent process that exits non-zero makes the repo need the user with the log's tail, and the PR stays open.
@@ -90,6 +94,13 @@ sweep still has to remove, so the timer stays until they are gone.
 With upkeep switched off for a repo, its next step ends the loop where it is. An open PR is left as it is, and the
 clone is released. A running agent is not killed and its exit ends the loop.
 
+#### ADDED: R5 — the limit
+
+The state counts `ci_launches`: every CI fix agent start adds one (a rerun of failed jobs with `gh run rerun` is not a
+launch). It starts at 0 when the PR opens. When the loop would start a 21st, it starts nothing: the repo needs the user
+with `reason` "still going after 20 rounds", `ci` holding the latest failed check names and their log tail, and the PR
+left open. The limit is `upkeep.MAX_LAUNCHES`, with no setting in the config or the panel.
+
 ## 6. In scope
 
 `engine/ci.py` (new), `engine/sync.py` (the move), `engine/upkeep.py`, `engine/schedule.py`, `prompts/upkeep-ci.md`
@@ -101,8 +112,8 @@ The panel (e04s05), local checks for upkeep repos, `--admin` merges.
 
 ## 8. Data and contracts
 
-Phases added: `checks`, `fixing-ci`, `merged`, `closed`. State adds `"ci": {"failed": ["name", ...]}`, with no
-round or count field.
+Phases added: `checks`, `fixing-ci`, `merged`, `closed`. State adds `"ci": {"failed": ["name", ...]}` and `"ci_launches": <int, 0 to 20>`, with no
+round field and no setting for the limit.
 
 ## 9. Design
 
@@ -114,7 +125,7 @@ due repo.
 ## 10. Security
 
 The merge is pinned to the judged head (`--match-head-commit`), so a push after the judgment can't merge unjudged.
-CI logs are text in a prompt file. Only `omaintain/upkeep-*` branches are pushed and deleted.
+CI logs are text in a prompt file, and the limit bounds how long an agent holds the clone and the user's quota. Only `omaintain/upkeep-*` branches are pushed and deleted.
 
 ## 11. Dependencies
 
@@ -126,7 +137,7 @@ Engine, on e04s03.
 
 ## 13. Steps
 
-1. Failing tests for the CI phase (pending, passed → squash merge, failed → fix → passed, failed → fix → failed → fix → passed with no stop, a fix that changed nothing (failed jobs rerun), a crashed CI agent, missing, closed by hand, merge refused), release, the sweep and the timer kept for it, switched off mid-run → verify: `python3 -I -m unittest discover -s tests -p 'test_upkeep_ci.py' -v`
+1. Failing tests for the CI phase (pending, passed → squash merge, failed → fix → passed, failed → fix → failed → fix → passed, the 21st fix start refused, a fix that changed nothing (failed jobs rerun, not counted), a crashed CI agent, missing, closed by hand, merge refused), release, the sweep and the timer kept for it, switched off mid-run → verify: `python3 -I -m unittest discover -s tests -p 'test_upkeep_ci.py' -v`
 2. engine/ci.py with sync.Job calling it, fork tests unchanged → verify: `python3 -I -m unittest discover -s tests -p 'test_sync.py' -v && python3 -I -m unittest discover -s tests -p 'test_merge.py' -v`
 3. The CI phase, merge, release and sweep in engine/upkeep.py; prompts/upkeep-ci.md; the timer's run advances loops in `checks`; schedule.wanted → verify: `python3 -I -m unittest discover -s tests -p 'test_upkeep_ci.py' -v`
 4. VERSION and manifest.json → verify: `tests/run.sh`
@@ -161,6 +172,12 @@ Scenario: CI fixed
   And its change is committed and pushed to the PR's branch
   And the loop waits for checks again
 
+Scenario: CI fixing stops after 20 launches
+  Given the CI agent has started 20 times for PR #12 and its checks failed again
+  When the timer runs
+  Then no agent starts and PR #12 stays open
+  And me/app needs you with the reason "still going after 20 rounds" and the failed check names
+
 Scenario: the fork job is unchanged
   When the fork tests run
   Then they pass without edits
@@ -181,5 +198,5 @@ tests/run.sh
 
 ## 20. Done when
 
-R1 to R4 hold, tests/run.sh passes with tests/test_sync.py and tests/test_merge.py unedited, and an own repo with merge
+R1 to R5 hold, tests/run.sh passes with tests/test_sync.py and tests/test_merge.py unedited, and an own repo with merge
 on gets its upkeep PR squash-merged after CI on this machine.

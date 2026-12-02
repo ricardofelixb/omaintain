@@ -25,9 +25,10 @@ decisions:
   - >-
     The run is a loop in engine/upkeep.py, woken by each agent's exit the way the fork review loop is (`omaintain upkeep
     step <slug>`): implementing, reviewing until the verdict is clean, then the PR (a draft when merge is off, and the
-    loop ends), then CI fixed until green, and the squash merge. There are no round limits or counters and no way for
-    an agent to give up. Only real failures (an agent process exiting non-zero, as on a crash or quota, and git or
-    GitHub errors) make a repo need the user. A pure `step()` decides and `perform()` acts, as in engine/review.py.
+    loop ends), then CI fixed until green, and the squash merge. Each loop (review, CI fixing) is limited to 20 agent
+    launches, counting every launch, baked in with no setting and no way for an agent to give up; past it the repo needs
+    the user with the latest findings, reason "still going after 20 rounds". Real failures (an agent process exiting
+    non-zero, as on a crash or quota, and git or GitHub errors) make a repo need the user too. A pure `step()` decides and `perform()` acts, as in engine/review.py.
   - >-
     The agent only edits files and writes a short summary. After each agent turn the engine commits the changes,
     pushes the run's branch
@@ -36,8 +37,8 @@ decisions:
   - >-
     No line counting: orchestrate's PR-size rule (MAX_LINES, UNCOUNTED) does not carry over.
   - >-
-    e04 neither uses nor adds a `rounds` setting or field. A separate job removes the fork review's round limit, and
-    e04 takes only `review.verdict()` and `FINDINGS_MAX` from engine/review.py.
+    e04 adds no `rounds` setting or field: the limit is the constant `MAX_LAUNCHES = 20` in engine/upkeep.py, counted in
+    the state's `launches` and `ci_launches`. e04 takes only `review.verdict()` and `FINDINGS_MAX` from engine/review.py.
   - >-
     The reviewer and the CI fixer are the upkeep agent with its model and effort. Verdicts use engine/review.py's
     `VERDICT: clean|findings` format and parser.
