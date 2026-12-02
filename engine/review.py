@@ -492,8 +492,6 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     log, done = run_files(slug, role, round_)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(done)
-        if role == "resolver" and round_ == 1:
-            os.unlink(log)  # a new loop's log starts empty
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
     head = agents.heading(f"{role} round {round_}", preset)
     found = agents.start(

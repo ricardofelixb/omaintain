@@ -892,8 +892,9 @@ def advance(
         log = state.get("log") or ""
         if state.get("run") and "code" in seen:  # the run's end and its verdict, in the log
             agents.note(log, f"[engine] {state['phase']}: the agent exited with code {seen['code']}")
-            kind, found = review.verdict(seen["verdict"])
-            agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else "") if state["phase"] == "reviewing" else "")
+            if state["phase"] == "reviewing":
+                kind, found = review.verdict(seen["verdict"])
+                agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else ""))
         after, actions = step(state, {**seen, "merge": merging}, at)
         starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
