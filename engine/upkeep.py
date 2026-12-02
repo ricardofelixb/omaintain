@@ -492,24 +492,27 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
     }  # fmt: skip
 
 
-def swept(slug: str, warn: Callable[[str], object]) -> str:
+def swept(slug: str, at: datetime.datetime, warn: Callable[[str], object]) -> str:
     """What a repo with no state waits on, as the words for it: an open upkeep PR, which a switch off and on may have left
-    behind with the state. A read that failed leaves it waiting."""
+    behind with the state. It is kept as the repo's last run, a draft, so the row shows it. A read that failed leaves the
+    repo waiting."""
     try:
-        code, out = github.gh(slug, "pr", "list", "--state", "open", "--json", "number,headRefName", "--limit", "100", json_out=True)
+        code, out = github.gh(slug, "pr", "list", "--state", "open", "--json", "number,url,headRefName", "--limit", "1000", json_out=True)
         if code:
             raise ValueError(brief(out))
-        number = next((row["number"] for row in json.loads(out) if str(row["headRefName"]).startswith(BRANCH)), None)
+        found = next((row for row in json.loads(out) if str(row["headRefName"]).startswith(BRANCH)), None)
+        if found:
+            save(slug, {**begin(None, at), "phase": "draft", "pr": {"number": int(found["number"]), "url": str(found["url"])}})
     except (ValueError, KeyError, TypeError) as error:
-        warn(f"upkeep {slug}: gh pr list failed (exit {code}): {error}")
+        warn(f"upkeep {slug}: gh pr list failed: {error}")
         return "its open PRs, which it could not read"
-    return f"PR #{number}" if number else ""
+    return f"PR #{found['number']}" if found else ""
 
 
 def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], object]) -> str:
     """What a repo's last run left open, draft or ready, as the words for it ("PR #12"), else "". Its state is read from
     GitHub: a merged PR ends the wait for good, a closed one is read again for the owner may reopen it (it is a draft
-    again then), and the retained clone of either is let go. A read that failed, or a repo another step holds, leaves
+    again then). A read that failed, or a repo another step holds, leaves
     it waiting."""
     number, phase = ((state or {}).get("pr") or {}).get("number"), (state or {}).get("phase")
     if not number or phase == "merged":
@@ -526,9 +529,7 @@ def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], obje
             held = load(slug) or {}
             if not mine or (held.get("pr") or {}).get("number") != number or held.get("phase") in LIVE:  # or a run began since
                 return label
-            save(slug, {**held, "phase": new, "reason": ""})
-            if new in ("merged", "closed"):
-                release(slug)
+            save(slug, {**held, "phase": new, "reason": ""})  # its `at` stays: a clone kept for the user goes when sweep says
     return "" if new in ("merged", "closed") else label
 
 
@@ -575,7 +576,7 @@ def tend(
             state = load(slug)
             if state and state.get("phase") in LIVE:
                 continue
-            label = holding.get(slug) or ("" if state else swept(slug, warn))
+            label = holding.get(slug) or ("" if state else swept(slug, at, warn))
             if label:  # one open PR per repo: the next run waits for the user to merge or close it
                 if force:
                     say(f"upkeep {slug}: waiting on {label}")
@@ -830,7 +831,7 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
                 waited = at - datetime.datetime.fromisoformat((state or {}).get("at", ""))
             except ValueError:
                 waited = datetime.timedelta(0)
-            if state and state.get("phase") == "needs-you" and waited.total_seconds() > agents.KEPT:
+            if state and state.get("phase") in ("needs-you", "merged", "closed") and waited.total_seconds() > agents.KEPT:
                 release(key)
             for name in names:
                 with contextlib.suppress(OSError):

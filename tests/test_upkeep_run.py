@@ -227,6 +227,7 @@ class Remote(unittest.TestCase):
         if args[:2] == ("pr", "view"):
             return self.viewed
         if args[:2] == ("pr", "list"):
+            self.listing = args
             return self.listed
         self.gh_calls.append((slug, args, Path(args[args.index("--body-file") + 1]).read_text() if "--body-file" in args else None))
         return self.gh_answer
@@ -686,11 +687,19 @@ class After(Remote):
         self.tend(monday)  # the sweep takes the state of a repo that is off
         self.assertIsNone(upkeep.load(SLUG))
         config.set_upkeep_enabled(SLUG, True)
-        self.listed = (0, json.dumps([{"number": 12, "headRefName": "omaintain/upkeep-20261203-0304"}, {"number": 3, "headRefName": "feature"}]))
+        self.listed = (0, json.dumps([{"number": 3, "url": "u3", "headRefName": "feature"}, {"number": 12, "url": f"https://github.com/{SLUG}/pull/12", "headRefName": "omaintain/upkeep-20261203-0304"}]))
         self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
-        self.assertEqual((upkeep.load(SLUG), self.starts, self.said), (None, [], [f"upkeep {SLUG}: waiting on PR #12"]))
+        self.assertEqual((self.starts, self.said), ([], [f"upkeep {SLUG}: waiting on PR #12"]))
+        self.assertIn("1000", self.listing)  # the open PRs are listed, many of them
+        found = upkeep.load(SLUG)  # kept as the last run, so the row shows the PR
+        self.assertEqual((found["phase"], found["pr"]["number"]), ("draft", 12))
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.tend(monday + datetime.timedelta(days=4))
+        self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["folder"], len(self.starts)), ("implementing", ".", 1))
+
+    def test_a_repo_with_no_state_whose_open_prs_cannot_be_listed_waits(self):
         self.listed = (1, "gh: no network")
-        self.assertEqual(len(self.tend(monday)), 1)  # a read that fails holds it too
+        self.assertEqual(len(self.tend()), 1)
         self.assertEqual((upkeep.load(SLUG), self.starts), (None, []))
 
     def test_a_repo_after_the_one_that_starts_has_its_merged_pr_noted_all_the_same(self):
@@ -702,13 +711,16 @@ class After(Remote):
         self.assertEqual(self.tend(monday), [])
         self.assertEqual((len(self.starts), upkeep.load(SLUG)["phase"], upkeep.load(other)["phase"]), (1, "implementing", "merged"))
 
-    def test_a_pr_that_needs_you_and_is_merged_lets_go_of_its_clone(self):
-        monday = self.drafted()
+    def test_a_clone_kept_for_the_user_outlives_the_merge_of_its_pr_until_its_time_is_up(self):
+        self.drafted()
         upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "needs-you", "reason": "PR #12: no checks ran"})
         os.makedirs(upkeep.clone_path(SLUG))
         self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
         self.tend(T0 + datetime.timedelta(days=1))
-        self.assertEqual((upkeep.load(SLUG)["phase"], os.path.lexists(upkeep.clone_path(SLUG))), ("merged", False))
+        self.assertEqual((upkeep.load(SLUG)["phase"], os.path.lexists(upkeep.clone_path(SLUG))), ("merged", True))
+        kept = datetime.timedelta(seconds=agents.KEPT)
+        upkeep.sweep(T0 + datetime.timedelta(days=1) + kept + datetime.timedelta(days=1))
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))
 
     def test_a_pr_merged_before_its_slot_is_noted_and_the_slot_still_comes(self):
         self.drafted()
