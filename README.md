@@ -372,10 +372,11 @@ The check command runs on the runner, through your login shell, at the root of a
 temp folder of its own; both are removed when it ends. Exit 0 is a pass. It can be a chain, such as
 `npm ci && npm run build && npm test`; a command that needs `CI` set exports it itself. It runs in the background, in
 its own systemd unit, Sync now's included, so a suite that takes half an hour holds up nothing: a run starts it and a
-later run reads its result. A check still running after 60 minutes is stopped, with all its unit's processes, and
-fails; its log ends with
-`timed out after 60 min: stopped`. Without a systemd user session a check has no unit: its session and what has its
-`OMAINTAIN_CHECK` environment variable are stopped, and a process that left both and cleared its environment is missed.
+later run reads its result. A check still running after 60 minutes is killed then, with all its unit's processes, by
+systemd (`RuntimeMaxSec`), whenever the next run comes; that run fails it, its log ending with
+`timed out after 60 min: stopped`. Without a systemd user session a check has no unit: `timeout` kills its session at
+60 minutes, the next run what has its `OMAINTAIN_CHECK` environment variable, and a process that left both and cleared
+its environment is missed.
 Each commit is checked once; Sync now runs a failed one again, and so does a changed
 command. The fork's status line says `checking <sha>` while one runs; a failed or timed-out one shows under it with
 its log, which is kept for a week in `$XDG_STATE_HOME/omaintain/checks/`.

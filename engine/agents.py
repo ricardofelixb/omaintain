@@ -796,14 +796,16 @@ def user_session() -> bool:
 
 def start(
     cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = "",
-    tmp: str = "", contained: bool = False,
+    tmp: str = "", contained: bool = False, limit: int = 0,
 ) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
     systemd as a unit of its own, named `unit` when given, as is a `contained` run whenever the user has a systemd
-    session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tmp` is made its temp
+    session: its unit's cgroup holds all it starts. Otherwise in a session of its own. One with a `limit` is killed
+    after that many seconds, by systemd its whole unit, else by timeout(1) its process group. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
     {"unit": name} or {"pid": pid}."""
     argv = [login_shell(), "-lc", cmd]
+    limited = [f"--property=RuntimeMaxSec={limit}"] if limit else []
     try:
         private(log)
         if tmp:
@@ -818,8 +820,10 @@ def start(
                 # systemd would expand the command's ${...} itself, emptying the values the shell is to read there
                 "systemd-run", "--user", "--collect", "--quiet", "--expand-environment=no", f"--working-directory={where}",
                 f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets,
-                *([f"--unit={unit}"] if unit else []), "env", "-u", "CI", *argv,
+                *limited, *([f"--unit={unit}"] if unit else []), "env", "-u", "CI", *argv,
             ]  # fmt: skip
+        elif limit:
+            argv = ["timeout", "--signal=KILL", str(limit), *argv]  # it leads the session: its group goes with it
         with open(log, "a") as out:
             child = spawn(argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as error:

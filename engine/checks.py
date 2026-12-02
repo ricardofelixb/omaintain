@@ -48,7 +48,8 @@ def state(slug: str, sha: str, command: str) -> str:
     if not held:
         return ""
     done, code = review.finished(held)
-    if not done and isinstance(held.get("at"), (int, float)) and time.time() - held["at"] >= LIMIT:
+    # still running at its deadline, or killed there (by its unit's RuntimeMaxSec or timeout): no exit code was left
+    if (not done or code is None) and isinstance(held.get("at"), (int, float)) and time.time() - held["at"] >= LIMIT:
         stop(slug, held)
         done, code = True, TIMED_OUT
     if not done:
@@ -73,7 +74,7 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
     cmd = f"(\n{agents.clearing(checked, run)}\n); echo $? > {shlex.quote(done)}"
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
-    found = agents.start(cmd, where, log, {**env, TAG: unit}, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True)
+    found = agents.start(cmd, where, log, {**env, TAG: unit}, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True, limit=LIMIT)
     save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time(), "tag": unit})
 
 
