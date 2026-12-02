@@ -140,11 +140,21 @@ def selection() -> str:
     return choice()[1]
 
 
-def editing_key(review: bool = False) -> str:
-    return "editingReview" if review else "editing"
+def editing_key(review: agents.Which = False) -> str:
+    return "editingUpkeepReview" if review == agents.UPKEEP_REVIEW else "editingReview" if review else "editing"
 
 
-def editing(review: bool = False) -> str:
+def instructions_flags(review: agents.Which = False) -> List[str]:
+    """The `instructions` flags that name whose instructions these are."""
+    return ["--upkeep-review"] if review == agents.UPKEEP_REVIEW else ["--review"] if review else []
+
+
+def instructions_of(args: List[str]) -> agents.Which:
+    """Whose instructions an `instructions` command line is about."""
+    return agents.UPKEEP_REVIEW if "--upkeep-review" in args else "--review" in args
+
+
+def editing(review: agents.Which = False) -> str:
     """The copy of the runner's instructions (with `review` the reviewer's) that is open for editing; '' when none
     is, as after choosing a runner."""
     path = panel().get(editing_key(review))
@@ -167,16 +177,17 @@ def session() -> Iterator[None]:
         lock.__exit__(None, None, None)
 
 
-def save(target: str, opened: str = "", review: bool = False) -> None:
+def save(target: str, opened: str = "", review: agents.Which = False) -> None:
     """The runner and the copy of its instructions open for editing. Without a copy this is a new choice of a runner:
     one opened before belongs to none, and what an editor still saves to it stays in it and goes nowhere. With
-    `review` the copy opened is the reviewer's instructions, and the conflict's stays open, and the other way round."""
+    `review` the copy opened is the reviewer's instructions (fork's or upkeep's); the others' copies stay open."""
     with session():
         held = {"runner": target, "selection": selection() if opened else secrets.token_hex(8)}
         if opened:
-            other = editing(not review)
-            if other:
-                held[editing_key(not review)] = other
+            for which in agents.WHICH:
+                other = editing(which) if which != review else ""
+                if other:
+                    held[editing_key(which)] = other
             held[editing_key(review)] = opened
         os.makedirs(config.config_dir(), exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
@@ -211,7 +222,7 @@ def choose(target: str) -> str:
     says when its editor is done with it: its path is returned when it says what its runner does not have, as when
     the runner was unreachable or the choice came before the panel sent it, '' otherwise."""
     with session():
-        paths = [path for path in (editing(), editing(review=True)) if path and not sent(path)]
+        paths = [path for path in map(editing, agents.WHICH) if path and not sent(path)]
         save(target)
         return " and ".join(paths)
 
@@ -281,6 +292,7 @@ def hand_over(target: str) -> str:
         raise Error(f"{config.path()} can't be read ({error})") from None
     payload = json.dumps({
         "config": held, "instructions": agents.own_instructions() or None, "review": agents.own_instructions(review=True) or None,
+        "upkeepReview": agents.own_instructions(agents.UPKEEP_REVIEW) or None,
     }).encode()
     answer = remote(target, f"{ENTRY} runner receive", "receive the config", payload).splitlines()
     return answer[-1] if answer else ""
@@ -292,6 +304,7 @@ def receive(raw: bytes) -> str:
     try:
         payload = json.loads(raw)
         held, text, review = payload.get("config"), payload.get("instructions"), payload.get("review")
+        upkeep_review = payload.get("upkeepReview")
     except (ValueError, AttributeError):
         raise Error("the config sent is not JSON") from None
     with config.transaction():
@@ -310,6 +323,9 @@ def receive(raw: bytes) -> str:
         if isinstance(review, str) and review.strip() and not agents.own_instructions(review=True):
             agents.put_instructions(review, review=True)
             took.append("review instructions")
+        if isinstance(upkeep_review, str) and upkeep_review.strip() and not agents.own_instructions(agents.UPKEEP_REVIEW):
+            agents.put_instructions(upkeep_review, agents.UPKEEP_REVIEW)
+            took.append("upkeep review instructions")
     return " and ".join(took) or "nothing"
 
 
@@ -427,7 +443,7 @@ def forward(target: str, args: List[str], data: Optional[bytes] = None, detach: 
     return code
 
 
-def pull_instructions(target: str, review: bool = False) -> str:
+def pull_instructions(target: str, review: agents.Which = False) -> str:
     """`instructions edit` with a remote runner: the runner's instructions (its own or the shipped ones) copied to a
     file kept for this choice of that runner, which the panel opens and the service sends back on each change; returns
     its path. A copy already open is returned as it is and never written again, since an editor may be saving to it.
@@ -436,7 +452,7 @@ def pull_instructions(target: str, review: bool = False) -> str:
         path, chosen = editing(review) if current() == target else "", selection()
     if path:
         return path
-    code, out = call(target, ["instructions", "show", *(["--review"] if review else [])])
+    code, out = call(target, ["instructions", "show", *instructions_flags(review)])
     if code:
         raise Error(github.redact(github.last(out.strip())) or f"{target} did not show its instructions")
     with session():  # the fetch took a while: a machine may have been chosen, this one again too
@@ -458,7 +474,7 @@ def send_edited(target: str, args: List[str]) -> int:
     it. Refused when this runner has none open, as when another was chosen since the caller read which one runs. The
     lock is kept until the runner has the text, so no switch and no later save can pass a save under way."""
     with session():
-        path = editing("--review" in args) if current() == target else ""
+        path = editing(instructions_of(args)) if current() == target else ""
         if not path:
             raise Error(f"no instructions are open for {target}: choose Edit instructions again")
         with open(path, "rb") as f:

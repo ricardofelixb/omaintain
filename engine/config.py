@@ -146,8 +146,8 @@ def enabled_slugs() -> List[str]:
 
 def upkeep() -> Dict[str, Any]:
     """The upkeep of the user's own repos, apart from the fork settings: {"repos": {slug: {"enabled", "merge"}},
-    "schedule": {"weekdays", "hour"}, "agent"}, the default for each the config lacks or holds wrong; agent {} is the
-    first installed preset."""
+    "schedule": {"weekdays", "hour"}, "agent", "reviewer"}, the default for each the config lacks or holds wrong; agent
+    {} is the first installed preset, reviewer {} the agent."""
     held = load().get("upkeep")
     held = held if isinstance(held, dict) else {}
     repos = held.get("repos") if isinstance(held.get("repos"), dict) else {}
@@ -165,6 +165,7 @@ def upkeep() -> Dict[str, Any]:
             "hour": hour if type(hour) is int and 0 <= hour <= 23 else UPKEEP_SCHEDULE["hour"],
         },
         "agent": choice_of(held.get("agent")),
+        "reviewer": choice_of(held.get("reviewer")),
     }
 
 
@@ -424,6 +425,11 @@ def set_upkeep_schedule(weekdays: Optional[List[str]] = None, hour: Optional[int
 def set_upkeep_agent(choice: Dict[str, str]) -> None:
     """Save upkeep's agent choice, checked by its caller; the fork agent is not touched."""
     change_upkeep(lambda held: held.update(agent=choice))
+
+
+def set_upkeep_reviewer(choice: Dict[str, str]) -> None:
+    """Save upkeep's reviewer, checked by its caller; {} is upkeep's agent. The fork reviewer is not touched."""
+    change_upkeep(lambda held: held.update(reviewer=choice))
 
 
 def save(data: Dict[str, Any]) -> None:

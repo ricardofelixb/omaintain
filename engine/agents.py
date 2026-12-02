@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from engine import config, github, skills
 
@@ -553,21 +553,27 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None, ext
     return "".join(f"{key}={word}; " for key, word in bindings.items()) + text
 
 
-def instructions_name(review: bool = False) -> str:
+# Whose instructions: False the conflict agent's, True the fork reviewer's, UPKEEP_REVIEW upkeep's reviewer's.
+UPKEEP_REVIEW = "upkeep-review"
+Which = Union[bool, str]
+WHICH: Tuple[Which, ...] = (False, True, UPKEEP_REVIEW)
+
+
+def instructions_name(review: Which = False) -> str:
     """The file name of the instructions: the conflict's, or with `review` the reviewer's, shipped and the user's."""
-    return "review.md" if review else "fork-conflicts.md"
+    return "upkeep-review.md" if review == UPKEEP_REVIEW else "review.md" if review else "fork-conflicts.md"
 
 
-def shipped_instructions(review: bool = False) -> str:
+def shipped_instructions(review: Which = False) -> str:
     """The shipped instructions, which the installed copy carries next to engine/."""
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", instructions_name(review))
 
 
-def user_instructions(review: bool = False) -> str:
+def user_instructions(review: Which = False) -> str:
     return os.path.join(config.config_dir(), instructions_name(review))
 
 
-def own_instructions(review: bool = False) -> str:
+def own_instructions(review: Which = False) -> str:
     """The user's instructions, '' when they have none: no file, or one with nothing in it. One that can't be read is
     an OSError or a ValueError, not a reason to fall back on the shipped ones."""
     try:
@@ -578,12 +584,12 @@ def own_instructions(review: bool = False) -> str:
     return text if text.strip() else ""
 
 
-def instructions_in_use(review: bool = False) -> Tuple[str, str]:
+def instructions_in_use(review: Which = False) -> Tuple[str, str]:
     """("user" | "shipped", the path of the instructions a run gives the agent)."""
     return ("user", user_instructions(review)) if own_instructions(review) else ("shipped", shipped_instructions(review))
 
 
-def instructions(review: bool = False) -> str:
+def instructions(review: Which = False) -> str:
     """The instructions a run gives the agent: the user's own, else the shipped ones."""
     own = own_instructions(review)
     if own:
@@ -592,7 +598,7 @@ def instructions(review: bool = False) -> str:
         return f.read()
 
 
-def edit_instructions(review: bool = False) -> str:
+def edit_instructions(review: Which = False) -> str:
     """The user's instructions file, a copy of the shipped one when they have none yet; returns where it is."""
     path = user_instructions(review)
     if not own_instructions(review):
@@ -601,7 +607,7 @@ def edit_instructions(review: bool = False) -> str:
     return path
 
 
-def put_instructions(text: str, review: bool = False) -> None:
+def put_instructions(text: str, review: Which = False) -> None:
     """`instructions put`: the user's instructions become this text; none at all is a reset."""
     if not text.strip():
         reset_instructions(review)
@@ -623,7 +629,7 @@ def write_private(path: str, text: str) -> None:
         raise
 
 
-def reset_instructions(review: bool = False) -> None:
+def reset_instructions(review: Which = False) -> None:
     """Back to the shipped instructions: the user's file is removed."""
     try:
         os.unlink(user_instructions(review))

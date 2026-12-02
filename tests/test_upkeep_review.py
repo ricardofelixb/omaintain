@@ -434,6 +434,7 @@ class Loop(Remote):
 
     def test_with_no_reviewer_set_the_review_starts_the_agent_with_its_model_and_effort(self):
         self.assertEqual(config.upkeep()["reviewer"], {})
+        config.set_upkeep_agent({"custom": "my-agent {model} {effort} {prompt}", "model": "m1", "effort": "high"})
         self.start()
         self.agent_ends()
         self.assertEqual(self.advance()["phase"], "reviewing")
@@ -444,6 +445,7 @@ class Loop(Remote):
     def test_the_reviewer_set_for_upkeep_reviews_with_its_model_and_effort_and_the_agent_fixes(self):
         both = [{"id": "claude", "name": "Claude Code", "path": "/bin/claude"}, {"id": "codex", "name": "Codex", "path": "/bin/codex"}]
         config.set_upkeep_reviewer({"preset": "codex", "model": "r1", "effort": "low"})
+        config.set_upkeep_agent({"custom": "my-agent {model} {effort} {prompt}", "model": "m1", "effort": "high"})
         with mock.patch.object(agents, "installed", lambda: both):
             self.start()
             config.set_upkeep_reviewer({"preset": "claude"})  # the run keeps the reviewer it started with
@@ -487,7 +489,7 @@ class Loop(Remote):
     def test_a_run_started_before_the_choice_was_kept_goes_on_with_the_setting_and_keeps_it_from_then_on(self):
         self.start()
         state = upkeep.load(SLUG)
-        del state["choice"]  # made by the version before
+        del state["choice"], state["review_choice"]  # made by the version before
         upkeep.save(SLUG, state)
         self.agent_ends()
         state = self.advance()
