@@ -22,8 +22,8 @@ CLAIM, PUSH1, PUSH2, OTHER = "c" * 40, "1" * 40, "2" * 40, "9" * 40
 FACTS = {"base": "main", "theirs": "main", "sha": "u" * 40, "files": ["src/app.ts"], "parent": "up/app", "pr": 1}
 
 
-def seen(done=True, head=CLAIM, verdict=None, log="", code=0):
-    return {"done": done, "code": code if done else None, "head": head, "verdict": verdict, "log": log}
+def seen(done=True, head=CLAIM, verdict=None, log="", code=0, reply=None):
+    return {"done": done, "code": code if done else None, "head": head, "verdict": verdict, "log": log, "reply": reply}
 
 
 def todo(actions):
@@ -115,6 +115,32 @@ class Step(unittest.TestCase):
         self.assertEqual(review.words(done), "the agent stopped without pushing")
         blocked, _ = review.step(state, seen(head=CLAIM, log="x\nBLOCKED: the fork's tests need a secret\n"), T0 + HOUR)
         self.assertEqual(review.words(blocked), "the agent stopped without pushing: BLOCKED: the fork's tests need a secret")
+
+    def answered(self, rounds=3):
+        """A loop in round 2: the reviewer had findings on the first push."""
+        state = self.resolved(self.claimed(rounds), PUSH1)
+        state, _ = review.step(state, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt lost X"), T0 + 2 * HOUR)
+        self.assertEqual((state["phase"], state["round"], state["base"]), ("resolving", 2, PUSH1))
+        return state
+
+    def test_a_resolver_that_answers_findings_without_a_push_goes_back_to_the_reviewer(self):
+        state = self.answered(rounds=2)
+        reply = "1. a.txt: X is upstream's now, in u123; the merge is right as it is"
+        again, actions = review.step(state, seen(head=PUSH1, reply=reply), T0 + 3 * HOUR)
+        self.assertEqual(todo(actions), ["start-reviewer"])
+        self.assertEqual((again["phase"], again["round"], again["reviewed"], again["answer"]), ("reviewing", 2, PUSH1, reply))
+        clean, actions = review.step(again, seen(head=PUSH1, verdict="VERDICT: clean"), T0 + 4 * HOUR)
+        self.assertEqual((clean["phase"], todo(actions)), ("clean", ["comment", "ready-pr"]))
+        capped, _ = review.step(again, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt lost X"), T0 + 4 * HOUR)
+        self.assertEqual((capped["phase"], capped["reason"]), ("needs-you", "cap"))  # a round like any other
+
+    def test_a_resolver_that_answers_findings_blocked_or_broken_needs_the_user(self):
+        state = self.answered()
+        for said in (seen(head=PUSH1, log="BLOCKED: X is the owner's call\n"), seen(head=PUSH1, reply="BLOCKED: X is the owner's call"),
+                     seen(head=PUSH1, code=1), seen(head=PUSH1, code=None)):  # fmt: skip
+            done, actions = review.step(state, said, T0 + 3 * HOUR)
+            self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
+        self.assertEqual(review.words(done), "the agent stopped without pushing")
 
     def test_a_run_that_overruns_needs_the_user_and_is_left_running(self):
         state = self.claimed()
@@ -238,6 +264,14 @@ class Prompts(unittest.TestCase):
         round3 = review.with_findings(round2, 3, "1. still")
         self.assertEqual(round3.count("# Review findings"), 1)
         self.assertNotIn("banner", round3)
+        reply = review.with_findings(base, 2, "1. x", "/a/me-app.reply.md")
+        self.assertIn("Reply file: /a/me-app.reply.md", reply)
+
+    def test_the_reviewer_gets_the_resolvers_answer_to_its_findings(self):
+        state = {**review.begin(CLAIM, 3, FACTS), "round": 2, "reviewed": PUSH1, "findings": "1. a.txt lost X", "answer": "1. X is upstream's"}
+        text = review.reviewer_prompt("me/app", state, "m" * 40, "/v").split("# Review the merge")[0]
+        self.assertIn("# The other agent's answer to them\n\n1. X is upstream's", text)
+        self.assertNotIn("answer to them", review.reviewer_prompt("me/app", {**state, "answer": ""}, "m" * 40, "/v"))
 
     def facts_of(self, conventions=False):
         state = {**review.begin(CLAIM, 3, FACTS), "round": 2, "reviewed": PUSH2, "findings": "1. earlier finding"}
