@@ -142,7 +142,7 @@ class Merging(ChecksCase):
         config.set_check_command("me/app", f'{steps} && touch "$TMPDIR/junk" node_modules && for n in 1 2; do test -f a.txt || exit 1; done')
         head = self.open_sync_pr()
         self.assertEqual(self.children[0].args[:2], ["/bin/sh", "-lc"])
-        deadline = shlex.join([checks.agents.DEADLINE, str(checks.LIMIT), f"{checks.TAG}={checks.record('me/app', head)['tag']}", "/bin/sh", "-c"])
+        deadline = shlex.join([checks.agents.DEADLINE, str(checks.LIMIT), f"{checks.TAG}={checks.record('me/app', head)['tag']}", str(self.held(head, ".timedout")), "/bin/sh", "-c"])
         self.assertIn(deadline, self.children[0].args[2])  # the check's own command, under its deadline
         self.finish()
         read = lambda name: (out / name).read_text().strip()

@@ -69,14 +69,14 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     prune(slug)
     run, log, done = named(slug, sha, ".run"), named(slug, sha, ".log"), named(slug, sha, ".done")
     where = os.path.join(run, "checkout")
-    for left in (run, done):
+    for left in (run, done, named(slug, sha, ".timedout")):
         agents.remove(left)
     os.makedirs(where, mode=0o700)
     fetch = f"{shlex.join(('git', *github.GIT_AUTH))} fetch -q --depth 1 {shlex.quote(url)} {shlex.quote(sha)}"
     checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
     # at the limit the deadline stops all it runs and exits 124, and the check ends as any does: recorded, folder gone
-    limited = shlex.join([sys.executable, "-I", agents.DEADLINE, str(LIMIT), f"{TAG}={unit}", agents.login_shell(), "-c", checked])
+    limited = shlex.join([sys.executable, "-I", agents.DEADLINE, str(LIMIT), f"{TAG}={unit}", named(slug, sha, ".timedout"), agents.login_shell(), "-c", checked])
     cmd = f"(\n{agents.clearing(limited, run)}\n); echo $? > {shlex.quote(done)}"
     found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True, limit=LIMIT + GRACE, tag=f"{TAG}={unit}")
     save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time(), "tag": unit})
@@ -97,6 +97,7 @@ def stop(slug: str, held: Dict[str, Any]) -> None:
         deadline.kill_tagged(f"{TAG}={held['tag']}".encode())
     with contextlib.suppress(OSError), open(str(held.get("log") or os.devnull), "a") as log:
         log.write(f"\ntimed out after {LIMIT // 60} min: stopped\n")
+    agents.write_private(named(slug, held["sha"], ".timedout"), "")
     agents.write_private(str(held["done"]), f"{TIMED_OUT}\n")
     agents.remove(named(slug, held["sha"], ".run"))
 
@@ -141,8 +142,8 @@ def latest(slug: str, command: str) -> Optional[Dict[str, str]]:
         return None
     last = max(held, key=lambda one: one["at"])
     found = state(slug, last["sha"], command)  # which may stop it: what it holds is read after
-    _, code = review.finished(record(slug, last["sha"]))  # 124: stopped at the limit, by itself or here
-    timed_out = found == "failed" and code == TIMED_OUT
+    # stopped at the limit, by itself or here; not a command's own exit 124
+    timed_out = found == "failed" and os.path.exists(named(slug, last["sha"], ".timedout"))
     return {"sha": last["sha"], "state": found, "log": str(last.get("log") or ""), "timedOut": timed_out}
 
 

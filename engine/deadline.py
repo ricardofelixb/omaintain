@@ -1,7 +1,7 @@
 """Run a command until a deadline: then kill its process group, and every process of the user's that carries its tag
-in the environment, which leaving the group does not drop, but this one and those it runs in; say so on stderr, and
-exit 124, as timeout(1) does, so that what runs it records the end. Standard library only, so that it runs as a
-script: deadline.py SECONDS NAME=VALUE COMMAND..."""
+in the environment, which leaving the group does not drop, but this one and those it runs in; say so on stderr, leave
+the MARK file, which tells the end from the command's own exit 124, and exit 124, as timeout(1) does, so that what runs
+it records the end. Standard library only, so that it runs as a script: deadline.py SECONDS NAME=VALUE MARK COMMAND..."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def tagged(pid: str, tag: bytes) -> bool:
 
 
 def main(args: List[str]) -> int:
-    seconds, tag, command = int(args[0]), args[1], args[2:]
+    seconds, tag, mark, command = int(args[0]), args[1], args[2], args[3:]
     child = subprocess.Popen(command, preexec_fn=os.setpgrp)  # a group of its own: all it starts, and not this one
     try:
         code = child.wait(seconds)
@@ -62,6 +62,9 @@ def main(args: List[str]) -> int:
         if tag:
             kill_tagged(tag.encode())
         child.wait()
+        if mark:
+            with contextlib.suppress(OSError), open(mark, "w"):
+                pass
         print(f"\ntimed out after {seconds // 60} min: stopped", file=sys.stderr, flush=True)
         return TIMED_OUT
     return code if code >= 0 else 128 - code
