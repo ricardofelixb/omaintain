@@ -134,13 +134,23 @@ class Step(unittest.TestCase):
         state, actions = upkeep.step(implementing(), seen(done=False, code=None), self.LATER)
         self.assertEqual((state, actions), (implementing(), []))
 
-    def test_an_agent_that_crashed_needs_you_with_the_last_line_of_its_log_and_pushes_nothing(self):
-        log = "working\n\nError: usage limit reached\n\n"
+    def test_an_agent_that_crashed_needs_you_in_one_sentence_and_pushes_nothing(self):
+        log = (
+            "ls: cannot access 'node_modules': No such file or directory\n"
+            "[session] claude-opus · cwd /home/me/upkeep/me.app/clone · session_id 0f3a\n"
+            "[assistant] Error: the build broke\n[result ERROR] success · 14 turns · $0.7636 · 55.4s\n"
+        )
         state, actions = upkeep.step(implementing(), seen(code=1, log=log), self.LATER)
-        self.assertEqual((state["phase"], actions), ("needs-you", []))
-        self.assertIn("usage limit reached", state["reason"])
-        self.assertIn("1", state["reason"])
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "the agent stopped with an error"))
         self.assertEqual(state["at"], self.LATER.isoformat(timespec="seconds"))
+
+    def test_an_agent_out_of_its_usage_needs_you_until_its_limit_resets(self):
+        log = (
+            "[session] claude-opus · cwd /home/me/upkeep/me.app/clone · session_id 0f3a\n"
+            "[assistant] You've hit your 5-hour limit · resets 9:10pm (UTC)\n[result ERROR] success · 14 turns · $0.7636 · 55.4s\n"
+        )
+        state, _ = upkeep.step(implementing(), seen(code=1, log=log), self.LATER)
+        self.assertEqual(state["reason"], "Claude hit its usage limit, resets 9:10pm")
 
     def test_an_agent_with_no_exit_code_counts_as_crashed(self):
         state, actions = upkeep.step(implementing(), seen(code=None), self.LATER)
@@ -487,12 +497,11 @@ class After(Remote):
         self.assertEqual((state["phase"], state["reason"], state["pr"]), ("nothing", "nothing to change in .", None))
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
-    def test_the_agent_crashed_so_nothing_is_pushed_and_the_repo_needs_you_with_that_log_line(self):
+    def test_the_agent_crashed_so_nothing_is_pushed_and_the_repo_needs_you(self):
         self.start()
         self.finish(code=1, log="thinking\nusage limit reached\n")  # its edits are not committed either
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("usage limit reached", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "the agent stopped with an error"))
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
     def test_a_refused_push_needs_you_with_the_message_and_opens_no_pr(self):
