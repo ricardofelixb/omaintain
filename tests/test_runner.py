@@ -121,6 +121,22 @@ class RunnerCase(unittest.TestCase):
 
 
 class Use(RunnerCase):
+    def test_two_pushes_unpack_in_folders_of_their_own(self):
+        """A second push, from another panel, must not remove the folder the first is extracting into."""
+        used = self.vps / "unpacked"
+        tar = self.vps / "bin/tar"
+        real = tar.resolve()
+        tar.unlink()
+        tar.write_text(f'#!/bin/sh\nfor a; do last=$a; done; echo "$last" >> "$HOME/unpacked"\nexec {real} "$@"\n')
+        tar.chmod(0o755)
+        self.assertTrue(runner.copy_engine("vps"))
+        runner.copy_engine("vps")
+        folders = used.read_text().splitlines()
+        self.assertEqual(len(folders), 2)
+        self.assertNotEqual(folders[0], folders[1], "each push has a folder of its own")
+        self.assertEqual(sorted(path.name for path in (self.vps / ".local/share").iterdir()), ["omaintain"],
+                         "and removes only its own, leaving none behind")
+
     def test_moving_the_maintenance_to_a_vps(self):
         self.assertEqual(self.use("vps"), 0, self.err.getvalue())
         engine = self.vps / ".local/share/omaintain"
