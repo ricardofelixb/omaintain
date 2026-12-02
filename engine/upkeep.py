@@ -280,7 +280,7 @@ def describe(slug: str) -> str:
     found = status_of(slug)
     if not found:
         return ""
-    names = found["ci"]["failed"] if found["phase"] in ("fixing-ci", "needs-you") else []
+    names = found["ci"]["failed"] if found["phase"] in ("checks", "fixing-ci", "needs-you") else []
     pr = found["pr"] or {}
     parts = [found["phase"], f"PR #{pr['number']}" if pr.get("number") else "", f"failed: {', '.join(names)}" if names else ""]
     return "  ".join(part for part in parts if part)
@@ -548,7 +548,7 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
     if done and code == 0:
         try:
             restore_config(slug)
-            was = (state.get("pushed") or {}).get("sha") if state.get("phase") == "fixing-ci" else state["base"]  # what the agent started from
+            was = state.get("ci_from") if state.get("phase") == "fixing-ci" else state["base"]  # what the agent started from
             seen["changed"] = bool(must(clone_path(slug), "status", "--porcelain").strip()) or must(clone_path(slug), "rev-parse", "HEAD") != was
             if state.get("phase") == "reviewing":
                 seen["verdict"] = review.read(state.get("verdict") or "")
@@ -650,6 +650,18 @@ def push(slug: str, state: Dict[str, Any], at: datetime.datetime) -> None:
     commit(slug, state, f"Fix failing checks: {', '.join((state.get('ci') or {}).get('failed') or [])}")
     must(where, "push", "-q", github.remote_url(slug), f"HEAD:refs/heads/{branch}")
     state["pushed"] = {"sha": must(where, "rev-parse", "HEAD").strip(), "at": stamp(at)}
+
+
+def catch_up(slug: str, state: Dict[str, Any]) -> None:
+    """Bring the run's clone to the PR head that was judged, which someone else may have pushed to, and keep it as the
+    head the CI agent starts from. Raises agents.Error."""
+    where, head = clone_path(slug), (state.get("pushed") or {}).get("sha") or ""
+    if not head:
+        raise agents.Error("there is no PR head to start the CI agent from")
+    if must(where, "rev-parse", "HEAD").strip() != head:
+        must(where, "fetch", "-q", github.remote_url(slug), f"refs/heads/{state['branch']}")
+        must(where, "reset", "-q", "--hard", head)
+    state["ci_from"] = head
 
 
 def rerun(slug: str, state: Dict[str, Any]) -> None:
@@ -773,6 +785,7 @@ def perform(
                 start_agent(slug, state, at, start, "fix", with_findings(prompt(state["pass"], state["folder"]), state["findings"]))
             elif action["do"] == "ci-fix":
                 agents.remove(named(slug, ".summary.md"))  # the fix's own, not the change's
+                catch_up(slug, state)
                 start_agent(slug, state, at, start, "ci", ci_prompt(state))
             elif action["do"] == "push":
                 push(slug, state, at)
