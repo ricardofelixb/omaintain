@@ -692,6 +692,26 @@ class After(Remote):
         self.tend(monday)
         self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["folder"], len(self.starts)), ("implementing", "engine", 1))
 
+    def test_a_reviewer_that_opens_the_pr_after_the_timer_looked_still_holds_the_slot(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        drafted = upkeep.load(SLUG)
+        upkeep.save(SLUG, {**drafted, "phase": "reviewing", "run": {"pid": os.getpid()}})
+        with mock.patch.object(upkeep, "sweep", lambda at: upkeep.save(SLUG, drafted)):  # the reviewer ends between the two loops
+            self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
+    def test_a_repo_switched_off_keeps_a_closed_pr_for_the_owner_may_reopen_it_and_the_timer_does_not_wait_on_it(self):
+        monday = self.drafted()
+        config.set_upkeep_enabled(SLUG, False)
+        self.viewed = (0, '{"state": "CLOSED", "headRefOid": "abc"}')
+        self.tend(monday)
+        self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.leftovers()), ("closed", []))
+        config.set_upkeep_enabled(SLUG, True)
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
     def test_a_repo_switched_off_is_swept_once_its_pr_is_merged(self):
         monday = self.drafted()
         config.set_upkeep_enabled(SLUG, False)
@@ -717,6 +737,15 @@ class After(Remote):
         self.assertEqual((upkeep.load(SLUG)["phase"], os.path.lexists(upkeep.clone_path(SLUG))), ("merged", True))
         kept = datetime.timedelta(seconds=agents.KEPT)
         upkeep.sweep(T0 + datetime.timedelta(days=1) + kept + datetime.timedelta(days=1))
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))
+
+    def test_a_clone_kept_for_the_user_is_swept_when_its_pr_is_reopened_as_a_draft(self):
+        self.drafted()
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "draft"})
+        os.makedirs(upkeep.clone_path(SLUG))
+        upkeep.sweep(T0 + datetime.timedelta(days=1))
+        self.assertTrue(os.path.lexists(upkeep.clone_path(SLUG)))
+        upkeep.sweep(T0 + datetime.timedelta(seconds=agents.KEPT) + datetime.timedelta(days=1))
         self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))
 
     def test_a_pr_merged_before_its_slot_is_noted_and_the_slot_still_comes(self):
