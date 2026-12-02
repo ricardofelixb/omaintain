@@ -23,12 +23,12 @@ function shortName(slug) {
   return text.slice(text.indexOf("/") + 1)
 }
 
-// The one line under a fork's name: a switched-on fork's state once a run reported it, else how far behind upstream
-// it is when the status said; an archived fork says so.
+// The one line under a fork's name: a switched-on fork's state once a run reported it, a local check that runs
+// included, else how far behind upstream it is when the status said; an archived fork says so.
 function statusText(fork, nowMs) {
   if (!fork) return ""
   if (fork.enabled && fork.needsYou !== undefined)
-    return [behindText(fork), fork.pr ? prText(fork.pr) : "", lastRunText(fork.lastRun, nowMs)].filter(Boolean).join(" · ")
+    return [behindText(fork), fork.pr ? prText(fork.pr) : "", checkingText(fork), lastRunText(fork.lastRun, nowMs)].filter(Boolean).join(" · ")
   if (fork.archived) return "archived"
   return behindText(fork)
 }
@@ -138,13 +138,13 @@ function reviewFindings(fork) {
 }
 
 // What a fork's agent is doing: its review loop's line when it has one, else working on the claimed conflict since a
-// time of day, or stopped. Empty without one.
+// time of day, or stopped. Empty without one, also once a loop is over.
 function agentText(fork) {
   var agent = fork && fork.enabled ? fork.agent : null
   if (agent && agent.waiting) return "waiting for the agent"
   var loop = reviewText(fork)
   if (loop) return loop
-  if (!agent) return fork && fork.enabled && fork.lastLog ? "last agent run" : ""
+  if (!agent) return ""
   if (!agent.working) return "agent stopped before resolving the conflicts"
   var at = new Date(Date.parse(agent.since))
   if (!isFinite(at.getTime())) return "agent resolving the conflicts"
@@ -157,17 +157,28 @@ function plainPath(log) {
   return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
 }
 
+// The log of an agent run that needs the user: its loop stopped, or it stopped before resolving. Empty while it works.
 function agentLog(fork) {
-  var loop = fork && fork.enabled && fork.review ? String(fork.review.log || "") : ""
-  var log = loop || (fork && fork.enabled && fork.agent ? String(fork.agent.log || "") : "")
-  return plainPath(log || (fork && fork.enabled ? String(fork.lastLog || "") : ""))  // of a loop that is over, kept a while
+  if (!fork || !fork.enabled) return ""
+  if (fork.review) return stoppedReview(fork) ? plainPath(String(fork.review.log || "")) : ""
+  return fork.agent && fork.agent.working === false ? plainPath(String(fork.agent.log || "")) : ""
 }
 
-// What a fork's local checks made of the newest commit they ran on. Empty without one, or when it is to run again.
+function localCheck(fork) {
+  return fork && fork.enabled && fork.localChecks && fork.check ? fork.check : null
+}
+
+// A local check that runs, for the fork's status line: "checking d3ee8e7". Empty otherwise.
+function checkingText(fork) {
+  var check = localCheck(fork)
+  return check && check.state === "running" ? "checking " + String(check.sha).slice(0, 7) : ""
+}
+
+// The newest local check's own row, only when it failed or timed out. Empty otherwise.
 function checkText(fork) {
-  var check = fork && fork.enabled && fork.localChecks ? fork.check : null
-  if (!check || ["running", "passed", "failed"].indexOf(check.state) < 0) return ""
-  return "local checks " + check.state + " on " + String(check.sha).slice(0, 7)
+  var check = localCheck(fork)
+  if (!check || check.state !== "failed") return ""
+  return "local checks " + (check.timedOut === true ? "timed out" : "failed") + " on " + String(check.sha).slice(0, 7)
 }
 
 function checkLog(fork) {

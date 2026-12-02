@@ -683,7 +683,7 @@ Panel {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: Model.checkText(forkRow.fork)
-                    color: forkRow.fork.check && forkRow.fork.check.state === "failed" ? root.urgent : root.foreground
+                    color: root.urgent  // only a failed or timed-out check has this row
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     elide: Text.ElideRight
