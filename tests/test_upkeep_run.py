@@ -529,6 +529,27 @@ class After(Remote):
         self.assertEqual(self.advance()["phase"], "draft")
         self.assertFalse(marker.exists())
 
+    def test_a_link_the_agent_planted_for_the_config_copy_overwrites_nothing(self):
+        self.start()
+        self.finish()
+        victim = self.base / "victim"
+        victim.write_text("mine\n")
+        link = Path(upkeep.clone_path(SLUG)) / ".git/config.trusted"
+        link.symlink_to(victim)
+        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertEqual(victim.read_text(), "mine\n")
+
+    def test_a_git_folder_that_is_a_link_needs_you(self):
+        self.start()
+        self.finish()
+        clone = Path(upkeep.clone_path(SLUG))
+        (clone / ".git").rename(self.base / "moved-git")
+        (clone / ".git").symlink_to(self.base / "moved-git")
+        state = self.advance()
+        self.assertEqual(state["phase"], "needs-you")
+        self.assertIn("not a plain folder", state["reason"])
+        self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
+
     def test_a_push_url_the_agent_planted_does_not_redirect_the_push(self):
         other = self.base / "other.git"
         self.git(self.base, "init", "-q", "--bare", "-b", "main", str(other))

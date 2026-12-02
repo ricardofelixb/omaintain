@@ -8,6 +8,7 @@ temp folder. The fork agents' own folder is not touched by their sweep."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
@@ -199,12 +201,24 @@ def trusted_config(slug: str) -> str:
 
 
 def restore_config(slug: str) -> None:
-    """Put the config the engine set back in the clone, replacing whatever the agent made of it."""
-    config_path = os.path.join(clone_path(slug), ".git", "config")
+    """Put the config the engine set back in the clone, replacing whatever the agent made of it. The new file is made
+    exclusively under a name the agent can't know, and replaces `.git/config` itself, a link too, rather than being
+    written through it; a clone or `.git` that is a link is refused."""
+    git_dir = os.path.join(clone_path(slug), ".git")
+    temp = ""
     try:
-        shutil.copyfile(trusted_config(slug), config_path + ".trusted")
-        os.replace(config_path + ".trusted", config_path)  # replaces a link too, rather than writing through it
+        if os.path.islink(clone_path(slug)) or os.path.islink(git_dir) or not os.path.isdir(git_dir):
+            raise OSError(f"{git_dir} is not a plain folder")
+        with open(trusted_config(slug), "rb") as f:
+            kept = f.read()
+        handle, temp = tempfile.mkstemp(dir=git_dir, prefix="config-")
+        with os.fdopen(handle, "wb") as f:
+            f.write(kept)
+        os.replace(temp, os.path.join(git_dir, "config"))
     except OSError as error:
+        if temp:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
         raise agents.Error(f"can't restore the clone's git config: {error}") from None
 
 
