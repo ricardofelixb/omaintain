@@ -8,6 +8,7 @@ import datetime
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -550,6 +551,22 @@ class After(Remote):
         self.assertIn("not a plain folder", state["reason"])
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
+    def test_a_common_git_folder_the_agent_pointed_at_is_refused(self):
+        self.start()
+        self.finish()
+        marker = self.base / "filtered"
+        clone = Path(upkeep.clone_path(SLUG))
+        common = self.base / "common-git"
+        shutil.copytree(clone / ".git", common)
+        self.git(common, "config", "filter.planted.clean", f"touch {marker}; cat")
+        (clone / ".gitattributes").write_text("*.py filter=planted\n")
+        (clone / ".git/commondir").write_text(f"{common}\n")
+        state = self.advance()
+        self.assertEqual(state["phase"], "needs-you")
+        self.assertIn("another common git folder", state["reason"])
+        self.assertFalse(marker.exists())
+        self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
+
     def test_a_push_url_the_agent_planted_does_not_redirect_the_push(self):
         other = self.base / "other.git"
         self.git(self.base, "init", "-q", "--bare", "-b", "main", str(other))
@@ -607,6 +624,14 @@ class Status(Remote):
         self.assertEqual(repos[SLUG]["run"], {key: state[key] for key in ("phase", "folder", "pr", "reason", "log", "at")})
         self.assertEqual(repos[SLUG]["run"]["phase"], "draft")
         self.assertIsNone(repos["me/other"]["run"])
+
+    def test_the_plain_status_with_no_agent_still_lists_the_repos(self):
+        config.set_upkeep_agent({})
+        answer = {"state": "ok", "login": "me", "message": "", "repos": [{"slug": SLUG, "private": False, "enabled": True, "merge": False}]}
+        with mock.patch.object(github, "repo_list", lambda held: answer):
+            self.assertEqual(self.main("--here", "upkeep", "status"), 0, self.err.getvalue())
+        self.assertIn("none installed", self.out.getvalue())
+        self.assertIn("on   me/app", self.out.getvalue())
 
     def test_upkeep_run_now_needs_a_repo(self):
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):

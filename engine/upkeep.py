@@ -203,12 +203,14 @@ def trusted_config(slug: str) -> str:
 def restore_config(slug: str) -> None:
     """Put the config the engine set back in the clone, replacing whatever the agent made of it. The new file is made
     exclusively under a name the agent can't know, and replaces `.git/config` itself, a link too, rather than being
-    written through it; a clone or `.git` that is a link is refused."""
+    written through it; a clone or `.git` that is a link, or that names another common folder, is refused."""
     git_dir = os.path.join(clone_path(slug), ".git")
     temp = ""
     try:
         if os.path.islink(clone_path(slug)) or os.path.islink(git_dir) or not os.path.isdir(git_dir):
             raise OSError(f"{git_dir} is not a plain folder")
+        if os.path.lexists(os.path.join(git_dir, "commondir")):  # git would read the config of the folder it names
+            raise OSError(f"{git_dir} points at another common git folder")
         with open(trusted_config(slug), "rb") as f:
             kept = f.read()
         handle, temp = tempfile.mkstemp(dir=git_dir, prefix="config-")
