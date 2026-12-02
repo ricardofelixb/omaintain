@@ -108,6 +108,26 @@ def clean_text(state: Dict[str, Any]) -> str:
     )
 
 
+REVIEWED = re.compile(r"^Reviewed by .* in \d+ rounds?: clean\.[ \t]*$\n?", re.M)
+
+
+def review_line(who: Dict[str, str], rounds: int) -> str:
+    """The PR's one line on its review: the reviewer's harness, model and effort (the last two when set) and the
+    launches the loop took. `who` is {"name", "model", "effort"}."""
+    name = " ".join(part for part in (who.get("name"), who.get("model")) if part)
+    parts = [name, *([f"{who['effort']} effort"] if who.get("effort") else []), f"in {rounds} round{'' if rounds == 1 else 's'}"]
+    return f"Reviewed by {', '.join(parts)}: clean."
+
+
+def who_of(preset: agents.Preset) -> Dict[str, str]:
+    return {"name": preset.name, "model": preset.model, "effort": preset.effort}
+
+
+def with_review_line(body: str, line: str) -> str:
+    """The PR body with `line` at its end, in place of an earlier review line."""
+    return REVIEWED.sub("", body).rstrip() + "\n\n" + line + "\n"
+
+
 def needs_text(state: Dict[str, Any]) -> str:
     text = f"The review loop stopped and needs you: {words(state)}."
     if state.get("findings"):
@@ -174,7 +194,7 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         return needs_you("moved")
     kind, findings = verdict(seen.get("verdict"))
     if kind == "clean":
-        state.update(phase="clean", run=None, marked=False, readied=False)
+        state.update(phase="clean", run=None, marked=False, readied=False, lined=False)
         return settled(state, head, needs_you)
     if kind is None:
         return needs_you("no-verdict")
@@ -195,7 +215,9 @@ def settled(state: Dict[str, Any], head: Optional[str], needs_you: Callable[...,
         actions.append({"do": "comment", "text": clean_text(state), "key": "marked"})
     if not state.get("readied"):
         actions.append({"do": "ready-pr"})
-    state.update(marked=True, readied=True)
+    if not state.get("lined") and state.get("reviewer"):
+        actions.append({"do": "review-line"})
+    state.update(marked=True, readied=True, lined=True)
     return state, actions or [{"do": "none"}]
 
 
@@ -527,6 +549,7 @@ def start_reviewer(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) 
     if not preset:
         raise agents.Error("no agent is installed")
     extra = {"verdict": verdict_path, "sha": state["reviewed"]}
+    state["reviewer"] = who_of(preset)  # the line on the PR says who reviewed, as the setting was when it ran
     return launch(slug, state, preset, agents.command(preset, prompt_path, facts_of(slug, state, where), extra), where, spawn)
 
 
@@ -569,6 +592,16 @@ def is_draft(slug: str, pr: int) -> bool:
     return listed is not None and listed.get(int(pr), True)
 
 
+def add_review_line(slug: str, pr: int, line: str) -> bool:
+    """Put `line` at the end of the sync PR's body, in place of an earlier one; whether it took."""
+    code, out = github.gh(slug, "pr", "view", str(pr), "--json", "body", "--jq", ".body", json_out=True)
+    if code:
+        return False
+    path = agents.named(slug, ".body.md")
+    agents.write_private(path, with_review_line(out, line))
+    return github.gh(slug, "pr", "edit", str(pr), "--body-file", path)[0] == 0
+
+
 def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say: Callable[[str], object],
             spawn: Callable[..., Any]) -> Dict[str, Any]:  # fmt: skip
     pr = state["facts"].get("pr")
@@ -597,6 +630,10 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
                 say(f"{slug}: marking sync PR #{pr} ready failed (exit {code}): {github.last(out)}")
             else:
                 say(f"{slug}: review: clean")
+        elif action["do"] == "review-line" and pr:
+            state["lined"] = add_review_line(slug, pr, review_line(state["reviewer"], state.get("launches", state["round"])))
+            if not state["lined"]:
+                say(f"{slug}: adding the review line to sync PR #{pr} failed")
         elif action["do"] == "draft-pr" and pr:
             code, out = github.gh(slug, "pr", "ready", "--undo", str(pr))
             state["drafting"] = not is_draft(slug, pr)  # what GitHub says it is, not what the request said

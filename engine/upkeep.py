@@ -611,6 +611,15 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
     return seen
 
 
+def review_line_of(state: Dict[str, Any]) -> str:
+    """The body's line on the review, with its blank line after; "" when no reviewer ran or it can't be named now."""
+    try:
+        reviewer = chosen(state, review=True) if "review_choice" in state else None
+    except agents.Error:
+        return ""
+    return review.review_line(review.who_of(reviewer), state.get("launches", 1)) + "\n\n" if reviewer else ""
+
+
 def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     """Push the branch, as the reviewer saw it, and open the PR; returns the PR. Raises agents.Error."""
     branch, folder, where = state["branch"], state["folder"], clone_path(slug)
@@ -622,7 +631,7 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     tmp = tmp_dir(slug)
     os.makedirs(tmp, mode=0o700, exist_ok=True)
     body = os.path.join(tmp, "body.md")
-    agents.write_private(body, (f"{text}\n\n" if text else "") + CLOSING.format(folder) + "\n")
+    agents.write_private(body, (f"{text}\n\n" if text else "") + review_line_of(state) + CLOSING.format(folder) + "\n")
     args = ["pr", "create", "--base", state["default"], "--head", branch, "--title", title, "--body-file", body, *(["--draft"] if draft else [])]
     code, out = github.gh(slug, *args, json_out=True)
     found = re.search(r"/pull/(\d+)\s*$", out)

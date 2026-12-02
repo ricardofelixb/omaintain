@@ -438,6 +438,8 @@ class After(Remote):
         self.assertEqual(args[args.index("--title") + 1], SAYS[:72])
         self.assertTrue(body.startswith(SAYS))
         self.assertIn("An Omaintain upkeep run made this change from folder `.`", body)
+        line = f"Reviewed by the custom command m1, high effort, in {state['launches']} rounds: clean."
+        self.assertEqual(body.splitlines()[-3:-1], [line, ""])  # one line, before the closing
         self.assertEqual(upkeep.load(SLUG), state)
         self.assertFalse(os.path.exists(upkeep.tmp_dir(SLUG)))  # the run's scratch is gone with the agent
         self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))  # a draft ends the loop: its checkout is let go

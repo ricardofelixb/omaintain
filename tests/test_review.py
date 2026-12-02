@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, review
+from engine import agents, config, github, review
 from support import ROOT
 
 HOUR = 3600
@@ -211,6 +211,53 @@ class Step(unittest.TestCase):
         before = dict(state)
         review.step(state, seen(head=PUSH1), T0 + HOUR)
         self.assertEqual(state, before)
+
+
+class ReviewLine(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        patch = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(temp.name) / "state"), "XDG_CONFIG_HOME": str(Path(temp.name) / "config")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_line_names_harness_model_effort_and_rounds(self):
+        who = {"name": "Codex", "model": "gpt-6.1-terra", "effort": "high"}
+        self.assertEqual(review.review_line(who, 2), "Reviewed by Codex gpt-6.1-terra, high effort, in 2 rounds: clean.")
+        self.assertEqual(review.review_line({**who, "effort": ""}, 1), "Reviewed by Codex gpt-6.1-terra, in 1 round: clean.")
+        self.assertEqual(review.review_line({"name": "Claude Code", "model": "", "effort": ""}, 3), "Reviewed by Claude Code, in 3 rounds: clean.")
+
+    def test_a_new_line_replaces_the_old_one_and_the_rest_of_the_body_stays(self):
+        body = "Merges upstream.\n\nReviewed by Codex, in 1 round: clean.\n"
+        self.assertEqual(review.with_review_line(body, "Reviewed by X, in 2 rounds: clean."), "Merges upstream.\n\nReviewed by X, in 2 rounds: clean.\n")
+        self.assertEqual(review.with_review_line("Merges upstream.", "L"), "Merges upstream.\n\nL\n")
+
+    def test_a_clean_loop_edits_the_body_once_replacing_an_older_line(self):
+        calls, edited = [], []
+
+        def gh(slug, *args, json_out=False):
+            calls.append(args[:2])
+            if args[:2] == ("pr", "view"):
+                return 0, "Merges upstream.\n\nReviewed by Codex, in 1 round: clean."
+            if args[:2] == ("pr", "edit"):
+                edited.append(Path(args[args.index("--body-file") + 1]).read_text())
+            return 0, ""
+
+        state = {**review.begin(CLAIM, FACTS), "phase": "reviewing", "round": 2, "launches": 2, "reviewed": PUSH1,
+                 "reviewer": {"name": "Codex", "model": "gpt-6.1-terra", "effort": "high"}}  # fmt: skip
+        state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean"), T0)
+        self.assertEqual(todo(actions), ["comment", "ready-pr", "review-line"])
+        with mock.patch.object(github, "gh", gh):
+            state = review.perform("me/app", state, actions, lambda line: None, mock.Mock())
+            _, again = review.step(state, seen(done=False, head=PUSH1), T0)
+            self.assertEqual(todo(again), ["none"])
+        self.assertEqual(edited, ["Merges upstream.\n\nReviewed by Codex gpt-6.1-terra, high effort, in 2 rounds: clean.\n"])
+        self.assertEqual(calls.count(("pr", "edit")), 1)
+
+    def test_a_loop_that_needs_you_adds_nothing(self):
+        state = {**review.begin(CLAIM, FACTS), "phase": "reviewing", "round": 1, "launches": 1, "reviewed": PUSH1, "reviewer": {"name": "Codex"}}
+        _, actions = review.step(state, seen(head=OTHER, verdict="VERDICT: clean"), T0)
+        self.assertNotIn("review-line", todo(actions))
 
 
 class Files(unittest.TestCase):
