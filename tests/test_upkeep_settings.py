@@ -79,7 +79,7 @@ class Upkeep(unittest.TestCase):
         self.config_file().write_text(json.dumps({"version": 1, "forks": {}}))
         self.assertEqual(
             config.upkeep(),
-            {"repos": {}, "schedule": {"weekdays": ["monday", "thursday"], "hour": 3}, "agent": {}},
+            {"repos": {}, "schedule": {"weekdays": ["monday", "thursday"], "hour": 3}, "agent": {}, "reviewer": {}},
         )
         self.assertEqual(config.upkeep_slugs(), [])
 
@@ -208,6 +208,52 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(self.main("upkeep", "agent", "--custom", "rm -rf /; echo"), 2)
         self.assertEqual(self.main("upkeep", "agent"), 2)
         self.assertFalse(self.config_file().exists())
+
+    def test_a_config_without_a_reviewer_reviews_with_the_agent_and_its_model_and_effort(self):
+        self.assertEqual(self.main("upkeep", "agent", "pi", "--model", "m1"), 0, self.err.getvalue())
+        self.assertEqual(self.main("upkeep", "status", "--json"), 0, self.err.getvalue())
+        self.assertEqual(
+            self.answer()["review"], {"agent": None, "model": "m1", "effort": None, "instructions": "shipped"}
+        )
+
+    def test_the_reviewer_round_trips_through_status_apart_from_the_fork_reviewer(self):
+        self.assertEqual(self.main("upkeep", "review", "--agent", "pi", "--model", "r1"), 0, self.err.getvalue())
+        self.assertEqual(self.answer()["review"]["agent"], {"preset": "pi", "model": "r1"})
+        self.assertEqual(self.main("upkeep", "review", "--effort", "high"), 0, self.err.getvalue())
+        self.assertEqual(self.main("upkeep", "status", "--json"), 0, self.err.getvalue())
+        self.assertEqual(
+            self.answer()["review"],
+            {"agent": {"preset": "pi", "model": "r1", "effort": "high"}, "model": "r1", "effort": "high", "instructions": "shipped"},
+        )
+        self.assertEqual(config.review()["agent"], {})
+        self.assertEqual(self.main("upkeep", "review", "--custom", "my-review {prompt} {verdict}"), 0, self.err.getvalue())
+        self.assertEqual(self.answer()["review"]["agent"], {"custom": "my-review {prompt} {verdict}"})
+        self.assertEqual(self.main("upkeep", "review", "--agent", "same"), 0, self.err.getvalue())
+        self.assertEqual(self.answer()["review"]["agent"], None)
+        self.assertEqual(self.saved()["upkeep"]["reviewer"], {})
+
+    def test_the_reviewer_is_checked_as_set_review_checks(self):
+        self.assertEqual(self.main("upkeep", "review", "--agent", "gemini"), 2)
+        self.assertIn("gemini is not installed", self.err.getvalue())
+        self.assertEqual(self.main("upkeep", "review", "--model", "m1"), 2)  # the agent's model, while it is the agent
+        self.assertEqual(self.main("upkeep", "review", "--agent", "same", "--model", "m1"), 2)
+        self.assertEqual(self.main("upkeep", "review", "--agent", "pi", "--custom", "x {prompt}"), 2)
+        self.assertEqual(self.main("upkeep", "review"), 2)
+        self.assertFalse(self.config_file().exists())
+
+    def test_the_upkeep_review_instructions_are_the_users_own_once_edited_and_shipped_after_reset(self):
+        self.assertEqual(self.main("instructions", "show", "--upkeep-review"), 0, self.err.getvalue())
+        self.assertTrue(self.out.getvalue().startswith("shipped: "))
+        self.assertIn("prompts/upkeep-review.md\n", self.out.getvalue())
+        self.assertEqual(self.main("instructions", "edit", "--upkeep-review"), 0, self.err.getvalue())
+        path = Path(self.out.getvalue().strip())
+        self.assertEqual(path, self.base / "config/omaintain/upkeep-review.md")
+        path.write_text("Mine.\n")
+        self.assertEqual(self.main("upkeep", "status", "--json"), 0)
+        self.assertEqual(self.answer()["review"]["instructions"], "user")
+        self.assertFalse((self.base / "config/omaintain/review.md").exists())  # the fork reviewer's stay shipped
+        self.assertEqual(self.main("instructions", "reset", "--upkeep-review"), 0)
+        self.assertFalse(path.exists())
 
     def test_the_plain_status_shows_the_schedule_and_the_agent_with_the_repos(self):
         self.assertEqual(self.main("upkeep", "schedule", "--weekdays", "friday", "--hour", "22"), 0)

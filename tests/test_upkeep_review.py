@@ -432,6 +432,42 @@ class Loop(Remote):
             self.assertIn("__ofm_effort_0=high; ", argv[-1])
             self.assertNotIn("m2", argv[-1])
 
+    def test_with_no_reviewer_set_the_review_starts_the_agent_with_its_model_and_effort(self):
+        self.assertEqual(config.upkeep()["reviewer"], {})
+        self.start()
+        self.agent_ends()
+        self.assertEqual(self.advance()["phase"], "reviewing")
+        (argv, _), = self.starts
+        self.assertIn("__ofm_model_0=m1; ", argv[-1])
+        self.assertIn("__ofm_effort_0=high; ", argv[-1])
+
+    def test_the_reviewer_set_for_upkeep_reviews_with_its_model_and_effort_and_the_agent_fixes(self):
+        both = [{"id": "claude", "name": "Claude Code", "path": "/bin/claude"}, {"id": "codex", "name": "Codex", "path": "/bin/codex"}]
+        config.set_upkeep_reviewer({"preset": "codex", "model": "r1", "effort": "low"})
+        with mock.patch.object(agents, "installed", lambda: both):
+            self.start()
+            config.set_upkeep_reviewer({"preset": "claude"})  # the run keeps the reviewer it started with
+            self.agent_ends()
+            self.advance()
+            self.review_ends(f"VERDICT: findings\n{FINDING}\n")
+            self.advance()
+        (review_argv, _), (fix_argv, _) = self.starts
+        self.assertIn("codex exec", review_argv[-1])
+        self.assertIn("r1", review_argv[-1])
+        self.assertIn("low", review_argv[-1])
+        self.assertNotIn("claude", review_argv[-1])
+        self.assertIn("__ofm_model_0=m1; ", fix_argv[-1])
+        self.assertNotIn("codex", fix_argv[-1])
+
+    def test_the_users_upkeep_review_instructions_replace_the_shipped_ones(self):
+        agents.put_instructions("Only look at names.\n", agents.UPKEEP_REVIEW)
+        self.start()
+        self.agent_ends()
+        self.advance()
+        told = self.prompt()
+        self.assertTrue(told.startswith("Only look at names."))
+        self.assertNotIn((ROOT / "prompts" / "upkeep-review.md").read_text().strip()[:200], told)
+
     def test_the_default_agent_is_resolved_once_for_the_run_so_an_agent_installed_meanwhile_is_not_used(self):
         config.set_upkeep_agent({})
         both = [{"id": "claude", "name": "Claude Code", "path": "/bin/claude"}, {"id": "codex", "name": "Codex", "path": "/bin/codex"}]
