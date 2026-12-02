@@ -46,7 +46,7 @@ def state(slug: str, sha: str, command: str) -> str:
     """'running', 'passed' or 'failed'; '' for a commit to check: it has no check, or its check ended without an exit
     code (killed, or the runner went down), or ran another command than the fork's now. A check stops itself at the
     limit; one still running past it (started by an install from before, or its stop failed) is stopped here, and
-    failed."""
+    failed, as is one its deadline stopped that was killed before it wrote its exit code."""
     held = record(slug, sha)
     if not held:
         return ""
@@ -54,6 +54,10 @@ def state(slug: str, sha: str, command: str) -> str:
     if not done and isinstance(held.get("at"), (int, float)) and time.time() - held["at"] >= LIMIT:
         stop(slug, held)
         done, code = True, TIMED_OUT
+    elif done and code is None and os.path.exists(named(slug, sha, ".timedout")):
+        agents.write_private(str(held["done"]), f"{TIMED_OUT}\n")  # its unit was killed while it cleaned up
+        agents.remove(named(slug, sha, ".run"))
+        code = TIMED_OUT
     if not done:
         return "running"
     if code is None or held.get("command") != command:
