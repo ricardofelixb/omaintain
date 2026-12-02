@@ -461,7 +461,8 @@ def show_upkeep(with_settings: bool) -> int:
         print(answer["message"])
         return 1
     for repo in answer["repos"]:
-        print(f"{'on ' if repo['enabled'] else 'off'}  {repo['slug']}{'  (merges)' if repo['merge'] else ''}")
+        run = upkeep.describe(repo["slug"]) if with_settings else ""
+        print(f"{'on ' if repo['enabled'] else 'off'}  {repo['slug']}{'  (merges)' if repo['merge'] else ''}{f'  {run}' if run else ''}")
     if with_settings:
         held = config.upkeep()
         when, chosen = held["schedule"], agents.summary(agents.installed(), held["agent"])["chosen"] or {}

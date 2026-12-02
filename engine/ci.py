@@ -41,9 +41,9 @@ def required_checks(slug: str, base: str) -> Set[str]:
     return set() if code else {line.strip() for line in out.splitlines() if line.strip()}
 
 
-def counted(required: Set[str], agent: bool = False) -> Set[str]:
-    """The required checks that count, bar the CLA's for an agent's PR."""
-    return {name for name in required if not (agent and CLA.search(name))}
+def counted(required: Set[str], agent: bool = False, cla: bool = False) -> Set[str]:
+    """The required checks that count, bar the CLA's for an agent's PR in a fork, unless `cla` counts it."""
+    return {name for name in required if not (agent and not cla and CLA.search(name))}
 
 
 def check_runs(slug: str, sha: str) -> List[Run]:
@@ -75,11 +75,12 @@ def statuses(slug: str, sha: str, contexts: Set[str]) -> List[Run]:
     return [Run(*as_run.get(state, ("completed", "failure")), name) for state, _, name in lines if name in contexts]
 
 
-def relevant(slug: str, sha: str, required: Set[str], agent: bool = False) -> List[Run]:
+def relevant(slug: str, sha: str, required: Set[str], agent: bool = False, cla: bool = False) -> List[Run]:
     """The runs of a commit that count: the required checks when the default branch requires some, else every
-    check run. An agent's PR counts every check run but the CLA's, and the required statuses besides."""
+    check run. An agent's PR counts every check run but the CLA's (unless `cla` counts it), and the required statuses
+    besides."""
     runs = check_runs(slug, sha)
-    if agent:
+    if agent and not cla:
         runs = [run for run in runs if not CLA.search(run.name)]
     if required:
         runs = (runs if agent else [run for run in runs if run.name in required]) + statuses(slug, sha, required)
@@ -102,17 +103,19 @@ def judge(
     base: str = "",
     required: Optional[Set[str]] = None,
     runs: Optional[List[Run]] = None,
+    cla: bool = False,
     clock: Optional[Callable[[], datetime.datetime]] = None,
 ) -> Tuple[str, List[str]]:
     """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit.
 
     `required_only` is a fork's judgment: the required checks when the default branch `base` requires some. Else
-    every check run counts bar the CLA's, as an agent's PR has it. `first_seen(sha)` says when the commit was pushed,
+    every check run counts bar the CLA's, as an agent's PR in a fork has it; `cla` counts the CLA's too (an upkeep PR is the
+    user's own). `first_seen(sha)` says when the commit was pushed,
     as pushed and not as made. The required checks (already counted) and the runs are read unless given."""
     if required is None:
-        required = counted(required_checks(slug, base), not required_only)
+        required = counted(required_checks(slug, base), not required_only, cla)
     if runs is None:
-        runs = relevant(slug, sha, required, not required_only)
+        runs = relevant(slug, sha, required, not required_only, cla)
     done = [run for run in runs if run.status == "completed"]
     failed = [run.name or "a check" for run in done if run.conclusion not in PASSED]
     if failed:

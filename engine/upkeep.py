@@ -146,6 +146,8 @@ def settle(state: Dict[str, Any], seen: Dict[str, Any]) -> Tuple[Dict[str, Any],
     judgment of its checks with the failed names, their logs and run ids. Passed checks merge it, failed ones start the
     CI agent unless it has made MAX_LAUNCHES starts. A read that failed leaves the phase for the next run to try again."""
     number = (state.get("pr") or {}).get("number")
+    if seen.get("pushed"):
+        state["pushed"] = seen["pushed"]
     if seen.get("error"):
         state["reason"] = seen["error"]
         return state, []
@@ -271,6 +273,17 @@ def status_of(slug: str) -> Optional[Dict[str, Any]]:
     found = state.get("ci") or {}
     shown = {"failed": found.get("failed") or [], "log": found.get("log", "")}
     return {**{key: state.get(key) for key in ("phase", "folder", "pr", "reason", "log", "at")}, "findings": state.get("findings", ""), "ci": shown}
+
+
+def describe(slug: str) -> str:
+    """The repo's run on one line for the plain `upkeep status`: its phase, its PR and, while checks fail, their names."""
+    found = status_of(slug)
+    if not found:
+        return ""
+    names = found["ci"]["failed"] if found["phase"] in ("fixing-ci", "needs-you") else []
+    pr = found["pr"] or {}
+    parts = [found["phase"], f"PR #{pr['number']}" if pr.get("number") else "", f"failed: {', '.join(names)}" if names else ""]
+    return "  ".join(part for part in parts if part)
 
 
 # -- the engine's side
@@ -579,12 +592,13 @@ def pr_view(slug: str, number: int) -> Dict[str, str]:
 
 def failures(slug: str, number: int, names: List[str]) -> Tuple[str, List[str]]:
     """The tail of the log of each run the failed checks belong to, together at most review.FINDINGS_MAX characters, and
-    the runs' ids. `gh pr checks` exits non-zero while a check fails, its JSON is on stdout all the same."""
+    the runs' ids. `gh pr checks` exits non-zero while a check fails, its JSON is on stdout all the same; output with no
+    JSON is a failed read. Raises agents.Error."""
     code, out = github.gh(slug, "pr", "checks", str(number), "--json", "name,link", json_out=True)
     try:
         rows = json.JSONDecoder().raw_decode(out[out.index("[") :])[0]
     except ValueError:
-        rows = []
+        raise agents.Error(f"gh pr checks failed (exit {code}): {brief(out)}") from None
     groups: Dict[str, List[str]] = {}
     for row in rows if isinstance(rows, list) else []:
         found = re.search(r"/runs/(\d+)", str(row.get("link") or "")) if isinstance(row, dict) else None
@@ -596,6 +610,8 @@ def failures(slug: str, number: int, names: List[str]) -> Tuple[str, List[str]]:
     parts = []
     for run_id, who in groups.items():
         code, out = github.gh(slug, "run", "view", run_id, "--log-failed", json_out=True)
+        if code:
+            raise agents.Error(f"gh run view {run_id} failed (exit {code}): {brief(out)}")
         parts.append(f"## {', '.join(who)} (run {run_id})\n\n{github.redact(out).strip()[-each:]}")
     return "\n\n".join(parts)[-review.FINDINGS_MAX :], list(groups)
 
@@ -606,15 +622,17 @@ def read_checks(slug: str, state: Dict[str, Any], at: datetime.datetime) -> Dict
     seen: Dict[str, Any] = {"done": True, "error": "", "pr": {}, "checks": "", "failed": [], "log": "", "runs": [], "ran": ""}
     number, base, pushed = (state.get("pr") or {}).get("number"), state.get("default", ""), state.get("pushed") or {}
 
-    def first_seen(sha: str) -> datetime.datetime:  # as the engine pushed it; a head put there by someone else counts from now
-        return datetime.datetime.fromisoformat(pushed["at"]) if pushed.get("sha") == sha else at
+    def first_seen(sha: str) -> datetime.datetime:
+        return datetime.datetime.fromisoformat(pushed["at"])
 
     try:
         seen["pr"] = pr_view(slug, number)  # type: ignore[arg-type]
         if seen["pr"]["state"] != "OPEN":
             return seen
         head = seen["pr"]["head"]
-        seen["checks"], seen["failed"] = ci.judge(slug, head, first_seen, False, base=base)
+        if pushed.get("sha") != head:  # one the engine didn't push: its first look is when it counts from, kept for the next
+            pushed = seen["pushed"] = {"sha": head, "at": stamp(at)}
+        seen["checks"], seen["failed"] = ci.judge(slug, head, first_seen, False, base=base, cla=True, clock=lambda: at)
         if seen["checks"] == "missing":
             seen["ran"] = "its required checks didn't all run" if ci.required_checks(slug, base) else "no checks ran, though it has workflows"
         elif seen["checks"] == "failed":
