@@ -8,6 +8,13 @@ listing() {
   fi
 }
 
+upkeep_listing() {
+  local on=false merge=false
+  grep -qx 'upkeep on me/app' "$PANEL_TEST_CALLS" && on=true  # me/app is on once it was switched on
+  grep -qx 'upkeep merge me/app on' "$PANEL_TEST_CALLS" && merge=true
+  echo '{"state":"ok","login":"me","message":"","schedule":{"weekdays":["monday","thursday"],"hour":3},"repos":[{"slug":"me/app","private":false,"enabled":'"$on"',"merge":'"$merge"',"run":null},{"slug":"me/api","private":true,"enabled":true,"merge":true,"run":{"phase":"needs-you","folder":"src","pr":{"number":7,"url":"https://github.com/me/api/pull/7"},"reason":"PR #7: the checks keep failing","log":"/state/upkeep/me-api.log"}},{"slug":"me/site","private":false,"enabled":false,"merge":false,"run":null}]}'
+}
+
 gate() { [[ -f "$PANEL_TEST_CALLS.$1" ]]; }
 review_listing() {
   echo '{"state":"ok","login":"'"$1"'","forks":[{"slug":"owner/pending","enabled":true,"review":'"$2"',"needsYou":[{"kind":"warning","text":"sync PR has no checks"}'"$3"']}]}'
@@ -58,6 +65,10 @@ case "$*" in
       fi
     fi
     ;;
+  "upkeep status --json") upkeep_listing ;;
+  "upkeep on me/app") sleep 0.3; upkeep_listing ;;
+  "upkeep merge me/app on") sleep 0.3; echo '{"slug":"me/app","enabled":true,"merge":true}' ;;
+  "upkeep run --repo me/app --now") sleep 0.3; echo "upkeep: waiting for the agent" ;;
   status*)
     if gate hold-review; then
       until gate release-review; do sleep 0.05; done

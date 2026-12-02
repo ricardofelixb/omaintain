@@ -36,12 +36,453 @@ Panel {
     forks.refresh(true)
     forks.loadMachines()
     view.flipped = false
+    view.front = "forks"
+    view.offOpen = false
     root.expandedSlug = ""
     frontFlick.contentY = 0
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
   Service { id: forks }
+
+  // A fork's row, with its strip under it; the Forks tab's rows, those on and those folded away alike.
+  Component {
+    id: forkRowComponent
+
+    ColumnLayout {
+      id: forkRow
+      required property string modelData
+      readonly property var fork: Model.forkOf(root.listed, modelData)
+      readonly property bool expanded: fork.enabled && root.expandedSlug === modelData
+      readonly property string pendingReview: forks.reviewActionFor(modelData)
+      width: front.width
+      spacing: Style.space(2)
+      opacity: (Model.switchable(fork) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(8)
+
+        // A click on a switched-on fork's row opens its strip, and closes it.
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Style.space(8)
+
+          TapHandler {
+            enabled: forkRow.fork.enabled
+            onTapped: {
+              forks.forkNote = ""
+              root.expandedSlug = forkRow.expanded ? "" : forkRow.modelData
+            }
+          }
+
+          HoverHandler {
+            enabled: forkRow.fork.enabled
+            cursorShape: Qt.PointingHandCursor
+          }
+
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(1)
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: Model.shortName(forkRow.fork.slug)
+              color: forkRow.fork.enabled ? root.foreground : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              elide: Text.ElideRight
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              visible: text !== ""
+              text: forkRow.pendingReview === "" ? Model.statusText(forkRow.fork, Date.now())
+                : forks.reviewActionLabel(forkRow.pendingReview, forkRow.modelData)
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: forkRow.fork.enabled
+            text: forkRow.expanded ? "󰅃" : "󰅀"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            Layout.alignment: Qt.AlignVCenter
+          }
+        }
+
+        ToggleSwitch {
+          checked: forkRow.fork.enabled
+          enabled: Model.switchable(forkRow.fork)
+          foreground: root.foreground
+          Layout.alignment: Qt.AlignVCenter
+          onToggled: forks.setEnabled(forkRow.fork.slug, !forkRow.fork.enabled)
+        }
+      }
+
+      RowLayout {
+        visible: Model.agentText(forkRow.fork) !== ""
+        Layout.fillWidth: true
+        spacing: Style.space(8)
+
+        Text {
+          textFormat: Text.PlainText
+          Layout.fillWidth: true
+          text: Model.agentText(forkRow.fork)
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
+
+        Button {
+          visible: Model.agentLog(forkRow.fork) !== ""
+          text: "Open log"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          fontSize: Style.font.caption
+          onClicked: forks.openLog(Model.agentLog(forkRow.fork))
+        }
+
+        Button {
+          visible: Model.reviewFindings(forkRow.fork) !== ""
+          text: "Show findings"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          fontSize: Style.font.caption
+          onClicked: root.findingsText = Model.reviewFindings(forkRow.fork)
+        }
+      }
+
+      RowLayout {
+        visible: Model.checkText(forkRow.fork) !== ""
+        Layout.fillWidth: true
+        spacing: Style.space(8)
+
+        Text {
+          textFormat: Text.PlainText
+          Layout.fillWidth: true
+          text: Model.checkText(forkRow.fork)
+          color: root.urgent  // only a failed or timed-out check has this row
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
+
+        Button {
+          visible: Model.checkLog(forkRow.fork) !== ""
+          text: "Open log"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          fontSize: Style.font.caption
+          onClicked: forks.openLog(Model.checkLog(forkRow.fork))
+        }
+      }
+
+      // The fork's strip: its sync PR, a sync now, its copies, what runs after an update and its own settings.
+      Loader {
+        active: forkRow.expanded
+        visible: active
+        Layout.fillWidth: true
+        Layout.topMargin: Style.space(4)
+        Layout.bottomMargin: Style.space(4)
+
+        sourceComponent: ColumnLayout {
+          id: strip
+          readonly property var copyNote: Model.localCopyNote(forkRow.fork, Quickshell.env("HOME"), forks.localCopies)
+          spacing: Style.space(6)
+
+          RowLayout {
+            spacing: Style.space(8)
+
+            Button {
+              text: Model.prText(forkRow.fork.pr)
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              visible: !!forkRow.fork.pr && Model.safeUrl(forkRow.fork.pr.url) !== ""
+              onClicked: root.browse(forkRow.fork.pr.url)
+            }
+
+            Button {
+              id: syncButton
+              readonly property string slug: forkRow.modelData
+              text: forks.syncingSlug === slug && forkRow.pendingReview === "" ? "Syncing…" : "Sync now"
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              enabled: forks.canSync(slug)
+              onClicked: forks.syncNow(syncButton.slug)
+            }
+          }
+
+          ReviewActions {
+            slug: forkRow.modelData
+            visible: Model.stoppedReview(forkRow.fork) || forkRow.pendingReview !== ""
+          }
+
+          ReviewFeedback {
+            Layout.fillWidth: true
+            visible: text !== "" && forks.reviewActionNoteSlug === forkRow.modelData
+          }
+
+          Button {
+            visible: strip.copyNote.summary !== ""
+            text: strip.copyNote.summary
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            onClicked: root.copiesSlug = root.copiesSlug === forkRow.modelData ? "" : forkRow.modelData
+          }
+
+          Repeater {
+            model: root.copiesSlug === forkRow.modelData ? strip.copyNote.rows : []
+
+            Text {
+              required property var modelData
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: modelData.text
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: "After an update, run"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          TextField {
+            readonly property string saved: String(forkRow.fork.updateCommand || "")
+            Layout.fillWidth: true
+            text: saved
+            placeholderText: "Nothing, or e.g. make install"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            onEditingFinished: if (text.trim() !== saved) forks.setUpdateCommand(forkRow.modelData, text)
+          }
+
+          Repeater {
+            model: Model.forkSettingRows(forkRow.fork)
+
+            SettingRow {
+              required property var modelData
+              owner: root
+              Layout.fillWidth: true
+              title: modelData.title
+              subtitle: modelData.subtitle
+              checked: modelData.on
+              onFlipped: forks.setForkSetting(forkRow.modelData, modelData, !modelData.on)
+            }
+          }
+
+          TextField {
+            readonly property string saved: String(forkRow.fork.checkCommand || "")
+            visible: forkRow.fork.localChecks === true
+            Layout.fillWidth: true
+            text: saved
+            placeholderText: "The check command, e.g. make test"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            onEditingFinished: if (text.trim() !== saved) forks.setCheckCommand(forkRow.modelData, text)
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: forks.forkNote !== ""
+            Layout.fillWidth: true
+            text: forks.forkNote
+            color: forks.forkFailed ? root.urgent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+        }
+      }
+    }
+  }
+
+  // An upkeep repo's row, as a fork's: its switch, its name, the line from its last loop, and its strip when it is on.
+  Component {
+    id: upkeepRowComponent
+
+    ColumnLayout {
+      id: upkeepRow
+      required property string modelData
+      readonly property var repo: Model.forkOf(forks.upkeepRepos, modelData)
+      readonly property var run: repo.enabled && repo.run ? repo.run : null
+      readonly property bool expanded: repo.enabled && root.expandedSlug === modelData
+      readonly property bool needsYou: !!run && run.phase === "needs-you"
+      readonly property string prUrl: !!run && !!run.pr ? Model.upkeepUrl(repo) : ""
+      readonly property string logText: !!run ? String(run.log || "") : ""  // shown whatever its characters
+      readonly property string logPath: Model.plainPath(logText)  // opened in an editor only when plain
+      readonly property bool prDone: !!run && (run.phase === "draft" || run.phase === "merged" || run.phase === "closed")
+      width: front.width
+      spacing: Style.space(2)
+      opacity: forks.unreachable ? 0.5 : 1
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(8)
+
+        // A click on a switched-on repo's row opens its strip, and closes it.
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Style.space(8)
+
+          TapHandler {
+            enabled: upkeepRow.repo.enabled
+            onTapped: root.expandedSlug = upkeepRow.expanded ? "" : upkeepRow.modelData
+          }
+
+          HoverHandler {
+            enabled: upkeepRow.repo.enabled
+            cursorShape: Qt.PointingHandCursor
+          }
+
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(1)
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: Model.shortName(upkeepRow.repo.slug)
+              color: upkeepRow.repo.enabled ? root.foreground : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              elide: Text.ElideRight
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              visible: line.text !== ""
+              spacing: Style.space(8)
+
+              Text {
+                id: line
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: Model.upkeepLine(upkeepRow.repo, forks.upkeep ? forks.upkeep.schedule : null)
+                color: upkeepRow.needsYou ? root.urgent : root.dim  // a run that needs the user is the urgent one
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+              }
+
+              Button {
+                visible: upkeepRow.prDone && upkeepRow.prUrl !== ""
+                text: "Open PR"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                onClicked: root.browse(upkeepRow.prUrl)
+              }
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: upkeepRow.repo.enabled
+            text: upkeepRow.expanded ? "󰅃" : "󰅀"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            Layout.alignment: Qt.AlignVCenter
+          }
+        }
+
+        ToggleSwitch {
+          checked: upkeepRow.repo.enabled
+          foreground: root.foreground
+          Layout.alignment: Qt.AlignVCenter
+          onToggled: forks.setUpkeep(upkeepRow.repo.slug, !upkeepRow.repo.enabled)
+        }
+      }
+
+      // The repo's strip: how its PRs are finished, a run now, its PR and its log.
+      Loader {
+        active: upkeepRow.expanded
+        visible: active
+        Layout.fillWidth: true
+        Layout.topMargin: Style.space(4)
+        Layout.bottomMargin: Style.space(4)
+
+        sourceComponent: ColumnLayout {
+          spacing: Style.space(6)
+
+          SettingRow {
+            owner: root
+            Layout.fillWidth: true
+            title: "Merge when checks pass"
+            subtitle: "On squash-merges the PR; off leaves a draft PR for you"
+            checked: upkeepRow.repo.merge === true
+            onFlipped: forks.setUpkeepMerge(upkeepRow.modelData, !(upkeepRow.repo.merge === true))
+          }
+
+          RowLayout {
+            spacing: Style.space(8)
+
+            Button {
+              text: forks.syncingSlug === upkeepRow.modelData ? "Running…" : "Run now"
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              enabled: forks.canRunUpkeep(upkeepRow.modelData)
+              onClicked: forks.runUpkeep(upkeepRow.modelData)
+            }
+
+            Button {
+              visible: upkeepRow.prUrl !== ""
+              text: "PR #" + (upkeepRow.run && upkeepRow.run.pr ? upkeepRow.run.pr.number : "")
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              onClicked: root.browse(upkeepRow.prUrl)
+            }
+
+            Button {
+              visible: upkeepRow.logPath !== ""
+              text: "Open log"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              onClicked: forks.openLog(upkeepRow.logPath)
+            }
+          }
+
+          TextEdit {
+            readOnly: true
+            selectByMouse: true
+            textFormat: TextEdit.PlainText
+            visible: upkeepRow.logText !== ""
+            Layout.fillWidth: true
+            text: upkeepRow.logText
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: TextEdit.WrapAnywhere
+          }
+        }
+      }
+    }
+  }
 
   property bool resetConfirmOpen: false
   property bool resetReview: false  // the reset asked for is of the reviewer's instructions
@@ -375,6 +816,8 @@ Panel {
   QtObject {
     id: view
     property bool flipped: false
+    property string front: "forks"  // the tab of the front: "forks" | "upkeep"
+    property bool offOpen: false  // the fold of the rows that are off
     property string tab: "sync"
     readonly property bool roleTab: tab === "agent" || tab === "review"
     readonly property bool rolesReady: forks.choosing === "" && forks.status === "ok"
@@ -385,16 +828,34 @@ Panel {
       backFlick.contentY = 0
       flipped = true
     }
+
+    // A tab of the front, one strip open at a time across both; the Upkeep tab reads its repos when first shown.
+    function showFront(which, slug) {
+      if (which !== view.front) offOpen = false
+      view.front = which
+      root.expandedSlug = slug
+      if (which === "upkeep") forks.showUpkeep()
+    }
   }
 
   // The list's rows stay while the same forks are listed in the same order, each reading its fork by slug, so that an
   // open strip and what is being typed in it outlive a listing.
-  readonly property var listed: forks.status === "ok" ? Model.ordered(forks.forks) : []
-  property var rowSlugs: []
-  onListedChanged: {
-    var slugs = listed.map(function(fork) { return fork.slug })
-    if (slugs.join("\n") !== rowSlugs.join("\n")) rowSlugs = slugs
+  readonly property var listed: forks.status === "ok" ? forks.forks : []
+  readonly property var forkRows: Model.split(listed)
+  readonly property var repoRows: Model.split(forks.upkeepRepos)
+  property var forkOnSlugs: []
+  property var forkOffSlugs: []
+  property var repoOnSlugs: []
+  property var repoOffSlugs: []
+  readonly property var onSlugs: view.front === "forks" ? forkOnSlugs : repoOnSlugs
+  readonly property var offSlugs: view.front === "forks" ? forkOffSlugs : repoOffSlugs
+  readonly property string upkeepState: forks.upkeep ? forks.upkeep.state : ""
+  function slugsOf(rows, before) {
+    var slugs = rows.map(function(row) { return row.slug })
+    return slugs.join("\n") === before.join("\n") ? before : slugs
   }
+  onForkRowsChanged: { forkOnSlugs = slugsOf(forkRows.on, forkOnSlugs); forkOffSlugs = slugsOf(forkRows.off, forkOffSlugs) }
+  onRepoRowsChanged: { repoOnSlugs = slugsOf(repoRows.on, repoOnSlugs); repoOffSlugs = slugsOf(repoRows.off, repoOffSlugs) }
 
   // Both sides of the card take hover, so a tooltip shows only on the side in view.
   readonly property bool backShown: view.flipped
@@ -416,7 +877,7 @@ Panel {
         if (root.resetConfirmOpen) root.resetConfirmOpen = false
         else if (root.findingsText !== "") root.findingsText = ""
         else if (view.flipped) view.flipped = false
-        else if (Model.forkOf(root.listed, root.expandedSlug).enabled) root.expandedSlug = ""
+        else if (root.expandedSlug !== "") root.expandedSlug = ""
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
@@ -453,7 +914,7 @@ Panel {
             PanelHero {
               width: parent.width
               title: "Omaintain"
-              meta: Model.summary(forks.status, forks.forks)
+              meta: view.front === "upkeep" ? Model.upkeepSummary(root.upkeepState, forks.upkeepRepos) : Model.summary(forks.status, forks.forks)
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconComponent: Component {
@@ -478,6 +939,23 @@ Panel {
               }
             }
 
+            Row {
+              spacing: Style.space(8)
+
+              Repeater {
+                model: [{ id: "forks", title: "Forks" }, { id: "upkeep", title: "Upkeep" }]
+
+                Button {
+                  required property var modelData
+                  text: modelData.title
+                  bordered: view.front === modelData.id
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: view.showFront(modelData.id, "")
+                }
+              }
+            }
+
             Text {
               textFormat: Text.PlainText
               visible: forks.unreachable
@@ -495,6 +973,8 @@ Panel {
               visible: text !== ""
               width: parent.width
               text: forks.error || (forks.settingFailed ? forks.settingNote : "")
+                || (view.front === "upkeep" && forks.upkeepFailed ? forks.upkeepNote : "")
+                || (view.front === "upkeep" && forks.upkeepRepos.length > 0 ? forks.upkeepError : "")
               color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -524,7 +1004,7 @@ Panel {
             }
 
             Repeater {
-              model: forks.status === "ok" ? Model.needsRows(forks.forks) : []
+              model: (forks.status === "ok" ? Model.needsRows(forks.forks) : []).concat(Model.upkeepNeeds(forks.upkeep))
 
               RowLayout {
                 id: needRow
@@ -551,6 +1031,15 @@ Panel {
                   onClicked: root.browse(needRow.modelData.url)
                 }
 
+                Button {
+                  visible: needRow.modelData.kind === "upkeep"
+                  text: "Upkeep"
+                  bordered: true
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  onClicked: view.showFront("upkeep", needRow.modelData.slug)
+                }
+
                 ReviewActions {
                   slug: needRow.modelData.slug
                   visible: needRow.modelData.stoppedReview
@@ -558,283 +1047,58 @@ Panel {
               }
             }
 
+            // The rows that are on, then the fold of those that are off, closed until it is clicked. Both tabs share them.
             Repeater {
-              model: root.rowSlugs
+              model: root.onSlugs
+              delegate: view.front === "forks" ? forkRowComponent : upkeepRowComponent
+            }
 
-              ColumnLayout {
-                id: forkRow
-                required property string modelData
-                readonly property var fork: Model.forkOf(root.listed, modelData)
-                readonly property bool expanded: fork.enabled && root.expandedSlug === modelData
-                readonly property string pendingReview: forks.reviewActionFor(modelData)
-                width: front.width
-                spacing: Style.space(2)
-                opacity: (Model.switchable(fork) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
+            Item {
+              id: offFold
+              visible: root.offSlugs.length > 0
+              width: front.width
+              height: visible ? offFoldRow.implicitHeight : 0
 
-                RowLayout {
+              RowLayout {
+                id: offFoldRow
+                width: parent.width
+                spacing: Style.space(8)
+
+                Text {
+                  textFormat: Text.PlainText
                   Layout.fillWidth: true
-                  spacing: Style.space(8)
-
-                  // A click on a switched-on fork's row opens its strip, and closes it.
-                  RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.space(8)
-
-                    TapHandler {
-                      enabled: forkRow.fork.enabled
-                      onTapped: {
-                        forks.forkNote = ""
-                        root.expandedSlug = forkRow.expanded ? "" : forkRow.modelData
-                      }
-                    }
-
-                    HoverHandler {
-                      enabled: forkRow.fork.enabled
-                      cursorShape: Qt.PointingHandCursor
-                    }
-
-                    ColumnLayout {
-                      Layout.fillWidth: true
-                      spacing: Style.space(1)
-
-                      Text {
-                        textFormat: Text.PlainText
-                        Layout.fillWidth: true
-                        text: Model.shortName(forkRow.fork.slug)
-                        color: forkRow.fork.enabled ? root.foreground : root.dim
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.body
-                        elide: Text.ElideRight
-                      }
-
-                      Text {
-                        textFormat: Text.PlainText
-                        Layout.fillWidth: true
-                        visible: text !== ""
-                        text: forkRow.pendingReview === "" ? Model.statusText(forkRow.fork, Date.now())
-                          : forks.reviewActionLabel(forkRow.pendingReview, forkRow.modelData)
-                        color: root.dim
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
-                      }
-                    }
-
-                    Text {
-                      textFormat: Text.PlainText
-                      visible: forkRow.fork.enabled
-                      text: forkRow.expanded ? "󰅃" : "󰅀"
-                      color: root.dim
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.body
-                      Layout.alignment: Qt.AlignVCenter
-                    }
-                  }
-
-                  ToggleSwitch {
-                    checked: forkRow.fork.enabled
-                    enabled: Model.switchable(forkRow.fork)
-                    foreground: root.foreground
-                    Layout.alignment: Qt.AlignVCenter
-                    onToggled: forks.setEnabled(forkRow.fork.slug, !forkRow.fork.enabled)
-                  }
+                  text: "Off " + root.offSlugs.length
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
                 }
 
-                RowLayout {
-                  visible: Model.agentText(forkRow.fork) !== ""
-                  Layout.fillWidth: true
-                  spacing: Style.space(8)
-
-                  Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: Model.agentText(forkRow.fork)
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    elide: Text.ElideRight
-                  }
-
-                  Button {
-                    visible: Model.agentLog(forkRow.fork) !== ""
-                    text: "Open log"
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.caption
-                    onClicked: forks.openLog(Model.agentLog(forkRow.fork))
-                  }
-
-                  Button {
-                    visible: Model.reviewFindings(forkRow.fork) !== ""
-                    text: "Show findings"
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.caption
-                    onClicked: root.findingsText = Model.reviewFindings(forkRow.fork)
-                  }
-                }
-
-                RowLayout {
-                  visible: Model.checkText(forkRow.fork) !== ""
-                  Layout.fillWidth: true
-                  spacing: Style.space(8)
-
-                  Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: Model.checkText(forkRow.fork)
-                    color: root.urgent  // only a failed or timed-out check has this row
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    elide: Text.ElideRight
-                  }
-
-                  Button {
-                    visible: Model.checkLog(forkRow.fork) !== ""
-                    text: "Open log"
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.caption
-                    onClicked: forks.openLog(Model.checkLog(forkRow.fork))
-                  }
-                }
-
-                // The fork's strip: its sync PR, a sync now, its copies, what runs after an update and its own settings.
-                Loader {
-                  active: forkRow.expanded
-                  visible: active
-                  Layout.fillWidth: true
-                  Layout.topMargin: Style.space(4)
-                  Layout.bottomMargin: Style.space(4)
-
-                  sourceComponent: ColumnLayout {
-                    id: strip
-                    readonly property var copyNote: Model.localCopyNote(forkRow.fork, Quickshell.env("HOME"), forks.localCopies)
-                    spacing: Style.space(6)
-
-                    RowLayout {
-                      spacing: Style.space(8)
-
-                      Button {
-                        text: Model.prText(forkRow.fork.pr)
-                        bordered: true
-                        foreground: root.foreground
-                        fontFamily: root.fontFamily
-                        visible: !!forkRow.fork.pr && Model.safeUrl(forkRow.fork.pr.url) !== ""
-                        onClicked: root.browse(forkRow.fork.pr.url)
-                      }
-
-                      Button {
-                        id: syncButton
-                        readonly property string slug: forkRow.modelData
-                        text: forks.syncingSlug === slug && forkRow.pendingReview === "" ? "Syncing…" : "Sync now"
-                        bordered: true
-                        foreground: root.foreground
-                        fontFamily: root.fontFamily
-                        enabled: forks.canSync(slug)
-                        onClicked: forks.syncNow(syncButton.slug)
-                      }
-                    }
-
-                    ReviewActions {
-                      slug: forkRow.modelData
-                      visible: Model.stoppedReview(forkRow.fork) || forkRow.pendingReview !== ""
-                    }
-
-                    ReviewFeedback {
-                      Layout.fillWidth: true
-                      visible: text !== "" && forks.reviewActionNoteSlug === forkRow.modelData
-                    }
-
-                    Button {
-                      visible: strip.copyNote.summary !== ""
-                      text: strip.copyNote.summary
-                      foreground: root.foreground
-                      fontFamily: root.fontFamily
-                      fontSize: Style.font.caption
-                      onClicked: root.copiesSlug = root.copiesSlug === forkRow.modelData ? "" : forkRow.modelData
-                    }
-
-                    Repeater {
-                      model: root.copiesSlug === forkRow.modelData ? strip.copyNote.rows : []
-
-                      Text {
-                        required property var modelData
-                        textFormat: Text.PlainText
-                        Layout.fillWidth: true
-                        text: modelData.text
-                        color: root.dim
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
-                        wrapMode: Text.WordWrap
-                      }
-                    }
-
-                    Text {
-                      textFormat: Text.PlainText
-                      text: "After an update, run"
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.bodySmall
-                    }
-
-                    TextField {
-                      readonly property string saved: String(forkRow.fork.updateCommand || "")
-                      Layout.fillWidth: true
-                      text: saved
-                      placeholderText: "Nothing, or e.g. make install"
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      onEditingFinished: if (text.trim() !== saved) forks.setUpdateCommand(forkRow.modelData, text)
-                    }
-
-                    Repeater {
-                      model: Model.forkSettingRows(forkRow.fork)
-
-                      SettingRow {
-                        required property var modelData
-                        owner: root
-                        Layout.fillWidth: true
-                        title: modelData.title
-                        subtitle: modelData.subtitle
-                        checked: modelData.on
-                        onFlipped: forks.setForkSetting(forkRow.modelData, modelData, !modelData.on)
-                      }
-                    }
-
-                    TextField {
-                      readonly property string saved: String(forkRow.fork.checkCommand || "")
-                      visible: forkRow.fork.localChecks === true
-                      Layout.fillWidth: true
-                      text: saved
-                      placeholderText: "The check command, e.g. make test"
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      onEditingFinished: if (text.trim() !== saved) forks.setCheckCommand(forkRow.modelData, text)
-                    }
-
-                    Text {
-                      textFormat: Text.PlainText
-                      visible: forks.forkNote !== ""
-                      Layout.fillWidth: true
-                      text: forks.forkNote
-                      color: forks.forkFailed ? root.urgent : root.dim
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      wrapMode: Text.WordWrap
-                    }
-                  }
+                Text {
+                  textFormat: Text.PlainText
+                  text: view.offOpen ? "󰅃" : "󰅀"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
                 }
               }
+
+              TapHandler { onTapped: view.offOpen = !view.offOpen }
+              HoverHandler { cursorShape: Qt.PointingHandCursor }
+            }
+
+            Repeater {
+              model: view.offOpen ? root.offSlugs : []
+              delegate: view.front === "forks" ? forkRowComponent : upkeepRowComponent
             }
 
             Text {
               textFormat: Text.PlainText
-              visible: forks.forks.length === 0 || forks.status !== "ok"
+              visible: view.front === "forks" ? (forks.forks.length === 0 || forks.status !== "ok")
+                : forks.upkeepRepos.length === 0
               width: parent.width
-              text: Model.emptyText(forks.status, forks.loading)
+              text: view.front === "forks" ? Model.emptyText(forks.status, forks.loading)
+                : forks.upkeepError || (forks.upkeep === null ? "Reading your repos…"
+                  : root.upkeepState === "ok" ? "You have no repos of your own on GitHub yet." : forks.upkeep.message)
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.body

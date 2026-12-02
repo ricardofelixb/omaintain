@@ -10,19 +10,19 @@ tasks:
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel, upkeep] }
   - id: 2
     description: Model.js split, upkeepLine and upkeepNeeds; Service.qml upkeep listing, setUpkeep, setUpkeepMerge and runUpkeep
     verify: tests/run.sh
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel, upkeep] }
   - id: 3
     description: Panel.qml front tabs, the shared Off fold closed by default, upkeep rows and their strip, upkeep needs-you rows; VERSION and manifest.json bumped together
     verify: tests/run.sh && grep -q 'Upkeep' Panel.qml
     risk: P2
     security: low
-    status: failing
+    status: passing
     allure: { severity: normal, categories: [panel, upkeep] }
