@@ -29,6 +29,8 @@ Item {
     // Upkeep's own schedule and agent, as `upkeep status` says them, apart from the forks'; each has its notes.
     readonly property var upkeepSchedule: Model.upkeepScheduleOf(upkeep)
     readonly property var upkeepAgent: upkeep && upkeep.agent ? upkeep.agent : null
+    // An error answer (an unreadable config) holds neither, and its message is what to show instead of defaults.
+    readonly property bool upkeepSettingsReady: upkeep !== null && !!upkeep.schedule && !!upkeep.agent
     property string upkeepScheduleNote: ""
     property bool upkeepScheduleFailed: false
     property string upkeepAgentNote: ""
@@ -518,7 +520,7 @@ Item {
             if (answer.failed)
                 loadUpkeep();  // what the click showed was not saved: read what the engine kept
             else if (answer.upkeepSchedule && upkeep !== null)
-                upkeep = Object.assign({}, upkeep, { schedule: answer.upkeepSchedule });
+                upkeep = Object.assign({}, upkeep, { schedule: Model.withQueuedSchedule(answer.upkeepSchedule, changeQueue) });
         } else if (target === "upkeep-agent") {
             upkeepAgentNote = answer.note;
             upkeepAgentFailed = answer.failed;

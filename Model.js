@@ -422,6 +422,17 @@ function withQueued(settings, queue) {
   return shown
 }
 
+// Upkeep's schedule the engine said after saving a change, with the changes still to save as they were flipped.
+function withQueuedSchedule(schedule, queue) {
+  var shown = Object.assign({}, schedule)
+  queue.forEach(function(change) {
+    if (change.target !== "upkeep-schedule") return
+    if (change.command[2] === "--weekdays") shown.weekdays = change.command[3].split(",")
+    if (change.command[2] === "--hour") shown.hour = Number(change.command[3])
+  })
+  return shown
+}
+
 // The Sync tab's switches, from status's settings; one the engine has not listed reads as off.
 function settingRows(settings) {
   var chosen = settings || {}

@@ -411,6 +411,8 @@ ShellRoot {
       forks.setUpkeepWeekdays(forks.upkeepSchedule.weekdays)  // nothing changed
       forks.setUpkeepHour(4)
       expect(forks.upkeepSchedule.hour, 4, "the hour flips at once")
+      forks.note("upkeep-schedule", {failed: false, note: "Saved", upkeepSchedule: {weekdays: ["monday", "thursday", "saturday"], hour: 3}})
+      expect(forks.upkeepSchedule.hour, 4, "an answer to the days does not flip back the hour still to save")
     },
     function() {
       expect(upkeepCalls(), ["upkeep schedule --weekdays monday,thursday,saturday", "upkeep schedule --hour 4"],
@@ -419,6 +421,11 @@ ShellRoot {
         "a refused save shows the engine's reason")
       expect(forks.upkeepSchedule, {weekdays: ["monday", "thursday", "saturday"], hour: 3}, "a refused hour is read back, the saved days stay")
       expect(JSON.stringify(forks.syncSchedule), forkSchedule, "the fork schedule is unchanged")
+      var listed = forks.upkeep
+      forks.applyUpkeep(JSON.stringify({state: "error", login: "", message: "config unreadable", repos: []}), "")
+      expect([forks.upkeepSettingsReady, forks.upkeepError], [false, "config unreadable"], "an error answer has no settings to show")
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      expect(forks.upkeepSettingsReady, true, "a listing with a schedule and an agent has settings to show")
       since = calls().length
       forks.showUpkeepSettings()
       forks.setUpkeepAgent("codex")

@@ -1714,7 +1714,7 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                visible: forks.upkeep === null
+                visible: !forks.upkeepSettingsReady
                 width: upkeepSettings.width
                 text: forks.upkeepError !== "" ? forks.upkeepError : "Reading your repos…"
                 color: forks.upkeepError !== "" ? root.urgent : root.dim
@@ -1724,7 +1724,7 @@ Panel {
               }
 
               Column {
-                visible: forks.upkeep !== null
+                visible: forks.upkeepSettingsReady
                 width: upkeepSettings.width
                 spacing: Style.space(10)
 
