@@ -522,7 +522,7 @@ and the bar badge counts them.
 Upkeep has its own schedule, agent and reviewer, apart from the fork settings. The gear on the Upkeep tab opens them:
 Schedule has the day chips (Monday and Thursday by default, at least one stays chosen) and the hour (03:00 by default,
 the runner's clock); Agent the agent with its model and effort (the first installed preset by default, a custom command
-allowed); Review the reviewer with its model and effort ("Same as the agent" by default, with the agent's model and
+allowed) and its instructions, shipped as `prompts/upkeep.md` until you edit them; Review the reviewer with its model and effort ("Same as the agent" by default, with the agent's model and
 effort) and its instructions, shipped as `prompts/upkeep-review.md` until you edit them. Upkeep always reviews: there is
 no switch. A run keeps the agent and reviewer it started with. One runner serves both forks and upkeep.
 
@@ -534,6 +534,7 @@ omaintain upkeep merge owner/repo on                   # or: off. Open PRs ready
 omaintain upkeep schedule --weekdays monday,thursday --hour 3
 omaintain upkeep agent pi --model sonnet --effort high # or: --custom '<command>'; model/effort `default` clears
 omaintain upkeep review --agent codex --model gpt-5    # or: --agent same (the agent), --custom '<command>'
+omaintain instructions edit|reset|show --upkeep        # the upkeep agent's instructions
 omaintain instructions edit|reset|show --upkeep-review # the upkeep reviewer's instructions
 omaintain upkeep run [--repo owner/repo [--now]]       # a run now; --now starts that repo even when not due
 ```
