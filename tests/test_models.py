@@ -143,6 +143,12 @@ class Parsers(unittest.TestCase):
         signed_out = agents.parse("claude", self.read("claude-initialize-signed-out.jsonl"))
         self.assertEqual([m["id"] for m in signed_out], ["opus", "fable", "sonnet", "haiku"])
 
+    def test_a_login_shell_banner_around_the_claude_answer_is_skipped(self):
+        answer = self.read("claude-initialize.jsonl")
+        plain = [m["id"] for m in agents.parse("claude", answer)]
+        for noise in ("Welcome to host\n", "[1, 2]\n", '"text"\n', "{\n", '{"type": 3}\n'):
+            self.assertEqual([m["id"] for m in agents.parse("claude", noise + answer + "bye\n")], plain, noise)
+
     def test_claude_answers_that_are_not_a_model_list_name_no_model(self):
         failed = '{"type": "control_response", "response": {"subtype": "error", "request_id": "x", "error": "no"}}'
         for text in ("", "not json", failed, '{"type": "control_response", "response": {"subtype": "success", "response": {"models": 3}}}'):

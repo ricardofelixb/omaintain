@@ -194,6 +194,9 @@ def parse(parser: str, text: str) -> List[Dict[str, Any]]:
         for line in text.splitlines():
             try:
                 said = json.loads(line)
+            except ValueError:
+                continue  # a banner the login shell printed
+            try:
                 if said["type"] != "control_response" or said["response"]["subtype"] != "success":
                     continue
                 for model in said["response"]["response"]["models"]:
@@ -201,7 +204,9 @@ def parse(parser: str, text: str) -> List[Dict[str, Any]]:
                     levels = levels if isinstance(levels, list) and all(isinstance(e, str) for e in levels) else None
                     if isinstance(model["value"], str) and model["value"] != "default":  # `default` is choosing none
                         found.append({"id": model["value"], "name": model.get("displayName") or model["value"], "efforts": levels or None})
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (KeyError, TypeError, AttributeError):
+                if not isinstance(said, dict) or said.get("type") != "control_response":
+                    continue  # a line of JSON that is no answer
                 return []
             break  # the answer to the request; no other line is
         return [m for m in found if not model_problem(m["id"])]
