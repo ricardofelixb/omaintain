@@ -420,6 +420,7 @@ ShellRoot {
       expect(forks.upkeepSchedule, {weekdays: ["monday", "thursday", "saturday"], hour: 3}, "a refused hour is read back, the saved days stay")
       expect(JSON.stringify(forks.syncSchedule), forkSchedule, "the fork schedule is unchanged")
       since = calls().length
+      forks.showUpkeepSettings()
       forks.setUpkeepAgent("codex")
       forks.setUpkeepCustomAgent("my-upkeep")
       expect(forks.upkeepAgentSaveText(""), "Saving agent…", "the agent row says it is saving")
@@ -434,6 +435,7 @@ ShellRoot {
         "a refused model shows the engine's reason")
       expect(forks.upkeepAgent.chosen, {custom: "my-upkeep", model: "sonnet"}, "the upkeep agent keeps what was saved")
       expect(forks.upkeepAgentSaveText(""), "", "nothing is saving any more")
+      expect(forks.listings["codex"] !== undefined, true, "the models of the harness upkeep was switched to are listed")
       expect(JSON.stringify([forks.agent, forks.review]), forkAgent, "the fork agent and the reviewer stay as they were")
       expect(calls().slice(since).filter(function(line) { return line.startsWith("set-agent") || line.startsWith("set-review") || line.startsWith("set-schedule") }), [],
         "no fork setting is asked for")

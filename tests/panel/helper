@@ -8,11 +8,13 @@ listing() {
   fi
 }
 
-# The upkeep agent as `upkeep agent` and `upkeep status` say it: claude until "upkeep agent codex" was asked.
+# The upkeep agent as `upkeep agent` and `upkeep status` say it, from the changes asked so far.
 upkeep_agent() {
-  local preset=claude
-  grep -qx 'upkeep agent codex' "$PANEL_TEST_CALLS" && preset=codex
-  echo '{"chosen":{"preset":"'"$preset"'"},"installed":[{"id":"claude","name":"Claude Code"},{"id":"codex","name":"Codex"}],"instructions":"shipped","model":null,"effort":null}'
+  local chosen='"preset":"claude"' model=null
+  grep -qx 'upkeep agent codex' "$PANEL_TEST_CALLS" && chosen='"preset":"codex"'
+  grep -qx 'upkeep agent --custom my-upkeep' "$PANEL_TEST_CALLS" && chosen='"custom":"my-upkeep"'
+  grep -qx 'upkeep agent --model sonnet' "$PANEL_TEST_CALLS" && { chosen+=',"model":"sonnet"'; model='"sonnet"'; }
+  echo '{"chosen":{'"$chosen"'},"installed":[{"id":"claude","name":"Claude Code"},{"id":"codex","name":"Codex"}],"instructions":"shipped","model":'"$model"',"effort":null}'
 }
 
 upkeep_listing() {
@@ -79,9 +81,9 @@ case "$*" in
   "upkeep schedule --weekdays monday,thursday,saturday") sleep 0.3; echo '{"weekdays":["monday","thursday","saturday"],"hour":3}' ;;
   "upkeep schedule --hour 4") sleep 0.3; echo "upkeep at hour 4 is not possible; choose 0 to 23" >&2; exit 1 ;;
   "upkeep agent codex") sleep 0.3; upkeep_agent ;;
-  "upkeep agent --custom my-upkeep") sleep 0.3; echo '{"chosen":{"custom":"my-upkeep"},"installed":[],"model":null,"effort":null}' ;;
+  "upkeep agent --custom my-upkeep") sleep 0.3; upkeep_agent ;;
   "upkeep agent --model too-long") sleep 0.3; echo "model name is longer than 200 characters" >&2; exit 1 ;;
-  "upkeep agent --model sonnet") sleep 0.3; echo '{"chosen":{"custom":"my-upkeep","model":"sonnet"},"installed":[],"model":"sonnet","effort":null}' ;;
+  "upkeep agent --model sonnet") sleep 0.3; upkeep_agent ;;
   "upkeep run --repo me/app --now") sleep 0.3; echo "upkeep: waiting for the agent" ;;
   status*)
     if gate hold-review; then

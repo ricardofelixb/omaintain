@@ -67,6 +67,16 @@ function agentSaveLabel(command, forReview, field) {
   return "Saving review settings…"
 }
 
+// What an upkeep agent save in flight is called, as agentSaveLabel does for the forks'; `field` is "--model", "--effort" or
+// "" for the agent itself, and undefined for any.
+function upkeepAgentSaveLabel(command, field) {
+  if (command[0] !== "upkeep" || command[1] !== "agent") return ""
+  var flag = command[2]
+  var tuningField = flag === "--model" || flag === "--effort" ? flag : ""
+  if (field !== undefined && field !== tuningField) return ""
+  return flag === "--model" ? "Saving model…" : flag === "--effort" ? "Saving effort…" : "Saving agent…"
+}
+
 // Engine text is untrusted: a link opens only when it is on github.com and holds nothing a shell or a browser
 // could take for more than a path.
 function safeUrl(url) {
@@ -436,6 +446,22 @@ function hourLabel(hour) {
   return (hour < 10 ? "0" : "") + hour + ":00"
 }
 
+// The days chosen once `day`'s chip is clicked, in week order; the same set when it is the last one chosen, which the
+// engine would refuse to clear.
+function toggledWeekdays(chosen, day) {
+  var has = chosen.indexOf(day) >= 0
+  if (has && chosen.length === 1) return chosen
+  return WEEKDAYS.filter(function(each) { return each === day ? !has : chosen.indexOf(each) >= 0 })
+}
+
+// Upkeep's schedule as `upkeep status` said it (untrusted), its defaults before the first listing.
+function upkeepScheduleOf(upkeep) {
+  var held = (upkeep && upkeep.schedule) || {}
+  var days = Array.isArray(held.weekdays) ? WEEKDAYS.filter(function(day) { return held.weekdays.indexOf(day) >= 0 }) : []
+  var hour = Number.isInteger(held.hour) && held.hour >= 0 && held.hour <= 23 ? held.hour : 3
+  return { weekdays: days.length > 0 ? days : ["monday", "thursday"], hour: hour }
+}
+
 function hourOptions() {
   var options = []
   for (var hour = 0; hour < 24; hour++) options.push({ value: String(hour), label: hourLabel(hour) })
@@ -530,6 +556,12 @@ function changeAnswer(exitCode, out, err) {
     if (answer.chosen !== undefined)
       return { failed: false, note: answer.chosen && answer.chosen.custom !== undefined ? "Saved: the custom command"
                : "Saved: " + String(answer.chosen && answer.chosen.preset), agent: answer }
+    if (Array.isArray(answer.weekdays) && typeof answer.hour === "number")
+      return {
+        failed: false,
+        note: "Saved: " + answer.weekdays.map(function(day) { return weekdayLabel(day).slice(0, 3) }).join(", ") + " at " + hourLabel(answer.hour),
+        upkeepSchedule: answer
+      }
     if (answer.every === "day" || answer.every === "week")
       return {
         failed: false,

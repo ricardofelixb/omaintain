@@ -26,6 +26,14 @@ Item {
     property string upkeepError: ""
     property string upkeepNote: ""
     property bool upkeepFailed: false
+    // Upkeep's own schedule and agent, as `upkeep status` says them, apart from the forks'; each has its notes.
+    readonly property var upkeepSchedule: Model.upkeepScheduleOf(upkeep)
+    readonly property var upkeepAgent: upkeep && upkeep.agent ? upkeep.agent : null
+    property string upkeepScheduleNote: ""
+    property bool upkeepScheduleFailed: false
+    property string upkeepAgentNote: ""
+    property bool upkeepAgentFailed: false
+    property bool upkeepRolesWanted: false  // the upkeep settings were shown: its agent's models are listed too
     readonly property var upkeepRepos: upkeep && Array.isArray(upkeep.repos) ? Model.withSwitches(upkeep.repos, switches) : []
     property string error: ""
     property string syncingSlug: ""
@@ -166,6 +174,10 @@ Item {
         upkeepError = "";
         upkeepNote = "";
         upkeepFailed = false;
+        upkeepScheduleNote = "";
+        upkeepScheduleFailed = false;
+        upkeepAgentNote = "";
+        upkeepAgentFailed = false;
         status = "";
         message = "";
         error = "";
@@ -500,6 +512,18 @@ Item {
         } else if (target === "upkeep") {
             upkeepNote = answer.note;
             upkeepFailed = answer.failed;
+        } else if (target === "upkeep-schedule") {
+            upkeepScheduleNote = answer.note;
+            upkeepScheduleFailed = answer.failed;
+            if (answer.failed)
+                loadUpkeep();  // what the click showed was not saved: read what the engine kept
+            else if (answer.upkeepSchedule && upkeep !== null)
+                upkeep = Object.assign({}, upkeep, { schedule: answer.upkeepSchedule });
+        } else if (target === "upkeep-agent") {
+            upkeepAgentNote = answer.note;
+            upkeepAgentFailed = answer.failed;
+            if (answer.agent && upkeep !== null)
+                upkeep = Object.assign({}, upkeep, { agent: answer.agent });
         } else if (target === "fork") {
             forkNote = answer.note;
             forkFailed = answer.failed;
@@ -550,6 +574,49 @@ Item {
         change(["set-schedule", "--" + field, String(value)], "schedule");
     }
 
+    // The weekday chips and the hour flip at once and are saved behind it; a refused save is read back. The last day
+    // chosen can't be cleared, and a set already saved is not sent again.
+    function setUpkeepWeekdays(days) {
+        if (upkeep === null || days.length === 0 || days.join(",") === upkeepSchedule.weekdays.join(","))
+            return ;
+        upkeep = Object.assign({}, upkeep, { schedule: Object.assign({}, upkeepSchedule, { weekdays: days }) });
+        change(["upkeep", "schedule", "--weekdays", days.join(",")], "upkeep-schedule");
+    }
+
+    function setUpkeepHour(hour) {
+        if (upkeep === null || Number(hour) === upkeepSchedule.hour)
+            return ;
+        upkeep = Object.assign({}, upkeep, { schedule: Object.assign({}, upkeepSchedule, { hour: Number(hour) }) });
+        change(["upkeep", "schedule", "--hour", String(hour)], "upkeep-schedule");
+    }
+
+    function upkeepAgentSaveText(field) {
+        if (changing && changeTarget === "upkeep-agent" && changeRunner === runner) {
+            const active = Model.upkeepAgentSaveLabel(changeCommand, field);
+            if (active !== "")
+                return active;
+        }
+        for (const item of changeQueue) {
+            const queued = item.target === "upkeep-agent" ? Model.upkeepAgentSaveLabel(item.command, field) : "";
+            if (queued !== "")
+                return queued;
+        }
+        return "";
+    }
+
+    function setUpkeepAgent(id) {
+        change(["upkeep", "agent", id], "upkeep-agent");
+    }
+
+    function setUpkeepCustomAgent(command) {
+        change(["upkeep", "agent", "--custom", command], "upkeep-agent");
+    }
+
+    // Upkeep's model or effort, "default" for the harness's own.
+    function setUpkeepTuning(flag, value) {
+        change(["upkeep", "agent", flag, value === "" ? Model.DEFAULT : value], "upkeep-agent");
+    }
+
     function agentSaveText(forReview, field) {
         if (changing && changeTarget === "agent" && changeRunner === runner) {
             const active = Model.agentSaveLabel(changeCommand, forReview, field);
@@ -596,17 +663,25 @@ Item {
 
     onAgentChanged: if (agent !== null) listRoles()
     onReviewChanged: if (review !== null) listRoles()
+    onUpkeepAgentChanged: if (upkeepRolesWanted && upkeepAgent !== null) listRoles()
 
     function forgetListings() {
+        upkeepRolesWanted = false;
         listings = ({});
         listingQueue = [];
         listingRound++;
     }
 
+    // Upkeep's harness is listed once its settings are shown, not with the repos.
+    function showUpkeepSettings() {
+        upkeepRolesWanted = true;
+        listRoles();
+    }
+
     // Each role's harness is listed once, one listing at a time.
     function listRoles() {
         var copy = Object.assign({}, listings);
-        [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)].forEach(function(role) {
+        [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)].concat(upkeepRolesWanted ? [Model.tuningOf(upkeepAgent, null, false)] : []).forEach(function(role) {
             if (role && role.preset !== "" && copy[role.preset] === undefined) {
                 copy[role.preset] = "listing";
                 listingQueue = listingQueue.concat([role.preset]);
