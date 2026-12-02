@@ -11,8 +11,8 @@ commits as a merge commit. You never clone or list anything yourself.
 - The widget shows a fork icon and how many forks are switched on. When the last run left something that needs you
   (failed checks, an agent that got stuck, any other warning) it lights up with that number instead; it follows the last run's
   report, so it changes when a run ends, not when GitHub does.
-- The panel lists what needs you first, each with a button that opens the PR or the fork on GitHub. Each switched-on
-  fork shows "up to date" or "N commits behind", the state of its sync PR's checks and the time of the last run. A
+- The panel lists what needs you first, the Forks tab the forks' and the Upkeep tab upkeep's, each with a button that
+  opens the PR or the fork on GitHub. Each switched-on fork shows "up to date" or "N commits behind", the state of its sync PR's checks and the time of the last run. A
   click on its row opens a strip under it, and another closes it: its sync PR (it opens in the browser), a "Sync now"
   button, its copies, the command to run after an update, and the fork's own Release tags and Local checks switches.
   Switched-off forks are listed below with their switch
@@ -528,7 +528,8 @@ lines (rendered and redacted as the fork logs are). It is removed after a week.
 Only a process or git/GitHub failure needs you: the agent or reviewer exiting with an error, a git or GitHub step that
 fails, or either loop reaching its limit of 20 agent launches (not a setting). A review or CI failure alone does not:
 the agent gets the findings or the failed logs and tries again. The panel's Upkeep tab shows the repos that need you
-and the bar badge counts them.
+and the bar badge counts them. An agent that fails is said in one sentence ("the agent stopped with an error", or
+"Claude hit its usage limit, resets 9:10pm" when its harness ran out of usage); the run's log has the rest.
 
 Upkeep has its own schedule, agent and reviewer, apart from the fork settings. The gear on the Upkeep tab opens them:
 Schedule has the day chips (Monday and Thursday by default, at least one stays chosen) and the hour (03:00 by default,

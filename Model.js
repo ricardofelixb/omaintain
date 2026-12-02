@@ -191,8 +191,13 @@ function stoppedReview(fork) {
   return !!(fork && fork.enabled && fork.review && fork.review.phase === "needs-you")
 }
 
+// A notice's repo: by its name alone when it is the signed-in `login`'s, else with its owner.
+function noticeName(slug, login) {
+  return login && String(slug).indexOf(login + "/") === 0 ? shortName(slug) : String(slug)
+}
+
 // The rows of what needs the user, each naming its fork and opening the PR, or the fork when there is none.
-function needsRows(forks) {
+function needsRows(forks, login) {
   var rows = []
   for (var i = 0; i < forks.length; i++) {
     var fork = forks[i], needs = fork.enabled && fork.needsYou ? fork.needsYou : []
@@ -201,7 +206,7 @@ function needsRows(forks) {
         slug: fork.slug,
         kind: needs[j].kind,
         stoppedReview: needs[j].kind === "review" && stoppedReview(fork),
-        text: fork.slug + ": " + (needs[j].kind === "agent-stuck"
+        text: noticeName(fork.slug, login) + ": " + (needs[j].kind === "agent-stuck"
           ? "the agent stopped before resolving upstream's conflicts" + (fork.pr ? " (PR #" + fork.pr.number + ")" : "")
           : needs[j].text),
         url: (fork.pr && safeUrl(fork.pr.url)) || forkUrl(fork.slug)
@@ -740,12 +745,12 @@ function upkeepUrl(repo) {
 }
 
 // The needs-you rows of the upkeep repos that are on, as the fork rows are.
-function upkeepNeeds(upkeep) {
+function upkeepNeeds(upkeep, login) {
   var repos = upkeep && Array.isArray(upkeep.repos) ? upkeep.repos : [], rows = []
   for (var i = 0; i < repos.length; i++) {
     var repo = repos[i]
     if (!repo.enabled || !repo.run || repo.run.phase !== "needs-you") continue
-    rows.push({ slug: repo.slug, kind: "upkeep", text: repo.slug + ": " + (repo.run.reason || "upkeep needs you"), url: upkeepUrl(repo) })
+    rows.push({ slug: repo.slug, kind: "upkeep", text: noticeName(repo.slug, login) + ": " + (repo.run.reason || "upkeep needs you"), url: upkeepUrl(repo) })
   }
   return rows
 }
