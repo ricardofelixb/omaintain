@@ -785,12 +785,22 @@ def private(path: str, mode: int = 0o600) -> None:
     os.chmod(path, mode)
 
 
+def user_session() -> bool:
+    """Whether the user's systemd manager answers, so that a run can have a unit of its own."""
+    try:
+        argv = ["systemctl", "--user", "show-environment"]
+        return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=FOUND).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def start(
     cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = "",
-    tmp: str = "",
+    tmp: str = "", contained: bool = False,
 ) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
-    systemd as a unit of its own, named `unit` when given; otherwise in a session of its own. `tmp` is made its temp
+    systemd as a unit of its own, named `unit` when given, as is a `contained` run whenever the user has a systemd
+    session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
     {"unit": name} or {"pid": pid}."""
     argv = [login_shell(), "-lc", cmd]
@@ -800,7 +810,7 @@ def start(
             remove(tmp)
             os.makedirs(tmp, mode=0o700)
             env = {**env, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
-        if os.environ.get("INVOCATION_ID") and shutil.which("systemd-run"):
+        if (os.environ.get("INVOCATION_ID") or (contained and user_session())) and shutil.which("systemd-run"):
             # a bare --setenv=NAME takes its value from the environment of systemd-run, which is `env`: no secret is
             # on a command line; the user manager's own CI, which `env -u` removes, never reaches the agent
             sets = [f"--setenv={k}" for k in env if SETENV.match(k) and k != "CI"]

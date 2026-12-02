@@ -59,9 +59,10 @@ def state(slug: str, sha: str, command: str) -> str:
 
 
 def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen) -> None:
-    """Run the command as the agents run: detached in the login shell, in a unit, with a log and a temp folder of its
-    own. It fetches its own checkout, so that no lock waits for it, and both folders go once it ended; its exit code
-    is left in the done file."""
+    """Run the command as the agents run: detached in the login shell, with a log and a temp folder of its own, and in
+    a unit of its own whenever the user has a systemd session, so that stop can reach all it starts. It fetches its
+    own checkout, so that no lock waits for it, and both folders go once it ended; its exit code is left in the done
+    file."""
     prune(slug)
     run, log, done = named(slug, sha, ".run"), named(slug, sha, ".log"), named(slug, sha, ".done")
     where = os.path.join(run, "checkout")
@@ -72,7 +73,7 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
     cmd = f"(\n{agents.clearing(checked, run)}\n); echo $? > {shlex.quote(done)}"
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
-    found = agents.start(cmd, where, log, {**env, TAG: unit}, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"))
+    found = agents.start(cmd, where, log, {**env, TAG: unit}, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True)
     save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time(), "tag": unit})
 
 
