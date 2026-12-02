@@ -103,18 +103,22 @@ def brief(text: str, lines: int = 3) -> str:
     return github.redact(" | ".join(kept))[:500]
 
 
+def whole(out: str) -> str:
+    """A failed command's output in full and without tokens, for the run's log: the reason keeps only its first words."""
+    return github.redact(out.strip())
+
+
 def first_words(error: str) -> str:
     """A failed step's reason for the user: its message up to the detail, the command's output, which the run's log has."""
     return error.partition(": ")[0]
 
 
-def failed(state: Dict[str, Any], error: Exception) -> str:
+def failed(state: Dict[str, Any], error: Exception) -> None:
     """The repo needs the user for a step of the engine that failed: its first words are the reason, the whole message
-    goes to the run's log. Returns the whole message, redacted."""
+    goes to the run's log."""
     text = github.redact(str(error))
     agents.note(state.get("log") or "", f"[engine] {text}")
     state.update(phase="needs-you", reason=first_words(text))
-    return text
 
 
 def shipped(name: str) -> str:
@@ -320,7 +324,7 @@ def git(where: str, *args: str, raw: bool = False, env: Optional[Dict[str, str]]
 def must(where: str, *args: str, raw: bool = False) -> str:
     code, out = git(where, *args, raw=raw)
     if code:
-        raise agents.Error(f"git {args[0]} failed (exit {code}): {brief(out, 5)}")
+        raise agents.Error(f"git {args[0]} failed (exit {code}): {whole(out)}")
     return out
 
 
@@ -377,7 +381,7 @@ def clone(slug: str, branch: str) -> Tuple[str, str, str, List[str]]:
         raise agents.Error(f"can't make {path}: {error}") from None
     code, out = github.run("git", *github.GIT_AUTH, "clone", "-q", "--filter=blob:none", "--no-tags", github.remote_url(slug), path, cwd=upkeep_dir())
     if code:
-        raise agents.Error(f"git clone failed (exit {code}): {brief(out, 5)}")
+        raise agents.Error(f"git clone failed (exit {code}): {whole(out)}")
     default, base = must(path, "symbolic-ref", "--short", "HEAD"), must(path, "rev-parse", "HEAD")
     branch = free_branch(path, branch)
     must(path, "checkout", "-q", "-b", branch)
@@ -598,11 +602,13 @@ def tend(
                     if not mine:
                         continue
                     state = begin(load(slug), at)
+                    state["log"] = named(slug, f"run-{at:%Y%m%d-%H%M%S}.log")  # before the clone, which can fail into it
                     try:
                         launch(slug, state, at, start)
                         say(f"upkeep {slug}: started on {state['folder']}")
                     except (agents.Error, OSError) as error:  # it was the repo's turn all the same
-                        warn(f"upkeep {slug}: {failed(state, error)}")  # said whole: a clone that failed has no log yet
+                        failed(state, error)
+                        warn(f"upkeep {slug}: {state['reason']}")
                         state["run"] = None
                     save(slug, state)
                     break
@@ -663,7 +669,7 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     code, out = github.gh(slug, *args, json_out=True)
     found = re.search(r"/pull/(\d+)\s*$", out)
     if code or not found:
-        raise agents.Error(f"gh pr create failed (exit {code}): {brief(out)}")
+        raise agents.Error(f"gh pr create failed (exit {code}): {whole(out)}")
     return {"number": int(found.group(1)), "url": out.strip().splitlines()[-1]}
 
 
@@ -761,7 +767,7 @@ def rerun(slug: str, state: Dict[str, Any]) -> None:
     for run_id in runs:
         code, out = github.gh(slug, "run", "rerun", str(run_id), "--failed", json_out=True)
         if code:
-            raise agents.Error(f"gh run rerun failed (exit {code}): {brief(out)}")
+            raise agents.Error(f"gh run rerun failed (exit {code}): {whole(out)}")
 
 
 def merge(slug: str, state: Dict[str, Any], head: str) -> bool:
@@ -781,7 +787,7 @@ def merge(slug: str, state: Dict[str, Any], head: str) -> bool:
         return True
     if found["head"] != head:
         return False
-    raise agents.Error(f"gh pr merge failed (exit {code}): {brief(out)}")
+    raise agents.Error(f"gh pr merge failed (exit {code}): {whole(out)}")
 
 
 def release(slug: str) -> None:
