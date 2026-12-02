@@ -17,12 +17,20 @@ upkeep_agent() {
   echo '{"chosen":{'"$chosen"'},"installed":[{"id":"claude","name":"Claude Code"},{"id":"codex","name":"Codex"}],"instructions":"shipped","model":'"$model"',"effort":null}'
 }
 
+# Upkeep's reviewer as `upkeep review` and `upkeep status` say it: the agent's until one is chosen.
+upkeep_review() {
+  local agent=null model=null
+  grep -qx 'upkeep review --agent codex' "$PANEL_TEST_CALLS" && agent='{"preset":"codex"}'
+  grep -qx 'upkeep review --model sonnet' "$PANEL_TEST_CALLS" && { agent='{"preset":"codex","model":"sonnet"}'; model='"sonnet"'; }
+  echo '{"agent":'"$agent"',"model":'"$model"',"effort":null,"instructions":"shipped"}'
+}
+
 upkeep_listing() {
   local on=false merge=false days='"monday","thursday"' hour=3
   grep -qx 'upkeep on me/app' "$PANEL_TEST_CALLS" && on=true  # me/app is on once it was switched on
   grep -qx 'upkeep merge me/app on' "$PANEL_TEST_CALLS" && merge=true
   grep -qx 'upkeep schedule --weekdays monday,thursday,saturday' "$PANEL_TEST_CALLS" && days='"monday","thursday","saturday"'
-  echo '{"state":"ok","login":"me","message":"","schedule":{"weekdays":['"$days"'],"hour":'"$hour"'},"agent":'"$(upkeep_agent)"',"repos":[{"slug":"me/app","private":false,"enabled":'"$on"',"merge":'"$merge"',"run":null},{"slug":"me/api","private":true,"enabled":true,"merge":true,"run":{"phase":"needs-you","folder":"src","pr":{"number":7,"url":"https://github.com/me/api/pull/7"},"reason":"PR #7: the checks keep failing","log":"/state/upkeep/me-api.log"}},{"slug":"me/site","private":false,"enabled":false,"merge":false,"run":null}]}'
+  echo '{"state":"ok","login":"me","message":"","schedule":{"weekdays":['"$days"'],"hour":'"$hour"'},"agent":'"$(upkeep_agent)"',"review":'"$(upkeep_review)"',"repos":[{"slug":"me/app","private":false,"enabled":'"$on"',"merge":'"$merge"',"run":null},{"slug":"me/api","private":true,"enabled":true,"merge":true,"run":{"phase":"needs-you","folder":"src","pr":{"number":7,"url":"https://github.com/me/api/pull/7"},"reason":"PR #7: the checks keep failing","log":"/state/upkeep/me-api.log"}},{"slug":"me/site","private":false,"enabled":false,"merge":false,"run":null}]}'
 }
 
 gate() { [[ -f "$PANEL_TEST_CALLS.$1" ]]; }
@@ -84,6 +92,8 @@ case "$*" in
   "upkeep agent --custom my-upkeep") sleep 0.3; upkeep_agent ;;
   "upkeep agent --model too-long") sleep 0.3; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   "upkeep agent --model sonnet") sleep 0.3; upkeep_agent ;;
+  "upkeep review --agent codex" | "upkeep review --model sonnet") sleep 0.3; echo '{"review":'"$(upkeep_review)"'}' ;;
+  "upkeep review --model too-long") sleep 0.3; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   "upkeep run --repo me/app --now") sleep 0.3; echo "upkeep: waiting for the agent" ;;
   status*)
     if gate hold-review; then

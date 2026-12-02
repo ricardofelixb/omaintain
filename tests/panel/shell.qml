@@ -50,8 +50,8 @@ ShellRoot {
         "Switching machines…", "Agent shows the machine change in flight")
       expect(Model.settingsPlaceholder("review", "", "vps", "", true, 0, false, ""),
         "Checking agents on vps…", "Review loads runner capabilities, not forks")
-      expect(Model.settingsPlaceholder("sync", "", "vps", "", true, 0, false, ""),
-        "Reading your forks…", "Sync keeps its fork loading message")
+      expect(Model.settingsPlaceholder("schedule", "", "vps", "", true, 0, false, ""),
+        "Reading your forks…", "Schedule keeps its fork loading message")
       expect(Model.settingsPlaceholder("agent", "", "vps", "ok", false, 0, false, ""),
         "Switch a fork on first.", "An empty runner is not loading")
       forks.agent = {chosen: {custom: "my-agent", model: "old"}, model: "old"}
@@ -456,12 +456,15 @@ ShellRoot {
       forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
       since = calls().length
       forks.showUpkeepSettings()
-      forks.setUpkeepAgent("codex")
-      forks.setUpkeepCustomAgent("my-upkeep")
-      expect(forks.upkeepAgentSaveText(""), "Saving agent…", "the agent row says it is saving")
-      forks.setUpkeepTuning("--model", "sonnet")
-      forks.setUpkeepTuning("--model", "too-long")
-      expect(forks.upkeepAgentSaveText("--model"), "Saving model…", "a model field says it is saving")
+      expect(forks.upkeepReview, {agent: null, model: null, effort: null, instructions: "shipped"},
+        "upkeep reviews with its agent unless told otherwise")
+      forks.setAgent("codex", true)
+      forks.setCustomAgent("my-upkeep", true)
+      expect(forks.agentSaveText(false, "", true), "Saving agent…", "the agent row says it is saving")
+      expect(forks.agentSaveText(false, ""), "", "the forks' agent row does not")
+      forks.setTuning(false, "--model", "sonnet", true)
+      forks.setTuning(false, "--model", "too-long", true)
+      expect(forks.agentSaveText(false, "--model", true), "Saving model…", "a model field says it is saving")
     },
     function() {
       expect(upkeepCalls(), ["upkeep agent codex", "upkeep agent --custom my-upkeep", "upkeep agent --model sonnet", "upkeep agent --model too-long"],
@@ -469,11 +472,32 @@ ShellRoot {
       expect([forks.upkeepAgentFailed, forks.upkeepAgentNote], [true, "model name is longer than 200 characters"],
         "a refused model shows the engine's reason")
       expect(forks.upkeepAgent.chosen, {custom: "my-upkeep", model: "sonnet"}, "the upkeep agent keeps what was saved")
-      expect(forks.upkeepAgentSaveText(""), "", "nothing is saving any more")
+      expect(forks.agentSaveText(false, "", true), "", "nothing is saving any more")
       expect(forks.listings["codex"] !== undefined, true, "the models of the harness upkeep was switched to are listed")
       expect(JSON.stringify([forks.agent, forks.review]), forkAgent, "the fork agent and the reviewer stay as they were")
       expect(calls().slice(since).filter(function(line) { return line.startsWith("set-agent") || line.startsWith("set-review") || line.startsWith("set-schedule") }), [],
         "no fork setting is asked for")
+      since = calls().length
+      forks.upkeepAgentNote = ""
+      forks.upkeepAgentFailed = false
+      forks.setReviewer("codex", true)
+      expect(forks.agentSaveText(true, "", true), "Saving reviewer…", "the reviewer row says it is saving")
+      expect(forks.agentSaveText(false, "", true), "", "the agent row does not")
+      forks.setTuning(true, "--model", "sonnet", true)
+      forks.setTuning(true, "--model", "too-long", true)
+      expect(forks.agentSaveText(true, "--model", true), "Saving model…", "the reviewer's model field says it is saving")
+      forks.instructions("edit", true, true)
+    },
+    function() {
+      expect(upkeepCalls(), ["upkeep review --agent codex", "upkeep review --model sonnet", "upkeep review --model too-long"],
+        "the reviewer and its model are saved through `upkeep review`, in click order")
+      expect([forks.upkeepAgentFailed, forks.upkeepAgentNote], [true, "model name is longer than 200 characters"],
+        "a refused reviewer model shows the engine's reason")
+      expect(forks.upkeepReview.agent, {preset: "codex", model: "sonnet"}, "upkeep's reviewer keeps what was saved")
+      expect(Model.tuningOf(forks.upkeepAgent, forks.upkeepReview, true).model, "sonnet", "its model is the reviewer's own")
+      expect(calls().slice(since).filter(function(line) { return line.startsWith("instructions") }), ["instructions edit --upkeep-review"],
+        "its instructions are upkeep's reviewer's")
+      expect(JSON.stringify([forks.agent, forks.review]), forkAgent, "the fork agent and the reviewer stay as they were")
     },
   ]
   property int step: 0
@@ -498,7 +522,8 @@ ShellRoot {
     return request.responseText.split("\n").filter(function(line) { return line !== "" })
   }
   function upkeepCalls() {  // what the upkeep settings asked since `since`
-    return calls().slice(since).filter(function(line) { return line.startsWith("upkeep schedule") || line.startsWith("upkeep agent") })
+    return calls().slice(since).filter(function(line) { return line.startsWith("upkeep schedule") || line.startsWith("upkeep agent")
+      || line.startsWith("upkeep review") })
   }
   function reset(suffix = "") {
     var request = new XMLHttpRequest()
