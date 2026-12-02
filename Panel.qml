@@ -330,7 +330,8 @@ Panel {
       readonly property bool expanded: repo.enabled && root.expandedSlug === modelData
       readonly property bool needsYou: !!run && run.phase === "needs-you"
       readonly property string prUrl: !!run && !!run.pr ? Model.upkeepUrl(repo) : ""
-      readonly property string logPath: !!run ? Model.plainPath(String(run.log || "")) : ""
+      readonly property string logText: !!run ? String(run.log || "") : ""  // shown whatever its characters
+      readonly property string logPath: Model.plainPath(logText)  // opened in an editor only when plain
       readonly property bool prDone: !!run && (run.phase === "draft" || run.phase === "merged" || run.phase === "closed")
       width: front.width
       spacing: Style.space(2)
@@ -466,15 +467,17 @@ Panel {
             }
           }
 
-          Text {
-            textFormat: Text.PlainText
-            visible: upkeepRow.logPath !== ""
+          TextEdit {
+            readOnly: true
+            selectByMouse: true
+            textFormat: TextEdit.PlainText
+            visible: upkeepRow.logText !== ""
             Layout.fillWidth: true
-            text: upkeepRow.logPath
+            text: upkeepRow.logText
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
-            wrapMode: Text.WrapAnywhere
+            wrapMode: TextEdit.WrapAnywhere
           }
         }
       }

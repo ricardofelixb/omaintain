@@ -706,7 +706,7 @@ Item {
         const action = reviewActionFor(syncingSlug);
         if (action !== "")
             reviewAnswered(action, syncingSlug, result);
-        if (syncProcess.upkeepRun) {
+        if (syncProcess.upkeepRun && syncProcess.targetRunner === runner) {  // not on another runner's tab
             upkeepNote = Model.upkeepRunNote(result.exit, result.out, result.err);
             upkeepFailed = upkeepNote !== "";
         }
