@@ -36,19 +36,30 @@ def indented(text: str, by: str = "    ") -> str:
 
 
 LEADS = ("file_path", "path", "pattern", "url", "skill")  # what a tool call works on
-BODIES = ("old_string", "new_string", "content", "prompt")  # what it writes or asks
+
+
+def fields(args: Dict[str, Any], by: str = "") -> List[str]:
+    """Each argument of a tool call in full, a text of lines under its name, a list of calls (a multi-edit's) by item."""
+    out: List[str] = []
+    for key, value in args.items():
+        if isinstance(value, str) and "\n" in value:
+            out.append(f"{by}{key}:\n{indented(value, by + '    ')}")
+        elif isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+            out.append(f"{by}{key}:")
+            for index, item in enumerate(value):
+                out += [f"{by}  [{index}]"] + fields(item, by + "    ")
+        else:
+            out.append(f"{by}{key}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)}")
+    return out
 
 
 def tool_input(args: Any) -> str:
-    """The call a tool use makes: the command, or the path and what is written there; the rest as compact JSON."""
+    """The call a tool use makes, in full: the command, or the path it works on, then every other argument."""
     if not isinstance(args, dict):
         return compact({"input": args})
-    if isinstance(args.get("command"), str):
-        return "$ " + args["command"]
-    lead = next((str(args[k]) for k in LEADS if isinstance(args.get(k), (str, int))), "")
-    body = [f"{k}:\n{indented(args[k])}" for k in BODIES if isinstance(args.get(k), str)]
-    other = {k: v for k, v in args.items() if k not in LEADS + BODIES}
-    return "\n".join(([lead] if lead else []) + body + ([compact(other)] if other else [])) or "{}"
+    first = "command" if isinstance(args.get("command"), str) else next((k for k in LEADS if isinstance(args.get(k), (str, int))), "")
+    lead = ("$ " if first == "command" else "") + str(args[first]) if first else ""
+    return "\n".join(([lead] if lead else []) + fields({k: v for k, v in args.items() if k != first})) or "{}"
 
 
 def result_text(content: Any) -> str:

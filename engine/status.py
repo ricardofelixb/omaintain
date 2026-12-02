@@ -166,7 +166,7 @@ def review_of(slug: str) -> Optional[Dict[str, Any]]:
         return None
     findings = state.get("findings")
     run = state.get("run") if isinstance(state.get("run"), dict) else {}
-    log = run.get("log")
+    log = run.get("log") or review.run_files(slug, "", 0)[0]  # a loop between runs has its log too
     return {
         "phase": state["phase"], "round": state.get("round"),
         "reason": review.words(state) if state["phase"] == "needs-you" else "",

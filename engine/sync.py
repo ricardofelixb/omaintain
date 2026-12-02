@@ -447,7 +447,7 @@ class Job:
         """What the report says of the agent: its PR and head, since when it has worked, its log if this machine has it
         (the current run's, with a review loop), and whether it still has to push its merge."""
         loop = loop if loop is not None else review.load(self.fork.slug)
-        log = ((loop or {}).get("run") or {}).get("log") or agents.named(self.fork.slug, ".log")
+        log = review.run_files(self.fork.slug, "", 0)[0] if loop else agents.named(self.fork.slug, ".log")  # the loop's, run or not
         when = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).isoformat() if since else None
         self.agent = {"pr": number, "head": head, "since": when, "log": log if os.path.exists(log) else "", "claim": claim}
 

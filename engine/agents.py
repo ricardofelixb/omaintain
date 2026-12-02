@@ -192,7 +192,7 @@ def logged(cmd: str, preset_: Preset, log: str) -> str:
     """The agent's command with its output, stderr too, turned into text appended to the log as it streams (see
     runlog.py); its exit code stays."""
     kind = "claude" if preset_.id == "claude" else "plain"
-    return shlex.join([sys.executable, "-I", RUNLOG, kind, log, "--", "/bin/sh", "-c", cmd])
+    return shlex.join([sys.executable, "-I", RUNLOG, kind, log, "--", login_shell(), "-lc", cmd])  # as `start` runs it
 
 
 def note(log: str, text: str) -> None:

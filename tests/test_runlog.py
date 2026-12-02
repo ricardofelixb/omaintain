@@ -35,11 +35,22 @@ class Claude(unittest.TestCase):
             "[assistant] I'll add the file, then list the folder.",
             "[tool] Bash $ ls -la",
             "[tool] Write /tmp/work/hello.txt\ncontent:\n    hello\n    world",
-            "[tool] Edit /tmp/work/hello.txt\nold_string:\n    world\nnew_string:\n    there",
+            "[tool] Edit /tmp/work/hello.txt\nold_string: world\nnew_string: there",
             "[tool result]\ntotal 8\n-rw-r--r-- 1 u u 12 Dec  2 08:07 hello.txt",
             "[tool result ERROR]\nString to replace not found",
         ):
             self.assertIn(part, self.text)
+
+    def test_every_argument_of_a_tool_call_is_in_full(self):
+        long = "x" * 500
+        edits = {"file_path": "/a", "edits": [{"old_string": long, "new_string": "one"}, {"old_string": "two", "new_string": long + "!"}]}
+        text = rendered([json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "MultiEdit", "input": edits},
+            {"type": "tool_use", "name": "Bash", "input": {"command": "ls", "description": long, "timeout": 5}},
+        ]}})])
+        for part in (long + "!", "[1]", "new_string: one", "$ ls", "description: " + long, "timeout: 5"):
+            self.assertIn(part, text)
+        self.assertNotIn("...", text)
 
     def test_the_result_says_turns_cost_and_time_and_the_final_message_is_the_last_thing_said(self):
         self.assertTrue(self.text.rstrip().endswith("[result] success · 5 turns · $0.0092 · 21.1s"), self.text)
@@ -97,6 +108,15 @@ class Command(unittest.TestCase):
             ran = subprocess.run([sys.executable, "-I", str(ROOT / "engine" / "runlog.py"), "claude", str(log)], input=STREAM.read_text(), text=True, check=False)
             self.assertEqual(ran.returncode, 0)
             self.assertIn("[tool] Bash $ ls -la", log.read_text())
+
+    def test_a_command_runs_in_the_login_shell_with_what_it_defines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shell, log = Path(folder, "shell"), os.path.join(folder, "run.log")
+            shell.write_text('#!/bin/sh\n[ "$1" = -lc ] || exit 64\nmyagent() { echo "from the login shell"; }\neval "$2"\n')
+            shell.chmod(0o755)
+            with mock.patch.dict(os.environ, {"SHELL": str(shell)}):
+                ran = subprocess.run([str(shell), "-lc", agents.logged("myagent", agents.preset("pi"), log)], check=False)
+            self.assertEqual((ran.returncode, Path(log).read_text()), (0, "from the login shell\n"))
 
     def test_the_wrapped_command_a_run_gets_keeps_its_exit_code_and_its_prompt_redirect(self):
         claude, pi = agents.preset("claude"), agents.preset("pi")

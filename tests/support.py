@@ -65,5 +65,5 @@ def listed(slug, parent, default="main", archived=False):
 
 def unlogged(command: str) -> str:
     """The command a run's text holds, without the layer that turns its output into the log's text."""
-    layer = re.compile(r"\S+ -I \S+/runlog\.py \S+ \S+ -- /bin/sh -c ((?:'[^']*'|\"[^\"]*\"|[^\s'\"])+)")
+    layer = re.compile(r"\S+ -I \S+/runlog\.py \S+ \S+ -- \S+ -lc ((?:'[^']*'|\"[^\"]*\"|[^\s'\"])+)")
     return layer.sub(lambda found: shlex.split(found[1])[0], command)

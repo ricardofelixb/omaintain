@@ -1112,6 +1112,23 @@ class ReviewClaim(ClaimCase):
         found = [text.index(part) for part in ("===== resolver round 1 · ", "[engine] resolver round 1 exited with code", "===== reviewer round 1 · ", "[engine] me/app: review: clean")]
         self.assertEqual(found, sorted(found), text)
 
+    def test_the_panels_log_stays_the_loops_while_a_clean_review_waits_for_checks(self):
+        head = self.reviewing()
+        del self.gh.runs[head]  # its checks are still going
+        self.verdict("VERDICT: clean\n")
+        self.run_forks()
+        self.assertEqual(self.loop()["phase"], "clean")
+        last = str(self.agent_dir() / "me-app.run.log")
+        shown = status.fork_state(github.fork_list(())["forks"][0], self.report())
+        self.assertEqual((shown["review"]["log"], self.report()["forks"]["me/app"]["agent"]["log"]), (last, last))
+
+    def test_the_log_has_the_verdict_and_findings_a_reviewer_wrote_to_its_file_alone(self):
+        self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
+        self.run_forks()
+        text = (self.agent_dir() / "me-app.run.log").read_text()
+        self.assertIn("[engine] reviewer round 1 verdict: findings\n1. README lost the fork's banner", text)
+
     def test_a_merged_sync_pr_leaves_only_its_last_log_and_verdict_for_a_week(self):
         self.reviewing()
         self.verdict("VERDICT: clean\n")

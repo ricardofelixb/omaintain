@@ -85,6 +85,14 @@ class Step(unittest.TestCase):
         self.assertIn("reviewer", state["reason"])
         self.assertIn("usage limit reached", state["reason"])
 
+    def test_a_failed_runs_reason_is_read_from_its_own_section_of_the_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, "run.log")
+            Path(log).write_text("===== implement · A · t =====\nthe implementer's words\n\n===== fix round 1 · A · t =====\n")
+            self.assertEqual(review.tail(log), "")  # it printed nothing: not the run before's words
+            Path(log).write_text(Path(log).read_text() + "auth refused\n")
+            self.assertEqual(review.tail(log), "auth refused\n")
+
     def test_a_crashed_fixer_needs_you_with_the_last_line_of_its_log(self):
         state, actions = upkeep.step(implementing(phase="fixing", launches=3), seen(code=2, log="auth refused\n"), LATER)
         self.assertEqual((state["phase"], actions), ("needs-you", []))

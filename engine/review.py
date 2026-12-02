@@ -450,11 +450,15 @@ def sweep() -> None:
         pass  # the next run sweeps
 
 
+SECTION = re.compile(r"^===== .* =====\n?", re.M)  # the line a run's section of its log starts with (agents.heading)
+
+
 def tail(path: str, size: int = 65536) -> str:
+    """The end of a run's log, of its last section only: the log holds the runs before it too."""
     try:
         with open(path, "rb") as f:
             f.seek(max(0, os.path.getsize(path) - size))
-            return f.read().decode("utf-8", "replace")
+            return SECTION.split(f.read().decode("utf-8", "replace"))[-1]
     except OSError:
         return ""
 
@@ -706,6 +710,9 @@ def advance(
         say = told(log, say)
         if seen["done"] and state.get("run") and not state.get("waiting"):
             agents.note(log, f"[engine] {state['run'].get('role')} round {state['round']} exited with code {seen['code']}")
+            if state["run"].get("role") == "reviewer":  # a reviewer may leave its verdict in its file alone
+                kind, found = verdict(seen.get("verdict"))
+                agents.note(log, f"[engine] reviewer round {state['round']} verdict: {kind}" + (f"\n{found}" if found else ""))
         next_state, actions = step(state, seen, clock())
         starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
         with (agent_slot() if starts_agent else contextlib.nullcontext(True)) as free:

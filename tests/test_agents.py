@@ -576,7 +576,7 @@ class Choice(SyncCase):
         here, out = self.base / "here", self.base / "args"
         here.mkdir()
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "OUT": str(out)}
-        subprocess.run(["/bin/sh", "-c", self.command_run()], cwd=here, env=env, check=True)
+        subprocess.run(["/bin/sh", "-c", unlogged(self.command_run())], cwd=here, env=env, check=True)
         got = out.read_text().split("\0")[:-1]
         checkout = str(self.agent_dir() / "me-app")
         prompt = str(self.agent_dir() / "me-app.prompt.md")
@@ -590,7 +590,7 @@ class Choice(SyncCase):
     def test_a_plain_shell_command_resolves_and_pushes_a_scratch_conflict(self):
         """The custom command proven end to end on the bare repos: the engine claims, the command it would start runs
         as started (its cwd and env), gets each value as one argument, merges upstream and pushes the branch."""
-        self.scratch_conflict(lambda argv, kwargs: ["/bin/sh", "-c", argv[2]])
+        self.scratch_conflict(lambda argv, kwargs: ["/bin/sh", "-c", unlogged(argv[2])])
 
     def test_a_scheduled_run_starts_the_scratch_command_in_a_unit_of_its_own(self):
         """As a timer's run does: through systemd-run, whose own expansion of ${...} would empty each value. The
