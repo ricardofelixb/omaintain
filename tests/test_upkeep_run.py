@@ -202,6 +202,7 @@ class Remote(unittest.TestCase):
         self.git(work, "commit", "-q", "-m", "first")
         self.git(work, "push", "-q", str(self.remote), "main")
         self.gh_calls, self.gh_answer, self.starts, self.said = [], (0, f"https://github.com/{SLUG}/pull/12"), [], []
+        self.viewed = (1, "gh: no network")  # what `gh pr view` says of the PR: a read that fails, until a test says otherwise
         for target, name, stand_in in (
             (github, "remote_url", lambda slug: f"file://{self.remote}"),
             (github, "gh", self.gh),
@@ -222,6 +223,8 @@ class Remote(unittest.TestCase):
         return done.stdout.strip()
 
     def gh(self, slug, *args, json_out=False):
+        if args[:2] == ("pr", "view"):
+            return self.viewed
         self.gh_calls.append((slug, args, Path(args[args.index("--body-file") + 1]).read_text() if "--body-file" in args else None))
         return self.gh_answer
 
@@ -611,12 +614,145 @@ class After(Remote):
         self.start()
         self.finish()
         first = self.reviewed()["branch"]
+        self.viewed = (0, '{"state": "CLOSED", "headRefOid": "abc"}')  # its draft PR is not open
         self.tend(T0 + datetime.timedelta(seconds=20), only=SLUG, force=True)
         second = upkeep.load(SLUG)["branch"]
         self.assertEqual(second, first + "-2")
         self.finish(summary="Second change")
         self.assertEqual(self.reviewed()["phase"], "draft")
         self.assertEqual(self.remote_branches(), ["main", first, second])
+
+    def drafted(self):
+        """A run that ended with its draft PR #12, then a Monday's slot (the next one) and its time."""
+        self.start()
+        self.finish()
+        self.assertEqual(self.reviewed()["phase"], "draft")
+        self.said.clear()
+        self.starts.clear()
+        return T0 + datetime.timedelta(days=4, hours=1)
+
+    def test_a_repo_with_an_open_draft_pr_is_skipped_at_its_slot_and_on_run_now(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts, self.said), ("draft", [], []))
+        self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts, self.said), ("draft", [], [f"upkeep {SLUG}: waiting on PR #12"]))
+
+    def next_slot_after(self, found):
+        monday = self.drafted()
+        self.viewed = (0, json.dumps({"state": found, "headRefOid": "abc"}))
+        self.assertEqual(self.tend(monday), [])
+        state = upkeep.load(SLUG)
+        self.assertEqual((state["phase"], state["folder"], len(self.starts)), ("implementing", "engine", 1))
+
+    def test_once_the_pr_is_merged_the_next_slot_starts_a_run_on_the_next_folder(self):
+        self.next_slot_after("MERGED")
+
+    def test_once_the_pr_is_closed_the_next_slot_starts_a_run_on_the_next_folder(self):
+        self.next_slot_after("CLOSED")
+
+    def test_a_read_that_fails_leaves_the_repo_waiting(self):
+        monday = self.drafted()
+        self.assertEqual(len(self.tend(monday)), 1)  # the failed read is warned of
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+        self.assertIn("PR #12", self.said[-1])
+        self.viewed = (0, "not json")
+        self.assertEqual(len(self.tend(monday, only=SLUG, force=True)), 1)
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
+    def test_a_pr_that_needs_you_still_holds_the_repos_slot(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "needs-you", "reason": "PR #12: no checks ran"})
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("needs-you", []))
+
+    def test_a_closed_pr_the_owner_reopens_before_the_next_slot_holds_it_again(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "CLOSED", "headRefOid": "abc"}')
+        self.tend(T0 + datetime.timedelta(days=1))
+        self.assertEqual(upkeep.load(SLUG)["phase"], "closed")
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
+    def test_a_repo_switched_off_keeps_its_state_while_its_pr_is_open_and_is_not_forgotten_when_on_again(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        config.set_upkeep_enabled(SLUG, False)
+        self.tend(monday)
+        self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["folder"]), ("draft", "."))
+        self.assertEqual(os.listdir(upkeep.upkeep_dir()), [f"{SLUG.replace('/', '-')}.json"])  # and nothing else of it
+        config.set_upkeep_enabled(SLUG, True)
+        self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
+        self.assertEqual((self.starts, self.said), ([], [f"upkeep {SLUG}: waiting on PR #12"]))
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        agents.remove(review.active_path())  # the first run's agent, whose done file the sweep took, is not one that is going
+        self.tend(monday)
+        self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["folder"], len(self.starts)), ("implementing", "engine", 1))
+
+    def test_a_reviewer_that_opens_the_pr_after_the_timer_looked_still_holds_the_slot(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        drafted = upkeep.load(SLUG)
+        upkeep.save(SLUG, {**drafted, "phase": "reviewing", "run": {"pid": os.getpid()}})
+        with mock.patch.object(upkeep, "sweep", lambda at: upkeep.save(SLUG, drafted)):  # the reviewer ends between the two loops
+            self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
+    def test_a_repo_switched_off_keeps_a_closed_pr_for_the_owner_may_reopen_it_and_the_timer_does_not_wait_on_it(self):
+        monday = self.drafted()
+        config.set_upkeep_enabled(SLUG, False)
+        self.viewed = (0, '{"state": "CLOSED", "headRefOid": "abc"}')
+        self.tend(monday)
+        self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.leftovers()), ("closed", []))
+        config.set_upkeep_enabled(SLUG, True)
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
+    def test_a_repo_switched_off_is_swept_once_its_pr_is_merged(self):
+        monday = self.drafted()
+        config.set_upkeep_enabled(SLUG, False)
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.tend(monday)
+        self.assertIsNone(upkeep.load(SLUG))
+
+    def test_a_repo_after_the_one_that_starts_has_its_merged_pr_noted_all_the_same(self):
+        monday = self.drafted()
+        other = "me/zed"
+        config.set_upkeep_enabled(other, True)
+        upkeep.save(other, {**upkeep.load(SLUG), "pr": {"number": 5, "url": ""}})
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((len(self.starts), upkeep.load(SLUG)["phase"], upkeep.load(other)["phase"]), (1, "implementing", "merged"))
+
+    def test_a_clone_kept_for_the_user_outlives_the_merge_of_its_pr_until_its_time_is_up(self):
+        self.drafted()
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "needs-you", "reason": "PR #12: no checks ran"})
+        os.makedirs(upkeep.clone_path(SLUG))
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.tend(T0 + datetime.timedelta(days=1))
+        self.assertEqual((upkeep.load(SLUG)["phase"], os.path.lexists(upkeep.clone_path(SLUG))), ("merged", True))
+        kept = datetime.timedelta(seconds=agents.KEPT)
+        upkeep.sweep(T0 + datetime.timedelta(days=1) + kept + datetime.timedelta(days=1))
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))
+
+    def test_a_clone_kept_for_the_user_is_swept_when_its_pr_is_reopened_as_a_draft(self):
+        self.drafted()
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "draft"})
+        os.makedirs(upkeep.clone_path(SLUG))
+        upkeep.sweep(T0 + datetime.timedelta(days=1))
+        self.assertTrue(os.path.lexists(upkeep.clone_path(SLUG)))
+        upkeep.sweep(T0 + datetime.timedelta(seconds=agents.KEPT) + datetime.timedelta(days=1))
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))
+
+    def test_a_pr_merged_before_its_slot_is_noted_and_the_slot_still_comes(self):
+        self.drafted()
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(T0 + datetime.timedelta(days=1)), [])  # not due: the phase moves on, no run
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("merged", []))
 
     def test_the_fork_sweep_leaves_upkeeps_files(self):
         self.start()

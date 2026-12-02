@@ -466,7 +466,7 @@ class Off(Ci):
         self.tend(T0 + datetime.timedelta(hours=2))
         self.assertIn(f"upkeep {SLUG}: upkeep was switched off", self.said)  # and with it over, the sweep removed its files
         self.assertEqual(self.calls("pr", "merge"), [])
-        self.assertEqual(os.listdir(upkeep.upkeep_dir()), [])
+        self.assertEqual(os.listdir(upkeep.upkeep_dir()), ["me-app.json"])  # but the state of its open PR
 
     def test_switched_off_while_the_ci_agent_runs_leaves_it_running_and_its_exit_ends_the_loop_without_a_push(self):
         state = self.in_fixing()

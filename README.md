@@ -514,6 +514,9 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
 4. A ready PR waits for its checks: green ones squash-merge it, failed ones start the agent again with the failed logs
    until they pass.
 
+A repo has one open upkeep PR at a time: while the last one is open (a draft or a PR that needs you), its slots are skipped (and "Run now"
+says it waits on PR #N). Each timer run reads the PR from GitHub; once merged or closed, the next slot takes the next folder (a closed PR is read again, in case you reopen it). A repo switched off keeps its last run while its PR is open, so switching it on again does not open a second one.
+
 Only a process or git/GitHub failure needs you: the agent or reviewer exiting with an error, a git or GitHub step that
 fails, or either loop reaching its limit of 20 agent launches (not a setting). A review or CI failure alone does not:
 the agent gets the findings or the failed logs and tries again. The panel's Upkeep tab shows the repos that need you

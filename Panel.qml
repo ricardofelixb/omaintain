@@ -332,7 +332,6 @@ Panel {
       readonly property string prUrl: !!run && !!run.pr ? Model.upkeepUrl(repo) : ""
       readonly property string logText: !!run ? String(run.log || "") : ""  // shown whatever its characters
       readonly property string logPath: Model.plainPath(logText)  // opened in an editor only when plain
-      readonly property bool prDone: !!run && (run.phase === "draft" || run.phase === "merged" || run.phase === "closed")
       width: front.width
       spacing: Style.space(2)
       opacity: forks.unreachable ? 0.5 : 1
@@ -387,7 +386,7 @@ Panel {
               }
 
               Button {
-                visible: upkeepRow.prDone && upkeepRow.prUrl !== ""
+                visible: upkeepRow.prUrl !== ""
                 text: "Open PR"
                 foreground: root.foreground
                 fontFamily: root.fontFamily
@@ -416,7 +415,7 @@ Panel {
         }
       }
 
-      // The repo's strip: how its PRs are finished, a run now, its PR and its log.
+      // The repo's strip: how its PRs are finished, a run now and its log.
       Loader {
         active: upkeepRow.expanded
         visible: active
@@ -449,15 +448,6 @@ Panel {
             }
 
             Button {
-              visible: upkeepRow.prUrl !== ""
-              text: "PR #" + (upkeepRow.run && upkeepRow.run.pr ? upkeepRow.run.pr.number : "")
-              bordered: true
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              onClicked: root.browse(upkeepRow.prUrl)
-            }
-
-            Button {
               visible: upkeepRow.logPath !== ""
               text: "Open log"
               foreground: root.foreground
@@ -465,19 +455,6 @@ Panel {
               fontSize: Style.font.caption
               onClicked: forks.openLog(upkeepRow.logPath)
             }
-          }
-
-          TextEdit {
-            readOnly: true
-            selectByMouse: true
-            textFormat: TextEdit.PlainText
-            visible: upkeepRow.logText !== ""
-            Layout.fillWidth: true
-            text: upkeepRow.logText
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: TextEdit.WrapAnywhere
           }
         }
       }
