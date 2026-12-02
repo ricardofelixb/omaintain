@@ -265,6 +265,17 @@ class TimedOut(ChecksCase):
         self.assertEqual((self.posted(head), len(self.children)), (["pending", "failure"], 1))
 
 
+    def test_a_check_is_stopped_at_its_deadline_whenever_the_engine_looks_next(self):
+        config.set_check_command("me/app", "sleep 3")  # it would pass, after the limit
+        with mock.patch.object(checks, "LIMIT", 1):
+            head, began = self.open_sync_pr(), time.monotonic()
+            self.children[0].wait(10)  # no run looks at it meanwhile
+            self.assertLess(time.monotonic() - began, 2.5)
+            self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
+        self.assertFalse(self.held(head, ".run").exists())
+        self.assertRegex(self.held(head, ".log").read_text(), r"\ntimed out after \d+ min: stopped\n$")
+        self.assertEqual(self.status_fork()["check"]["timedOut"], True)
+
     def test_a_check_gets_a_unit_of_its_own_whenever_the_user_has_a_systemd_session(self):
         with mock.patch.object(agents, "user_session", lambda: True, create=True):
             head = self.open_sync_pr()  # the tests' systemd-run runs it in the foreground

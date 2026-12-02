@@ -206,6 +206,17 @@ class Agents(SyncCase):
                 found = agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=contained)
             self.assertEqual((calls[0][0] == "systemd-run", found), (unit, {"unit": "u"} if unit else {}))
 
+    def test_a_run_with_a_limit_is_stopped_at_it_with_or_without_a_unit(self):
+        self.login_shell()
+        for session in (True, False):
+            calls = []
+            with mock.patch.dict(os.environ, {"INVOCATION_ID": ""}), mock.patch.object(agents, "user_session", lambda: session):
+                agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=True, limit=60)
+            if session:
+                self.assertIn("--property=RuntimeMaxSec=60", calls[0][: calls[0].index("env")])  # the whole unit
+            else:
+                self.assertEqual(calls[0][:5], ["timeout", "--signal=KILL", "60", os.environ["SHELL"], "-lc"])  # its session
+
     def test_the_user_session_is_what_systemctl_says(self):
         for code, session in ((0, True), (1, False)):
             with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=code)) as ran:
