@@ -529,7 +529,8 @@ Only a process or git/GitHub failure needs you: the agent or reviewer exiting wi
 fails, or either loop reaching its limit of 20 agent launches (not a setting). A review or CI failure alone does not:
 the agent gets the findings or the failed logs and tries again. The panel's Upkeep tab shows the repos that need you
 and the bar badge counts them. An agent that fails is said in one sentence ("the agent stopped with an error", or
-"Claude hit its usage limit, resets 9:10pm" when its harness ran out of usage); the run's log has the rest.
+"Claude hit its usage limit, resets 9:10pm" when its harness ran out of usage), a failed git or GitHub step by its
+first words ("git push failed (exit 1)"); the run's log has the rest.
 
 Upkeep has its own schedule, agent and reviewer, apart from the fork settings. The gear on the Upkeep tab opens them:
 Schedule has the day chips (Monday and Thursday by default, at least one stays chosen) and the hour (03:00 by default,

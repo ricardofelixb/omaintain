@@ -103,6 +103,20 @@ def brief(text: str, lines: int = 3) -> str:
     return github.redact(" | ".join(kept))[:500]
 
 
+def first_words(error: str) -> str:
+    """A failed step's reason for the user: its message up to the detail, the command's output, which the run's log has."""
+    return error.partition(": ")[0]
+
+
+def failed(state: Dict[str, Any], error: Exception) -> str:
+    """The repo needs the user for a step of the engine that failed: its first words are the reason, the whole message
+    goes to the run's log. Returns the whole message, redacted."""
+    text = github.redact(str(error))
+    agents.note(state.get("log") or "", f"[engine] {text}")
+    state.update(phase="needs-you", reason=first_words(text))
+    return text
+
+
 def shipped(name: str) -> str:
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts", name), encoding="utf-8") as f:
         return f.read().rstrip()
@@ -197,8 +211,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         return state, []
     if phase == "checks":
         return settle(state, seen)
-    if seen.get("error"):
-        reason = seen["error"]
+    if seen.get("error"):  # the whole message is in the run's log
+        reason = first_words(seen["error"])
     elif seen.get("code") != 0:  # one sentence: the run's log, which the panel opens, has the rest
         who = {"reviewing": "the reviewer", "fixing-ci": "the CI agent"}.get(phase, "the agent")
         reason = agents.quota(seen.get("log") or "") or f"{who} stopped with an error"
@@ -588,8 +602,8 @@ def tend(
                         launch(slug, state, at, start)
                         say(f"upkeep {slug}: started on {state['folder']}")
                     except (agents.Error, OSError) as error:  # it was the repo's turn all the same
-                        state.update(phase="needs-you", reason=github.redact(str(error)), run=None)
-                        warn(f"upkeep {slug}: {state['reason']}")
+                        warn(f"upkeep {slug}: {failed(state, error)}")  # said whole: a clone that failed has no log yet
+                        state["run"] = None
                     save(slug, state)
                     break
     except (config.ConfigError, OSError) as error:
@@ -878,7 +892,7 @@ def perform(
             elif action["do"] == "merge" and not merge(slug, state, action["head"]):
                 state.update(phase="checks", reason="")
         except (agents.Error, OSError) as error:
-            state.update(phase="needs-you", reason=github.redact(str(error)))
+            failed(state, error)
     return state
 
 
@@ -926,6 +940,8 @@ def advance(
                 kind, found = review.verdict(seen["verdict"])
                 agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else ""))
         after, actions = step(state, {**seen, "merge": merging}, at)
+        if seen.get("error") and after["phase"] == "needs-you":
+            agents.note(log, f"[engine] {seen['error']}")
         starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
         before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:

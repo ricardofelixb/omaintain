@@ -591,8 +591,8 @@ class After(Remote):
         (clone / ".git").rename(self.base / "moved-git")
         (clone / ".git").symlink_to(self.base / "moved-git")
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("not a plain folder", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "can't restore the clone's git config"))
+        self.assertIn("not a plain folder", Path(state["log"]).read_text())
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
     def test_a_common_git_folder_the_agent_pointed_at_is_refused(self):
@@ -606,8 +606,8 @@ class After(Remote):
         (clone / ".gitattributes").write_text("*.py filter=planted\n")
         (clone / ".git/commondir").write_text(f"{common}\n")
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("another common git folder", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "can't restore the clone's git config"))
+        self.assertIn("another common git folder", Path(state["log"]).read_text())
         self.assertFalse(marker.exists())
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 

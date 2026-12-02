@@ -184,8 +184,8 @@ class Phase(Ci):
         self.verdict = "passed"
         self.merge_answer = (1, "Pull request #12 is not mergeable: the base branch policy prohibits the merge.\n")
         state = self.tick()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("base branch policy prohibits the merge", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "gh pr merge failed (exit 1)"))
+        self.assertIn("base branch policy prohibits the merge", Path(state["log"]).read_text())
         self.assertEqual((self.calls("pr", "close"), os.path.isdir(upkeep.clone_path(SLUG))), ([], True))
 
     def test_a_merge_refused_because_the_head_moved_is_judged_again_next_run(self):
