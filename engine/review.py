@@ -395,11 +395,11 @@ def sweep() -> None:
         pass  # the next run sweeps
 
 
-def tail(path: str, size: int = 65536) -> str:
+def blocked_lines(path: str) -> str:
+    """The `BLOCKED:` lines of the whole log, read a line at a time; '' without one."""
     try:
-        with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - size))
-            return f.read().decode("utf-8", "replace")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "".join(line for line in f if line.strip().startswith("BLOCKED:"))
     except OSError:
         return ""
 
@@ -525,7 +525,7 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 return None
     verdict_text = read(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" else None
     reply = read(reply_file(slug), -1) if state["phase"] == "resolving" and done else None  # step reads all for BLOCKED:
-    log = tail(run_.get("log", "")) if done else ""
+    log = blocked_lines(run_.get("log", "")) if done else ""  # all step reads of it, however far back
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "log": log, "reply": reply}
 
 
