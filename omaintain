@@ -18,7 +18,7 @@ checks pass.
                                                    every week on that weekday, at that hour
   omaintain set-agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
   omaintain models --json <id>      the models and effort levels an installed harness offers
-  omaintain instructions show|edit|reset|put
+  omaintain instructions show|edit|reset|put [--review | --upkeep-review]
                                                    put: the instructions become what stdin holds
   omaintain set-conventions <on|off>
                                                    whether the agent of a conflict also follows the omaintain-forks
@@ -51,7 +51,7 @@ checks pass.
                                                    checks, with whether each failure is new or upstream's too
   omaintain upkeep repos|status [--json]
                                                    your own non-fork repos with their upkeep switches; status adds
-                                                   upkeep's schedule and agent
+                                                   upkeep's schedule, agent and reviewer
   omaintain upkeep on|off <slug>    switch upkeep on a repo of yours on or off
   omaintain upkeep merge <slug> <on|off>
                                                    merge that repo's PR once its checks pass (on), or leave a draft
@@ -59,6 +59,8 @@ checks pass.
                                                    when upkeep runs, on the runner's own clock
   omaintain upkeep agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
                                                    upkeep's own agent, apart from the forks'
+  omaintain upkeep review [--agent <id>|same | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
+                                                   the agent that reviews upkeep's change; same is upkeep's agent
   omaintain upkeep run [--repo <slug> [--now]]
                                                    start the agent on the next folder of a due repo (or the one
                                                    named, due or not with --now); the timer does this after the forks
