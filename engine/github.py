@@ -142,3 +142,30 @@ def fork_list(enabled: Sequence[str]) -> Dict[str, Any]:
         return answer
     answer["forks"] = sorted(found, key=lambda fork: str(fork["slug"]))
     return answer
+
+
+def repo_list(upkeep: Dict[str, Dict[str, bool]]) -> Dict[str, Any]:
+    """`upkeep repos --json`: the active login's own non-archived repos that are not forks, sorted, each with its
+    upkeep switches as the config holds them (`upkeep`, by slug)."""
+    state, who, message = login()
+    answer: Dict[str, Any] = {"state": state, "login": who, "message": message, "repos": []}
+    if state != "ok":
+        return answer
+    code, out = account("repo", "list", who, "--source", "--no-archived", "--limit", "1000", "--json", "nameWithOwner,isPrivate", json_out=True)
+    try:
+        if code:
+            raise ValueError(out)
+        found = [
+            {
+                "slug": repo["nameWithOwner"],
+                "private": bool(repo.get("isPrivate")),
+                "enabled": upkeep.get(repo["nameWithOwner"], {}).get("enabled") is True,
+                "merge": upkeep.get(repo["nameWithOwner"], {}).get("merge") is True,
+            }
+            for repo in json.loads(out)
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        answer.update(state="error", message=redact(last(out))[:300] or "gh listed no repos.")
+        return answer
+    answer["repos"] = sorted(found, key=lambda repo: str(repo["slug"]))
+    return answer

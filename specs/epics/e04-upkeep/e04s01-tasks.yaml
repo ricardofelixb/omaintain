@@ -1,0 +1,43 @@
+story_id: e04s01
+title: Upkeep settings - switch on any of your own repos, with a schedule and an agent of its own
+spec: e04s01-upkeep-settings.md
+repo: ricardofelixb/omaintain
+status: passing
+bcps: 5
+tasks:
+  - id: 1
+    description: Failing tests for the upkeep section's defaults and checks, the repo list, the upkeep commands, the timer wanted for upkeep repos, independence from the fork settings and the hand-over to a new runner
+    verify: python3 -I -m unittest discover -s tests -p 'test_upkeep_settings.py' -v
+    risk: P2
+    security: low
+    status: passing
+    allure: { severity: critical, categories: [engine, upkeep] }
+  - id: 2
+    description: engine/config.py upkeep section, setters, upkeep_slugs() and anything_on(); engine/github.py repo_list; agents.summary of a given choice
+    verify: python3 -I -m unittest discover -s tests -p 'test_upkeep_settings.py' -v
+    risk: P2
+    security: low
+    status: passing
+    allure: { severity: critical, categories: [engine, upkeep] }
+  - id: 3
+    description: omaintain upkeep repos|on|off|merge|schedule|agent|status, forwarded to the runner, and the timer gates through anything_on(); VERSION and manifest.json bumped together
+    verify: tests/run.sh
+    risk: P2
+    security: low
+    status: passing
+    allure: { severity: normal, categories: [cli, regression] }
+  - id: 4
+    description: The login's own non-fork repos are listed with their upkeep switches
+    verify: >-
+      ./omaintain --here upkeep repos --json | jq -e '.state == "ok" and all(.repos[]; has("slug") and has("private") and has("enabled") and has("merge"))'
+    risk: P2
+    security: low
+    status: passing
+    allure: { severity: normal, categories: [live] }
+  - id: 5
+    description: gh still lists only non-forks with --source and omits archived repos with --no-archived
+    verify: gh repo list --help | grep -q -- '--source' && gh repo list --help | grep -q -- '--no-archived'
+    risk: P2
+    security: low
+    status: passing
+    allure: { severity: minor, categories: [live] }

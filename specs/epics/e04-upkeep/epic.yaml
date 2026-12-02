@@ -1,0 +1,109 @@
+id: e04
+slug: upkeep
+title: Upkeep - the runner simplifies the user's own repos a folder at a time, on a schedule
+status: planned
+scope: specs/epics/e04-upkeep/scope.yaml
+updated: 2026-12-01
+goal: >-
+  The owner's scheduled `/maintain` runs inside Omaintain as Upkeep, as it runs today (same folder rotation, same
+  prompt, review, PR, CI fixed, squash merge or draft), with settings of its own, for any of the user's own non-fork
+  repos switched on in a new Upkeep tab, with no setup beyond the switch; then `/maintain` and its LaunchAgents go.
+stack: >-
+  e04s01 stacks on main, e04s02 on e04s01. e04s03 on e04s02, after omaintain-f9ca9b (engine/review.py, engine/checks.py)
+  merges. e04s04 on e04s03. e04s05 on e04s04, after omaintain-f9ca9b's fork row changes merge. e04s06 on e04s05.
+  e04s07 is in the orchestrator repo, after e04s06 is released and the plugin runs upkeep for the owner's three repos.
+decisions:
+  - >-
+    Upkeep is its own config section, `upkeep: {repos: {slug: {enabled, merge}}, schedule: {weekdays, hour}, agent}`,
+    and its own `omaintain upkeep ...` commands, beside the fork ones and changing none of them.
+  - >-
+    Its repos are `gh repo list <login> --source --no-archived`: the login's own non-fork repos. Forks never get
+    upkeep, as cleanups of upstream's code turn into conflicts at every sync.
+  - >-
+    One shared schedule, weekdays plus an hour, Monday and Thursday at 03:00 by default. The hourly timer starts the
+    next due repo whenever the one-agent slot is free, so the repos run one after another.
+  - >-
+    The run is a loop in engine/upkeep.py, woken by each agent's exit the way the fork review loop is (`omaintain upkeep
+    step <slug>`): implementing, reviewing until the verdict is clean, then the PR (a draft when merge is off, and the
+    loop ends), then CI fixed until green, and the squash merge. There are no round limits or counters and no way for
+    an agent to give up. Only real failures (an agent process exiting non-zero, as on a crash or quota, and git or
+    GitHub errors) make a repo need the user. A pure `step()` decides and `perform()` acts, as in engine/review.py.
+  - >-
+    The agent only edits files and writes a short summary. After each agent turn the engine commits the changes,
+    pushes the run's branch
+    `omaintain/upkeep-<YYYYMMDD>-<HHMM>` and opens the PR. The agent needs no git history work, no gh and no push
+    rights.
+  - >-
+    No line counting: orchestrate's PR-size rule (MAX_LINES, UNCOUNTED) does not carry over.
+  - >-
+    e04 neither uses nor adds a `rounds` setting or field. A separate job removes the fork review's round limit, and
+    e04 takes only `review.verdict()` and `FINDINGS_MAX` from engine/review.py.
+  - >-
+    The reviewer and the CI fixer are the upkeep agent with its model and effort. Verdicts use engine/review.py's
+    `VERDICT: clean|findings` format and parser.
+  - >-
+    Everything upkeep leaves sits in `$XDG_STATE_HOME/omaintain/upkeep/`, out of the fork sweep's reach, and is
+    released when its loop is over: the checkout and temp folder go, logs stay 7 days (agents.KEPT).
+  - >-
+    The pass is named (`simplify`) in the code and the state, so a later epic's passes add an entry, not a reshape.
+  - >-
+    The front gets Forks and Upkeep tabs. Rows that are on sit first and the rest fold into "Off <count>", closed by
+    default. The gear flips to the settings of the tab showing.
+stories:
+  - id: e04s01
+    title: Upkeep settings - switch on any of your own repos, with a schedule and an agent of its own
+    spec: e04s01-upkeep-settings.md
+    bcps: 5
+    risk: P2
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e04s02
+    title: An upkeep run simplifies the next folder in turn and opens its PR
+    spec: e04s02-upkeep-run.md
+    bcps: 8
+    risk: P1
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e04s03
+    title: The upkeep agent reviews its change before the PR opens
+    spec: e04s03-upkeep-review.md
+    bcps: 5
+    risk: P1
+    delta: MODIFIED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e04s04
+    title: Upkeep PRs merge once CI is green, failing CI fixed by the agent
+    spec: e04s04-upkeep-ci-and-merge.md
+    bcps: 8
+    risk: P1
+    delta: MODIFIED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e04s05
+    title: The panel's front has Forks and Upkeep tabs, with the rows that are off folded away
+    spec: e04s05-front-tabs.md
+    bcps: 5
+    risk: P2
+    delta: MODIFIED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e04s06
+    title: The gear opens the Upkeep settings - weekdays, hour, agent, model and effort
+    spec: e04s06-upkeep-settings-panel.md
+    bcps: 3
+    risk: P2
+    delta: ADDED
+    status: planned
+    verify: "tests/run.sh"
+  - id: e04s07
+    title: Remove /maintain and its LaunchAgents once the plugin runs upkeep
+    spec: e04s07-remove-orchestrator-maintain.md
+    bcps: 2
+    risk: P2
+    delta: REMOVED
+    status: planned
+    verify: >-
+      cd "${ORCHESTRATOR_REPO:?path to the orchestrator checkout}" && ! git grep -n '"/maintain\|registerCommand("maintain"' -- ':!specs'

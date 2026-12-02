@@ -1,0 +1,31 @@
+story_id: e04s07
+title: Remove /maintain and its LaunchAgents once the plugin runs upkeep
+spec: e04s07-remove-orchestrator-maintain.md
+repo: ricardofelixb/orchestrator
+status: failing
+bcps: 2
+tasks:
+  - id: 1
+    description: Gate - the plugin has upkeep on and has run it for agents-app and exac with merge on and nsc with merge off
+    verify: >-
+      "${OMAINTAIN:-$HOME/.local/share/omaintain/omaintain}" upkeep status --json | jq -e '[.repos[] | select(.enabled and .phase != null and ((.slug | test("/(agents-app|exac)$")) and .merge or (.slug | test("/nsc$")) and (.merge | not)))] | length == 3'
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: critical, categories: [gate] }
+  - id: 2
+    description: Remove maintain(), MAINTAIN, SOURCE, the maintain command, the Job maintain field and its branch, tests/orchestrate-maintain.test.mjs, the /maintain story test, and the README paragraph and the docs task-list section
+    verify: >-
+      cd "${ORCHESTRATOR_REPO:?path to the orchestrator checkout}" && ! git grep -n '"/maintain\|registerCommand("maintain"' -- ':!specs' && test ! -e tests/orchestrate-maintain.test.mjs && node --test tests/orchestrate-*.test.mjs
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [removal] }
+  - id: 3
+    description: Unload and delete the mac mini's /maintain LaunchAgents
+    verify: >-
+      ssh "${MAC_MINI:?ssh host of the mac mini}" 'test -d ~/Library/LaunchAgents && ! grep -ls /maintain ~/Library/LaunchAgents/*.plist && ! launchctl list | grep -qi maintain'
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [removal] }

@@ -1,0 +1,117 @@
+feature_name: omaintain upkeep
+core_value: >-
+  Switch on one of your own repos and the runner keeps simplifying it on a schedule, a folder at a time: an agent
+  makes the change, a second pass reviews it, and the PR merges once CI is green (or stays a draft), with no setup
+  beyond the switch.
+summary: |
+  Omaintain keeps the user's forks synced with upstream. e04 adds Upkeep: the owner's scheduled code upkeep, today
+  `/maintain` in the orchestrator pi extension run by macOS LaunchAgents on the mac mini, ported as it runs today.
+  Each run lists the source files on a repo's default branch (the same SOURCE filter), takes their folders in name
+  order and starts from the folder after the one the repo's last run started from, wrapping to the first. An agent
+  works in the run's own checkout with today's simplify prompt, word for word. The same agent then reviews the change,
+  findings going back to the agent, until the verdict is clean. The engine pushes the branch and opens the PR: a
+  draft when the repo's "Merge when checks pass" is off (today's `--no-merge`), else a ready PR whose failing CI the
+  same agent fixes until it is green, squash-merged then. There are no round limits, no line cap and no way for an
+  agent to give up; only real failures (an agent process crashing or out of quota, a git or GitHub error) make a
+  repo need the user. What a run leaves is released once the run is over.
+
+  Upkeep is independent of the fork settings. It has its own list of repos: the user's own non-archived repos that are
+  not forks. Forks never get upkeep, as cleanups of upstream's code turn into conflicts at every sync. It also has
+  one shared schedule (weekdays plus an hour, Monday and Thursday at 03:00 by default), its own agent, model and
+  effort, and per repo the merge choice. The panel's front gets two tabs, Forks and Upkeep. In each, switched-on
+  rows sit at the top and the rows that are off fold into one "Off <count>" row, closed by default. A click opens a
+  row's strip. The gear flips to the settings of whichever front tab shows. Upkeep reuses the plugin's agent presets,
+  review verdicts, run lock, one-agent-at-a-time slot, hourly timer, runner choice and CI judging, not orchestrate's
+  jobs. Once the plugin runs upkeep for agents-app, exac and nsc, the last story removes `/maintain` and its
+  LaunchAgents from the orchestrator and the mac mini.
+
+  "Upkeep" is generic on purpose: later epics add passes (security, dead code and others). The folder rotation with
+  the simplify prompt is the first pass, named `simplify` in the code and the run's state.
+in_scope:
+  - id: IS-1
+    item: >-
+      Upkeep settings, independent of the fork ones - the user's own non-archived non-fork repos with a switch each,
+      the merge choice per repo (off by default), one shared schedule of weekdays plus an hour (Monday and Thursday
+      03:00 by default), the upkeep agent with its model and effort, `omaintain upkeep` commands forwarded to the
+      runner, the timer kept while an upkeep repo is on, and the section sent along when the runner changes
+    story: e04s01
+  - id: IS-2
+    item: >-
+      The upkeep run - due by the upkeep schedule, one repo at a time under the run lock and the one-agent slot, the
+      SOURCE filter and folder rotation as today, today's prompt verbatim, the agent in the run's own checkout, the
+      branch pushed and the PR opened by the engine (a draft when merge is off), and `upkeep run`
+    story: e04s02
+  - id: IS-3
+    item: >-
+      Review before the PR - the upkeep agent with its model and effort reviews the change, findings back to the
+      agent, looping with no limit until a clean verdict opens the PR
+    story: e04s03
+  - id: IS-4
+    item: >-
+      CI and merge - CI judged as fork PRs are (the judging moved out of the fork job to be shared), failing CI fixed
+      by the same agent until green with no limit, squash merge with --delete-branch and --match-head-commit, the run's checkout
+      and temp files released when its loop is over, logs kept 7 days
+    story: e04s04
+  - id: IS-5
+    item: >-
+      Panel front - Forks and Upkeep tabs, switched-on rows first and an "Off <count>" fold closed by default in both,
+      upkeep rows with their state, PR and log, and the strip with "Merge when checks pass" and Run now; upkeep repos
+      that need the user count in the badge
+    story: e04s05
+  - id: IS-6
+    item: >-
+      Panel settings - the gear flips to the settings of the front tab showing; the Upkeep settings hold the weekday
+      chips, the hour, and the agent, model and effort; README section
+    story: e04s06
+  - id: IS-7
+    item: >-
+      Removal - `/maintain` (maintain(), MAINTAIN, SOURCE, its tests and docs) from the orchestrator repo, and the
+      mac mini's /maintain LaunchAgents, once the plugin runs upkeep for agents-app, exac and nsc
+    story: e04s07
+out_of_scope:
+  - item: Security passes, dead-code passes, stay-out areas (auth, billing, tax logic, schema), or any pass but simplify
+    why: Owner's decision - port it as it runs today first; later epics make it smarter. The code names the pass so one
+      can be added without reshaping the state or the settings.
+  - item: Upkeep on forks
+    why: Owner's decision - cleanups of upstream's code turn into conflicts at every sync.
+  - item: Repos of organisations, or repos the login only collaborates on
+    why: "\"The user's own repos\": `gh repo list <login> --source --no-archived` lists them. The owner's three repos
+      are under the login. An org's repos can come later with an owner filter."
+  - item: An "Add repo" picker, or per-repo schedules
+    why: Owner's decisions - the Upkeep tab lists every own repo and one shared schedule serves all of them.
+  - item: Editing the upkeep prompts from the panel, or custom instructions for upkeep
+    why: Today's prompt is fixed in the extension; editing is a later epic's, with the passes.
+  - item: A separate reviewer agent, round limits, round counters, or any round setting
+    why: Owner's decisions - the reviewer is the upkeep agent with its own model and effort; review loops until clean
+      and CI fixing until green, with no stop on the agent's side. A separate job removes the fork review's round
+      limit, and e04 neither depends on nor reintroduces `rounds`.
+  - item: A size cap on upkeep PRs, or line counting
+    why: Owner's decision - the 600-line cap was orchestrate's own PR-size rule and does not carry over.
+  - item: Local checks for upkeep repos
+    why: Upkeep PRs merge on GitHub's checks, as `/maintain` does today. The forks' local checks stay theirs.
+  - item: A check that the code did not grow, beyond the prompt's rule
+    why: Today's `/maintain` relies on the prompt and the review for it.
+  - item: launchd (Mac runner) scheduling
+    why: Planned as the next epic. Upkeep goes through schedule.wanted(), keep() and refresh() and agents.start, so a
+      launchd backend behind those serves upkeep with no upkeep change.
+constraints:
+  - "Owner's decision: same rotation and same prompt as `/maintain` today (~/Projects/orchestrator/pi/extensions/orchestrate.ts:114 MAINTAIN, :121 SOURCE, :1800 maintain())."
+  - Upkeep settings are fully independent of the fork settings - its own repos, schedule, agent/model/effort and merge choice; no upkeep setting changes a fork's and none of the fork's changes upkeep.
+  - Zero setup beyond switching a repo on - schedule, agent and merge choice all have working defaults.
+  - Reuse the plugin's agent presets (engine/agents.py), verdict parsing and one-agent slot (engine/review.py), run lock, hourly timer and runner choice (engine/schedule.py, engine/runner.py), and the CI judging of engine/sync.py; no orchestrate jobs.
+  - What upkeep leaves on the runner lives under `$XDG_STATE_HOME/omaintain/upkeep/`, out of `agents.leftovers()` and `review.sweep()`, which clear what is not a switched-on fork's.
+  - No systemd-only code in upkeep; it reaches the timer only through engine/schedule.py, so the planned launchd runner needs no upkeep change.
+  - "Another job (omaintain-f9ca9b) is changing engine/review.py, engine/checks.py and the panel's fork rows: e04s03, e04s04 and e04s05 start after it merges and use the names it leaves."
+  - The engine commits, pushes and opens PRs; the agent only edits files in its checkout and writes a summary, with no gh and no push.
+  - Every engine story bumps VERSION and manifest.json together, as every PR does, so the runner's copy updates.
+  - About 400 changed lines per story, tests aside.
+success_criteria:
+  - With the plugin on one Omarchy laptop, switching one of the user's own repos on in the Upkeep tab, and nothing else, gives a simplify PR on the next Monday or Thursday after 03:00, reviewed before it opens.
+  - A repo with "Merge when checks pass" on gets its PR squash-merged once CI is green, failing CI fixed by the agent until green; with it off, the run leaves a draft PR.
+  - Successive runs of a repo start from successive folders in name order, wrapping, as `/maintain` did.
+  - agents-app (merge), exac (merge) and nsc (draft) run from the plugin, and the orchestrator has no `/maintain` and the mac mini no /maintain LaunchAgent.
+references:
+  - ~/Projects/orchestrator/pi/extensions/orchestrate.ts (MAINTAIN :114, SOURCE :121, maintain() :1800, command :2059)
+  - ~/Projects/orchestrator/tests/orchestrate-maintain.test.mjs and pi/README.md:49 (what e04s07 removes)
+  - specs/epics/archive/e02-conflict-review (the review loop upkeep's loop follows)
+  - specs/epics/e01-fork-maintenance/e01s09-remove-orchestrator-forks.md (the cross-repo removal story this one follows)

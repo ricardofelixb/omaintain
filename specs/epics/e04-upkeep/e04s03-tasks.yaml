@@ -1,0 +1,21 @@
+story_id: e04s03
+title: The upkeep agent reviews its change before the PR opens
+spec: e04s03-upkeep-review.md
+repo: ricardofelixb/omaintain
+status: failing
+bcps: 5
+tasks:
+  - id: 1
+    description: Failing tests for a clean verdict, findings then clean, five findings-then-fix cycles with no stop, no verdict (reviewer runs again), and a crashed reviewer or fixer (needs you)
+    verify: python3 -I -m unittest discover -s tests -p 'test_upkeep_review.py' -v
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: critical, categories: [engine, upkeep, review] }
+  - id: 2
+    description: The reviewing and fixing phases in engine/upkeep.py using review.verdict, with no round counter; prompts/upkeep-review.md and the findings section; status findings; VERSION and manifest.json bumped together
+    verify: tests/run.sh && ! grep -nEiw 'rounds?' engine/upkeep.py prompts/upkeep.md prompts/upkeep-review.md
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: critical, categories: [engine, upkeep, review] }
