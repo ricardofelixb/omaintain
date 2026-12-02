@@ -521,7 +521,7 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
 A repo has one open upkeep PR at a time: while the last one is open (a draft or a PR that needs you), its slots are skipped (and "Run now"
 says it waits on PR #N). Each timer run reads the PR from GitHub; once merged or closed, the next slot takes the next folder (a closed PR is read again, in case you reopen it). A repo switched off keeps its last run while its PR is open, so switching it on again does not open a second one.
 
-A run's whole story is one log, `upkeep/<owner>.<name>.run-<stamp>.log`, that the panel opens: the agent, each review round,
+A run's whole story is one log, `upkeep/<owner>.<name>/run-<stamp>.log`, that the panel opens: the agent, each review round,
 each fix round and each CI fix round append to it under a marker line, with the verdicts and the engine's decisions as `[engine]`
 lines (rendered and redacted as the fork logs are). It is removed after a week.
 
