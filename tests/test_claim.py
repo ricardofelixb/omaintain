@@ -705,6 +705,17 @@ class ReviewClaim(ClaimCase):
         self.assertEqual((loop["phase"], loop["round"], loop["reviewed"], len(self.spawned)), ("reviewing", 2, head, 4))
         self.assertIn("1. The banner is upstream's now, in u123.", (self.agent_dir() / "me-app.review.prompt.md").read_text())
 
+    def test_a_reply_blocked_past_any_length_needs_the_user(self):
+        self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
+        self.run_forks()
+        (self.agent_dir() / "me-app.reply.md").write_text("x" * 40000 + "\nBLOCKED: human decision required\n")
+        (self.agent_dir() / "me-app.resolver-2.done").write_text("0\n")
+        self.run_forks()
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["reason"], len(self.spawned)), ("needs-you", "no-push", 3))
+        self.assertIn("BLOCKED: human decision required", review.words(loop))
+
     def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
         head = self.reviewing()
         self.pushed_a_while_ago(head)
