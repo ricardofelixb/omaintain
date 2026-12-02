@@ -729,7 +729,7 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), [])
         loop = self.loop()
         self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("resolving", 1, 2))
-        self.assertIn(review.AGAIN_FIRST, (self.agent_dir() / "me-app.prompt.md").read_text())
+        self.assertIn(review.AGAIN, (self.agent_dir() / "me-app.prompt.md").read_text())
         self.assertFalse((self.agent_dir() / "me-app.resolver-1.done").exists())  # the new run's, once it ends
 
     def loop_action(self, action):

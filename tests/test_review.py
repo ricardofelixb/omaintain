@@ -113,6 +113,10 @@ class Step(unittest.TestCase):
         self.assertEqual((again["phase"], again["round"], again["again"], todo(actions)), ("resolving", 1, True, ["start-resolver"]))
         self.assertEqual(again["run"], {"role": "resolver", "started": T0 + HOUR})
         self.assertNotIn("again", self.resolved(again, PUSH1))  # its push goes to the reviewer as any other
+        reply = "The merge on the claim is already right: upstream's change is in it."
+        judged, actions = review.step(state, seen(head=CLAIM, reply=reply), T0 + HOUR)  # it judged, and said why
+        self.assertEqual(todo(actions), ["start-reviewer"])
+        self.assertEqual((judged["phase"], judged["round"], judged["reviewed"], judged["answer"]), ("reviewing", 1, CLAIM, reply))
 
     def test_an_agent_that_fails_without_a_push_needs_the_user(self):
         state = self.claimed()
@@ -280,6 +284,17 @@ class Prompts(unittest.TestCase):
         self.assertNotIn("banner", round3)
         reply = review.with_findings(base, 2, "1. x", "/a/me-app.reply.md")
         self.assertIn("Reply file: /a/me-app.reply.md", reply)
+
+    def test_the_first_resolver_is_told_a_reply_without_a_push_goes_to_the_reviewer(self):
+        base = agents.prompt(self.facts, "instructions", review=True)
+        first = review.with_findings(base, 1, "", "/a/me-app.reply.md")
+        self.assertIn(review.FIRST, first)
+        self.assertNotIn(review.FIX, first)  # no findings to fix yet
+        self.assertIn("Reply file: /a/me-app.reply.md", first)
+        again = review.with_findings(first, 1, "", "/a/me-app.reply.md", again=True)
+        self.assertEqual((again.count(review.AGAIN), again.count("# Review findings")), (1, 1))
+        later = review.with_findings(again, 2, "1. x", "/a/me-app.reply.md")
+        self.assertEqual((review.FIRST in later, review.AGAIN in later, review.FIX in later), (False, False, True))
 
     def test_the_reviewer_gets_the_resolvers_answer_to_its_findings(self):
         state = {**review.begin(CLAIM, FACTS), "round": 2, "reviewed": PUSH1, "findings": "1. a.txt lost X", "answer": "1. X is upstream's"}
