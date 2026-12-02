@@ -969,6 +969,8 @@ Panel {
               foreground: forks.unreachable ? root.urgent : root.dim
               fontFamily: root.fontFamily
               fontSize: Style.font.caption
+              horizontalPadding: 0
+              leftAlign: true
               onClicked: view.showMachines()
             }
 
