@@ -217,8 +217,8 @@ class Loop(Remote):
         self.assertTrue(told.startswith((ROOT / "prompts" / "upkeep-review.md").read_text().rstrip()))
         for part in (f"git diff {state['base']}..HEAD", upkeep.PASSES["simplify"].replace("{}", "."), SAYS, state["verdict"]):
             self.assertIn(part, told)
-        self.assertRegex(state["verdict"], r"/upkeep/me\.app\.verdict-\d{8}-\d{6}\.md\Z")
-        self.assertRegex(state["log"], r"/upkeep/me\.app\.run-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["verdict"], r"/upkeep/me\.app/verdict-\d{8}-\d{6}\.md\Z")
+        self.assertRegex(state["log"], r"/upkeep/me\.app/run-\d{8}-\d{6}\.log\Z")
         self.assertEqual(state["run"]["log"], state["log"])
         # the change under review is committed: the diff has it and the tree is clean
         self.assertEqual(self.git(clone, "status", "--porcelain"), "")
@@ -237,7 +237,7 @@ class Loop(Remote):
         self.assertTrue(told.startswith(upkeep.prompt("simplify", ".").rstrip()))
         self.assertIn("Review findings", told)
         self.assertIn(FINDING, told)
-        self.assertRegex(state["log"], r"\.run-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["log"], r"/run-\d{8}-\d{6}\.log\Z")
         self.agent_ends("z = 4\n")
         state = self.advance()
         self.assertEqual((state["phase"], state["launches"], len(self.starts)), ("reviewing", 4, 3))
@@ -394,7 +394,7 @@ class Loop(Remote):
         self.assertEqual((self.gh_calls, self.remote_branches()), ([], ["main"]))
         self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
         self.assertTrue(any(LIMIT in line for line in self.said))
-        self.assertEqual(json.loads(Path(upkeep.named(SLUG, ".json")).read_text())["launches"], 20)
+        self.assertEqual(json.loads(Path(upkeep.named(SLUG, "state.json")).read_text())["launches"], 20)
         self.assertEqual(self.advance(), state)  # nothing more happens
 
     def test_launches_belong_to_the_run_and_start_at_0_with_each_new_one(self):
@@ -479,7 +479,7 @@ class Loop(Remote):
             self.assertTrue(free)
         self.tend(T0 + datetime.timedelta(days=7), only=SLUG, force=True)
         self.agent_ends()
-        os.remove(upkeep.named(SLUG, ".json"))
+        os.remove(upkeep.named(SLUG, "state.json"))
         with review.agent_slot() as free:
             self.assertTrue(free)
 
@@ -586,11 +586,11 @@ class Loop(Remote):
         run = upkeep.status_of(SLUG)
         self.assertEqual(run["findings"], FINDING)
         self.assertEqual(run["phase"], "fixing")
-        self.assertRegex(run["log"], r"\.run-")
+        self.assertRegex(run["log"], r"/run-")
         self.assertFalse({"round", "rounds"} & set(run))
         self.agent_ends("z = 4\n")
         self.advance()
-        self.assertRegex(upkeep.status_of(SLUG)["log"], r"\.run-")
+        self.assertRegex(upkeep.status_of(SLUG)["log"], r"/run-")
 
 
 if __name__ == "__main__":
