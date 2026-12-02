@@ -426,6 +426,24 @@ ShellRoot {
       expect([forks.upkeepSettingsReady, forks.upkeepError], [false, "config unreadable"], "an error answer has no settings to show")
       forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
       expect(forks.upkeepSettingsReady, true, "a listing with a schedule and an agent has settings to show")
+      forks.applyUpkeep("", "vps: can't reach the runner")
+      expect([forks.upkeepSettingsReady, forks.upkeepError], [false, "vps: can't reach the runner"], "a failed refresh shows its error, not the settings it read before")
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      expect(forks.upkeepSettingsReady, true, "the next good answer shows the settings again")
+      var stale = JSON.stringify(Object.assign({}, listed, {schedule: {weekdays: ["monday", "thursday"], hour: 3}}))
+      forks.changeQueue = [{target: "upkeep-schedule", command: ["upkeep", "schedule", "--weekdays", "monday,thursday,saturday"]}]
+      forks.applyUpkeep(stale, "")
+      expect(forks.upkeepSchedule.weekdays, ["monday", "thursday", "saturday"], "a status read before a queued day change does not flip it back")
+      forks.changeQueue = []
+      forks.changing = true
+      forks.changeTarget = "upkeep-schedule"
+      forks.changeCommand = ["upkeep", "schedule", "--hour", "5"]
+      forks.applyUpkeep(stale, "")
+      expect(forks.upkeepSchedule.hour, 5, "nor one read before a change that is saving")
+      forks.changing = false
+      forks.changeTarget = ""
+      forks.changeCommand = []
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
       since = calls().length
       forks.showUpkeepSettings()
       forks.setUpkeepAgent("codex")

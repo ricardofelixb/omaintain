@@ -30,7 +30,8 @@ Item {
     readonly property var upkeepSchedule: Model.upkeepScheduleOf(upkeep)
     readonly property var upkeepAgent: upkeep && upkeep.agent ? upkeep.agent : null
     // An error answer (an unreadable config) holds neither, and its message is what to show instead of defaults.
-    readonly property bool upkeepSettingsReady: upkeep !== null && !!upkeep.schedule && !!upkeep.agent
+    // A failed refresh keeps the old answer, but its error is what to show then, not settings that may be stale.
+    readonly property bool upkeepSettingsReady: upkeep !== null && !!upkeep.schedule && !!upkeep.agent && upkeepError === ""
     property string upkeepScheduleNote: ""
     property bool upkeepScheduleFailed: false
     property string upkeepAgentNote: ""
@@ -255,12 +256,18 @@ Item {
             Qt.callLater(function() { root.loadUpkeep() });
     }
 
+    // The changes not yet saved, the one running first: what an answer read before them must not flip back.
+    function pendingChanges() {
+        const running = changing ? [{ target: changeTarget, command: changeCommand }] : [];
+        return running.concat(changeQueue);
+    }
+
     function applyUpkeep(raw, err) {
         try {
             const data = JSON.parse(String(raw));
             if (typeof data.state !== "string" || !Array.isArray(data.repos))
                 throw new Error("not a list of repos");
-            upkeep = data;
+            upkeep = data.schedule ? Object.assign({}, data, { schedule: Model.withQueuedSchedule(data.schedule, pendingChanges()) }) : data;
             upkeepError = data.state === "ok" ? "" : String(data.message || "");
         } catch (failure) {
             upkeepError = String(err || "").trim() || "Could not read the list of repos.";
