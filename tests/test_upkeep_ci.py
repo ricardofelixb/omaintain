@@ -284,7 +284,46 @@ class Judging(Ci):
         out.truncate(0), out.seek(0)
         with mock.patch.object(github, "repo_list", lambda held: answer), redirect_stdout(out), redirect_stderr(io.StringIO()):
             self.assertEqual(load_entry().main(["--here", "upkeep", "status"]), 0)
-        self.assertIn("checks  PR #12", out.getvalue())
+        self.assertIn("checks  PR #12  failed: test, lint", out.getvalue())  # until its checks pass
+
+
+class Moved(Ci):
+    """Someone else pushed a new head to the PR's branch while the loop waited."""
+
+    def other_pushes(self):
+        branch = upkeep.load(SLUG)["branch"]
+        old = self.git(self.remote, "rev-parse", branch)
+        tree = self.git(self.remote, "rev-parse", f"{old}^{{tree}}")
+        new = self.git(self.remote, "-c", "user.name=o", "-c", "user.email=o@o", "commit-tree", tree, "-p", old, "-m", "their push")
+        self.git(self.remote, "update-ref", f"refs/heads/{branch}", new)
+        self.pr_head = new
+        return new
+
+    def test_the_ci_agent_starts_from_the_head_that_failed_not_the_clones_old_one(self):
+        self.in_checks()
+        head = self.other_pushes()
+        self.verdict, self.failed = "failed", ["test"]
+        self.assertEqual(self.tick()["phase"], "fixing-ci")
+        self.assertEqual(self.git(upkeep.clone_path(SLUG), "rev-parse", "HEAD"), head)
+
+    def test_a_fix_that_changed_nothing_on_a_head_someone_else_pushed_reruns_the_failed_jobs(self):
+        self.in_checks()
+        self.other_pushes()
+        self.verdict, self.failed = "failed", ["test"]
+        self.tick()
+        self.agent_ends(None)
+        state = self.tick()
+        self.assertEqual((state["phase"], self.calls("run", "rerun")), ("checks", [("run", "rerun", "77", "--failed")]))
+
+    def test_a_fix_on_a_head_someone_else_pushed_is_pushed_on_top_of_it(self):
+        self.in_checks()
+        head = self.other_pushes()
+        self.verdict, self.failed = "failed", ["test"]
+        self.tick()
+        self.agent_ends("fixed = 1\n")
+        state = self.tick()
+        self.assertEqual(state["phase"], "checks")
+        self.assertEqual(self.git(self.remote, "rev-parse", f"{state['branch']}~1"), head)
 
 
 class Fixing(Ci):
