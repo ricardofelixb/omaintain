@@ -304,7 +304,7 @@ class ReviewLine(unittest.TestCase):
         self.run_clean(gh, reviewer={"name": "Codex"})
         self.assertTrue(edited[0].startswith("    code block\n\nrest\n\nReviewed by Codex, in 1 round: clean."))
 
-    def test_a_loop_saved_before_the_reviewer_was_kept_takes_the_one_the_setting_names(self):
+    def test_a_loop_saved_before_the_reviewer_was_kept_takes_it_from_its_runs_label_not_from_the_setting(self):
         edited = []
 
         def gh(slug, *args, json_out=False):
@@ -312,10 +312,13 @@ class ReviewLine(unittest.TestCase):
                 edited.append(Path(args[args.index("--body-file") + 1]).read_text())
             return 0, json.dumps({"body": ""})
 
-        preset = agents.Preset("codex", "Codex", "codex", "x", model="m")
-        with mock.patch.object(agents, "chosen", return_value=preset):
-            self.run_clean(gh)
-        self.assertIn("Reviewed by Codex m, in 1 round: clean.", edited[0])
+        run = {"role": "reviewer", "agent": "Codex (m, high)", "started": T0}
+        gemini = agents.Preset("gemini", "Gemini", "gemini", "x")
+        with mock.patch.object(agents, "chosen", return_value=gemini):  # the setting changed since
+            self.run_clean(gh, run=run)
+        self.assertIn("Reviewed by Codex m, high effort, in 1 round: clean.", edited[0])
+        self.assertEqual(review.who_from_label("Claude Code (default model, default effort)"), {"name": "Claude Code", "model": "", "effort": ""})
+        self.assertIsNone(review.who_from_label(""))
 
     def test_a_loop_that_needs_you_adds_nothing(self):
         state = {**review.begin(CLAIM, FACTS), "phase": "reviewing", "round": 1, "launches": 1, "reviewed": PUSH1, "reviewer": {"name": "Codex"}}

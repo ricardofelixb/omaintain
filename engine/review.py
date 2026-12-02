@@ -123,6 +123,15 @@ def who_of(preset: agents.Preset) -> Dict[str, str]:
     return {"name": preset.name, "model": preset.model, "effort": preset.effort}
 
 
+def who_from_label(label: str) -> Optional[Dict[str, str]]:
+    """The reviewer a run's `agent` label (agents.label) names, for a loop saved before its reviewer was kept."""
+    found = re.fullmatch(r"(.+) \((.*), (.*)\)", label or "")
+    if not found:
+        return None
+    model, effort = (None if part.startswith("default ") else part for part in found.group(2, 3))
+    return {"name": found.group(1), "model": model or "", "effort": effort or ""}
+
+
 def with_review_line(body: str, line: str) -> str:
     """The PR body with `line` at its end, in place of an earlier review line."""
     return REVIEWED.sub("", body).rstrip() + "\n\n" + line + "\n"
@@ -194,7 +203,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         return needs_you("moved")
     kind, findings = verdict(seen.get("verdict"))
     if kind == "clean":
-        state.update(phase="clean", run=None, marked=False, readied=False, lined=False)
+        saved = who_from_label((state.get("run") or {}).get("agent", ""))  # the run is cleared next: who ran it stays
+        state.update(phase="clean", run=None, marked=False, readied=False, lined=False, reviewer=state.get("reviewer") or saved)
         return settled(state, head, needs_you)
     if kind is None:
         return needs_you("no-verdict")
@@ -592,15 +602,6 @@ def is_draft(slug: str, pr: int) -> bool:
     return listed is not None and listed.get(int(pr), True)
 
 
-def reviewer_now() -> Optional[Dict[str, str]]:
-    """Who the setting names as the fork reviewer now, None when no agent can be named."""
-    try:
-        preset = agents.chosen(config.review()["agent"] or None, review=True)
-    except agents.Error:
-        return None
-    return who_of(preset) if preset else None
-
-
 def add_review_line(slug: str, pr: int, line: str) -> bool:
     """Put `line` at the end of the sync PR's body, in place of an earlier one; whether it took."""
     code, out = github.gh(slug, "pr", "view", str(pr), "--json", "body", json_out=True)  # JSON: its strip keeps the body's own blanks
@@ -648,7 +649,7 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
             else:
                 say(f"{slug}: review: clean")
         elif action["do"] == "review-line" and pr:
-            who = state.get("reviewer") or reviewer_now()  # a loop saved before the field: the setting now
+            who = state.get("reviewer")  # none for a loop saved before it was kept and cleared its run: no line, not a guess
             state["lined"] = not who or add_review_line(slug, pr, review_line(who, state.get("launches", state["round"])))
             if not state["lined"]:
                 say(f"{slug}: adding the review line to sync PR #{pr} failed")
