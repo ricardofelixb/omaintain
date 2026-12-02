@@ -22,12 +22,27 @@ ShellRoot {
       expect([Model.checkText(Object.assign({}, checked, {localChecks: false})), Model.checkText(Object.assign({}, checked, {check: null})),
               Model.checkText(Object.assign({}, checked, {check: {sha: "0123456", state: "", log: ""}}))], ["", "", ""],
         "nothing shows with local checks off, before the first one, or for one that is to run again")
+      const timedOut = Object.assign({}, checked, {check: Object.assign({}, checked.check, {timedOut: true})})
+      expect([Model.checkText(timedOut), Model.checkLog(timedOut)], ["local checks timed out on 0123456", checked.check.log],
+        "a check that timed out says so and opens its log")
+      const passed = Object.assign({}, checked, {check: Object.assign({}, checked.check, {state: "passed"})})
+      const running = Object.assign({}, checked, {behind: 0, needsYou: [], check: Object.assign({}, checked.check, {state: "running"})})
+      expect([Model.checkText(passed), Model.checkLog(passed), Model.checkText(running), Model.checkLog(running)], ["", "", "", ""],
+        "a passed or running check has no row of its own")
+      expect([Model.statusText(running, 0), Model.statusText(passed, 0)], ["up to date with upstream · checking 0123456 · not run yet", ""],
+        "a running check is a word in the fork's status line")
       expect(Model.changeAnswer(0, JSON.stringify({ settings: settings }), ""),
         { failed: false, note: "", settings: settings }, "A successful toggle keeps the settings without a save notice")
       const ended = {enabled: true, lastLog: "/state/agents/me-app.reviewer-2.log"}  // its loop is over, the log kept
-      expect([Model.agentText(ended), Model.agentLog(ended)], ["last agent run", ended.lastLog], "the last run's log opens")
-      expect(Model.agentLog({enabled: true, lastLog: ended.lastLog, review: {log: "/state/agents/me-app.resolver-1.log"}}),
-        "/state/agents/me-app.resolver-1.log", "a loop's own log comes first")
+      expect([Model.agentText(ended), Model.agentLog(ended)], ["", ""], "a loop that is over shows nothing")
+      const loop = {phase: "resolving", round: 2, rounds: 3, log: "/state/agents/me-app.resolver-2.log"}
+      expect([Model.agentText({enabled: true, review: loop}), Model.agentLog({enabled: true, review: loop})], ["agent resolving (round 2)", ""],
+        "a loop at work shows where it is without its log")
+      const stopped = Object.assign({}, loop, {phase: "needs-you", reason: "the agent stopped without pushing"})
+      expect(Model.agentLog({enabled: true, lastLog: ended.lastLog, review: stopped}), loop.log, "a loop that needs you opens its log")
+      const agent = {since: "2026-12-01T10:00:00Z", log: "/state/agents/me-app.log", working: true}
+      expect([Model.agentLog({enabled: true, agent: agent}), Model.agentLog({enabled: true, agent: Object.assign({}, agent, {working: false})})],
+        ["", agent.log], "an agent's log opens once it stopped before resolving")
       expect(Model.settingsPlaceholder("agent", "vps", "this machine", "ok", false, 1, false, ""),
         "Switching machines…", "Agent shows the machine change in flight")
       expect(Model.settingsPlaceholder("review", "", "vps", "", true, 0, false, ""),
