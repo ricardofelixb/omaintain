@@ -262,6 +262,20 @@ class Loop(Remote):
         self.assertEqual(found, sorted(found))
         self.assertIn("[engine] ", text.splitlines()[-1])  # the PR it opened is the last thing said
 
+    def test_a_reviewer_that_fails_silently_is_not_told_with_the_engines_lines_or_an_earlier_agents_output(self):
+        self.start()
+        self.agent_ends()
+        state = self.advance()
+        self.assertEqual(state["phase"], "reviewing")
+        text = Path(state["log"]).read_text()
+        self.assertTrue(text.index("under review") < text.index("===== review round 1"))  # said before the section begins
+        self.assertEqual(text[state["run"]["from"]:], "")  # nothing of the engine's is in the reviewer's own output
+        self.review_ends(None, code=2, log="")
+        state = self.advance()
+        self.assertEqual(state["phase"], "needs-you")
+        self.assertNotIn("under review", state["reason"])
+        self.assertNotIn("=====", state["reason"])
+
     def test_a_later_verdicts_findings_replace_the_earlier_ones_in_the_prompt_and_the_state(self):
         self.start()
         self.to_findings()

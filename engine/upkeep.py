@@ -870,6 +870,24 @@ def perform(
     return state
 
 
+AGENT_PHASES = ("reviewing", "fixing", "fixing-ci")  # the phases an agent runs in
+
+
+def told(state: Dict[str, Any]) -> str:
+    """What the engine says of the repo's state, for its log and the user."""
+    number, ci_names = (state["pr"] or {}).get("number"), ", ".join((state.get("ci") or {}).get("failed") or [])
+    return {
+        "nothing": state["reason"],
+        "needs-you": f"needs you: {state['reason']}",
+        "reviewing": f"the change from {state['folder']} is under review",
+        "fixing": f"the agent fixes the findings on {state['folder']}",
+        "fixing-ci": f"the CI agent fixes failed checks ({ci_names})",
+        "checks": f"PR #{number} waits for its checks" + (f": {state['reason']}" if state["reason"] else ""),
+        "merged": f"PR #{number} merged",
+        "closed": f"PR #{number} was closed",
+    }.get(state["phase"], f"PR #{number} opened as {state['phase']}, from {state['folder']}")
+
+
 def advance(
     slug: str, say: Callable[[str], object] = print, clock: Optional[Callable[[], datetime.datetime]] = None, wait: float = 0,
     start: Optional[Callable[..., Any]] = None,
@@ -897,6 +915,9 @@ def advance(
                 agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else ""))
         after, actions = step(state, {**seen, "merge": merging}, at)
         starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
+        before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
+        if before:
+            agents.note(log, f"[engine] {told(after)}")
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
                 say("upkeep: waiting for the agent")
@@ -907,18 +928,9 @@ def advance(
         if state["phase"] in RELEASED:
             release(slug)
         save(slug, state)
-        number, ci_names = (state["pr"] or {}).get("number"), ", ".join((state.get("ci") or {}).get("failed") or [])
         warned = state["phase"] == "needs-you" or (state["phase"] == "checks" and state["reason"])
-        said = {
-            "nothing": state["reason"],
-            "needs-you": f"needs you: {state['reason']}",
-            "reviewing": f"the change from {state['folder']} is under review",
-            "fixing": f"the agent fixes the findings on {state['folder']}",
-            "fixing-ci": f"the CI agent fixes failed checks ({ci_names})",
-            "checks": f"PR #{number} waits for its checks" + (f": {state['reason']}" if state["reason"] else ""),
-            "merged": f"PR #{number} merged",
-            "closed": f"PR #{number} was closed",
-        }.get(state["phase"], f"PR #{number} opened as {state['phase']}, from {state['folder']}")
-        agents.note(log, f"[engine] {said}")
+        said = told(state)
+        if not (before and state["phase"] in AGENT_PHASES):
+            agents.note(log, f"[engine] {said}")
         say(f"{'WARN ' if warned else ''}upkeep {slug}: {github.redact(said)}")
         return state
