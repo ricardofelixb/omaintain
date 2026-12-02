@@ -407,6 +407,15 @@ def sweep() -> None:
         pass  # the next run sweeps
 
 
+def tail(path: str, size: int = 65536) -> str:
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - size))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
 def read(path: str) -> Optional[str]:
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
