@@ -447,7 +447,7 @@ class Job:
         """What the report says of the agent: its PR and head, since when it has worked, its log if this machine has it
         (the current run's, with a review loop), and whether it still has to push its merge."""
         loop = loop if loop is not None else review.load(self.fork.slug)
-        log = ((loop or {}).get("run") or {}).get("log") or agents.named(self.fork.slug, ".log")
+        log = review.run_files(self.fork.slug, "", 0)[0] if loop else agents.named(self.fork.slug, ".log")  # the loop's, run or not
         when = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).isoformat() if since else None
         self.agent = {"pr": number, "head": head, "since": when, "log": log if os.path.exists(log) else "", "claim": claim}
 
@@ -480,8 +480,8 @@ class Job:
                     tmp, done = agents.tmp_dir(slug), agents.named(slug, ".done")
                     # no loop wakes at this run's exit: its command clears the temp folder, and the wake sweeps the rest
                     # when no run is to come
-                    cmd = review.wrap(agents.clearing(agents.command(preset, prompt_path, facts), tmp), done, slug)
-                    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp)
+                    cmd = agents.clearing(agents.command(preset, prompt_path, facts), tmp)
+                    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp, heading=agents.heading("resolver", preset), render=agents.renderer(preset), after=review.ending(done, slug))
                     review.remember_agent({**found, "done": done})
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)

@@ -93,7 +93,7 @@ class Agents(SyncCase):
         self.assertEqual(
             {p.id: agents.command(p, path) for p in agents.PRESETS},
             {
-                "claude": f"claude -p --dangerously-skip-permissions < {quoted}",
+                "claude": f"claude -p --dangerously-skip-permissions --output-format stream-json --verbose < {quoted}",
                 "codex": f"codex exec --dangerously-bypass-approvals-and-sandbox - < {quoted}",
                 "pi": f'pi -p "$(cat {quoted})"',
                 "agy": f'agy -p --dangerously-skip-permissions "$(cat {quoted})"',
@@ -361,8 +361,13 @@ class Choice(SyncCase):
     def command_run(self):
         """The text the login shell got from the one agent started."""
         ((args, _),) = self.spawned
-        self.assertEqual(args[0][:2], [os.environ["SHELL"], "-lc"])
-        return args[0][2]
+        self.assertEqual(args[0][-3:-1], [os.environ["SHELL"], "-lc"])  # under the layer that writes the log (runlog.py)
+        return args[0][-1]
+
+    def after_run(self):
+        """What the run layer (runlog.py) was told to do once the one agent started has ended."""
+        ((args, _),) = self.spawned
+        return args[0][args[0].index("--after") + 1]
 
     # -- the choice
 
@@ -375,7 +380,8 @@ class Choice(SyncCase):
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
         ran = agents.clearing(f'pi -p "$(cat {prompt})"', agents.tmp_dir("me/app"))
-        self.assertEqual(self.command_run(), review.wrap(ran, str(self.agent_dir() / "me-app.done"), "me/app"))
+        self.assertEqual(self.command_run(), ran)
+        self.assertEqual(self.after_run(), review.ending(str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn("me/app: started pi (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
     def test_set_agent_refuses_a_preset_that_is_not_installed_or_unknown(self):
@@ -589,7 +595,7 @@ class Choice(SyncCase):
     def test_a_plain_shell_command_resolves_and_pushes_a_scratch_conflict(self):
         """The custom command proven end to end on the bare repos: the engine claims, the command it would start runs
         as started (its cwd and env), gets each value as one argument, merges upstream and pushes the branch."""
-        self.scratch_conflict(lambda argv, kwargs: ["/bin/sh", "-c", argv[2]])
+        self.scratch_conflict(lambda argv, kwargs: ["/bin/sh", "-c", argv[-1]])
 
     def test_a_scheduled_run_starts_the_scratch_command_in_a_unit_of_its_own(self):
         """As a timer's run does: through systemd-run, whose own expansion of ${...} would empty each value. The
@@ -611,7 +617,8 @@ class Choice(SyncCase):
         with mock.patch.dict(os.environ, {"INVOCATION_ID": "run" if under_systemd else ""}):
             self.assertEqual(self.run_forks(), [])
         ((argv, kwargs),) = self.spawned
-        self.assertEqual(argv[0][0], "systemd-run" if under_systemd else os.environ["SHELL"])
+        self.assertEqual(argv[0][0], "systemd-run" if under_systemd else sys.executable)
+        self.assertEqual(argv[0][-3:-1], [os.environ["SHELL"], "-lc"])
         done = subprocess.run(run_as(argv[0], kwargs), cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
         prompt, checkout = self.agent_dir() / "me-app.prompt.md", self.agent_dir() / "me-app"

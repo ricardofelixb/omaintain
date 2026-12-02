@@ -267,9 +267,14 @@ def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_pat
     return told
 
 
+def ending(done: str, slug: str, engine: str = ENTRY) -> str:
+    """What follows a run: its exit code into the done file, then the loop's next step."""
+    return f"echo $? > {shlex.quote(done)}; exec {shlex.quote(engine)} step {shlex.quote(slug)}"
+
+
 def wrap(cmd: str, done: str, slug: str, engine: str = ENTRY) -> str:
-    """The run's command, then its exit code into the done file, then the loop's next step."""
-    return f"(\n{cmd}\n); echo $? > {shlex.quote(done)}; exec {shlex.quote(engine)} step {shlex.quote(slug)}"
+    """The run's command, then what follows it."""
+    return f"(\n{cmd}\n); {ending(done, slug, engine)}"
 
 
 def summary() -> Dict[str, Any]:
@@ -450,10 +455,11 @@ def sweep() -> None:
         pass  # the next run sweeps
 
 
-def tail(path: str, size: int = 65536) -> str:
+def tail(path: str, size: int = 65536, begins: int = 0) -> str:
+    """The end of a run's log, from `begins` at the earliest: the log holds the runs before it too."""
     try:
         with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - size))
+            f.seek(max(begins, os.path.getsize(path) - size))
             return f.read().decode("utf-8", "replace")
     except OSError:
         return ""
@@ -471,8 +477,8 @@ def read(path: str) -> Optional[str]:
 
 
 def run_files(slug: str, role: str, round_: int) -> Tuple[str, str]:
-    """(log, done file) of a run."""
-    return agents.named(slug, f".{role}-{round_}.log"), agents.named(slug, f".{role}-{round_}.done")
+    """(log, done file) of a run: every run of the loop writes the loop's one log."""
+    return agents.named(slug, ".run.log"), agents.named(slug, f".{role}-{round_}.done")
 
 
 def facts_of(slug: str, state: Dict[str, Any], checkout: str) -> agents.Facts:
@@ -493,7 +499,11 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     with contextlib.suppress(FileNotFoundError):
         os.unlink(done)
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
-    found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit, tmp=agents.tmp_dir(slug))
+    head = agents.heading(f"{role} round {round_}", preset)
+    found = agents.start(
+        cmd, where, log, environment(state), spawn=spawn, unit=unit,
+        tmp=agents.tmp_dir(slug), heading=head, render=agents.renderer(preset), after=ending(done, slug),
+    )  # fmt: skip
     remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
 
@@ -670,6 +680,16 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
     return state
 
 
+def told(log: str, say: Callable[[str], object]) -> Callable[[str], object]:
+    """`say` that also writes each line it says, as the engine's, into the run's log."""
+
+    def both(line: str) -> object:
+        agents.note(log, f"[engine] {line}")
+        return say(line)
+
+    return both
+
+
 def advance(
     slug: str, say: Callable[[str], object] = print, spawn: Callable[..., Any] = subprocess.Popen,
     clock: Callable[[], float] = time.time, wait: float = 0,
@@ -688,6 +708,13 @@ def advance(
             return None
         if not seen["running"]:
             agents.remove(agents.tmp_dir(slug))  # the run that ended leaves no scratch files
+        log = run_files(slug, "", 0)[0]
+        say = told(log, say)
+        if seen["done"] and state.get("run") and not state.get("waiting"):
+            agents.note(log, f"[engine] {state['run'].get('role')} round {state['round']} exited with code {seen['code']}")
+            if state["run"].get("role") == "reviewer":  # a reviewer may leave its verdict in its file alone
+                kind, found = verdict(seen.get("verdict"))
+                agents.note(log, f"[engine] reviewer round {state['round']} verdict: {kind}" + (f"\n{found}" if found else ""))
         next_state, actions = step(state, seen, clock())
         starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
         with (agent_slot() if starts_agent else contextlib.nullcontext(True)) as free:

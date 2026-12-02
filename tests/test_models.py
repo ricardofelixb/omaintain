@@ -40,7 +40,7 @@ class Flags(unittest.TestCase):
         self.assertEqual(
             {p.id: agents.command(p, PROMPT) for p in agents.PRESETS},
             {
-                "claude": f"claude -p --dangerously-skip-permissions < {QUOTED}",
+                "claude": f"claude -p --dangerously-skip-permissions --output-format stream-json --verbose < {QUOTED}",
                 "codex": f"codex exec --dangerously-bypass-approvals-and-sandbox - < {QUOTED}",
                 "pi": f'pi -p "$(cat {QUOTED})"',
                 "agy": f'agy -p --dangerously-skip-permissions "$(cat {QUOTED})"',
@@ -307,7 +307,8 @@ class Commands(test_agents.Choice):
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
         ran = f'pi -p --model anthropic/claude-fable-5-2 --thinking high "$(cat {prompt})"'
-        self.assertEqual(self.command_run(), review.wrap(agents.clearing(ran, agents.tmp_dir("me/app")), str(self.agent_dir() / "me-app.done"), "me/app"))
+        self.assertEqual(self.command_run(), agents.clearing(ran, agents.tmp_dir("me/app")))
+        self.assertEqual(self.after_run(), review.ending(str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn(
             "me/app: started pi (anthropic/claude-fable-5-2, high) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"),
             self.said,

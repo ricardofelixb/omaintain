@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
@@ -63,7 +64,7 @@ CLAUDE_LISTING = (
 CLAUDE_REQUEST = '{"type":"control_request","request_id":"omaintain-models","request":{"subtype":"initialize"}}\n'
 PRESETS = (  # the order they are tried in: the first installed one is the agent
     Preset(
-        "claude", "Claude Code", "claude", "claude -p --dangerously-skip-permissions{flags} < {prompt}", "--model",
+        "claude", "Claude Code", "claude", "claude -p --dangerously-skip-permissions --output-format stream-json --verbose{flags} < {prompt}", "--model",
         ("--effort", "{}"), LEVELS, suggestions=("fable", "opus", "sonnet"),
         listing=CLAUDE_LISTING, listing_input=CLAUDE_REQUEST,
     ),
@@ -91,9 +92,10 @@ SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read once their loop is over
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
-    r"\.(review|log|done|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
+    r"\.(review|log|done|run(-\d{8}-\d{6})?\.log|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
 DEADLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deadline.py")  # a run's limit, inside its command
+RUNLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runlog.py")  # turns a run's output into its log's text
 TMP = ".tmp-"  # before <owner>-<name>: a run's temp folder, a name no fork's clone or file has
 LOOP = (".lock", ".loop.json")  # the review loop's own: review drops its state, and its sweep the lock
 # Told to the resolver when a second agent reviews its merge: the engine readies the PR once the review is clean.
@@ -179,6 +181,23 @@ def efforts_for(preset_: Preset, model: str, listed: Optional[List[Dict[str, Any
 def label(preset_: Preset) -> str:
     """The agent as a run's log names it: its name, model and effort."""
     return f"{preset_.name} ({preset_.model or 'default model'}, {preset_.effort or 'default effort'})"
+
+
+def heading(what: str, preset_: Preset) -> str:
+    """The line a section of a run's log starts with, naming the step, the agent and the time."""
+    return f"===== {what} · {label(preset_)} · {time.strftime('%Y-%m-%d %H:%M:%S')} ====="
+
+
+def renderer(preset_: Preset) -> str:
+    """How runlog.py turns the harness's output into the log's text."""
+    return "claude" if preset_.id == "claude" else "plain"
+
+
+def note(log: str, text: str) -> None:
+    """A line the engine adds to a run's log, with nothing a token is left in; the log can be gone or unwritable."""
+    if log and text:
+        with contextlib.suppress(OSError), open(log, "a", encoding="utf-8", errors="replace") as out:
+            out.write(github.redact(text).rstrip("\n") + "\n")
 
 
 def parse(parser: str, text: str) -> List[Dict[str, Any]]:
@@ -790,10 +809,10 @@ def checkout(slug: str, parent: str, theirs: str, branch: str, claim: str, env: 
     return path
 
 
-def private(path: str, mode: int = 0o600) -> None:
-    """The file there, empty, for the user alone."""
+def private(path: str, mode: int = 0o600, keep: bool = False) -> None:
+    """The file there, empty unless `keep`, for the user alone."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode))
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | (0 if keep else os.O_TRUNC), mode))
     os.chmod(path, mode)
 
 
@@ -808,20 +827,29 @@ def user_session() -> bool:
 
 def start(
     cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = "",
-    tmp: str = "", contained: bool = False, limit: int = 0, tag: str = "",
+    tmp: str = "", contained: bool = False, limit: int = 0, tag: str = "", heading: str = "", render: str = "plain",
+    after: str = "",
 ) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
     systemd as a unit of its own, named `unit` when given; a `contained` run instead whenever, and only when, the user
     has a systemd session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tag`, NAME=VALUE, is set in
     its environment. One in a unit with a `limit` has that unit killed after that many seconds. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
-    {"unit": name} or {"pid": pid}."""
-    argv = [login_shell(), "-lc", cmd]
+    {"unit": name} or {"pid": pid}, and, with a heading (its output then rendered as `render` says), "from", the log's size when the run began. A run with a `heading` adds a section
+    to the log, which a run before it may have written: the log is kept, and the heading is its first line. `after` is
+shell text that runs once the command has ended, with `$?` its exit code: with a heading, once its output is all in the log."""
+    argv = [login_shell(), "-lc", cmd if heading or not after else f"(\n{cmd}\n); {after}"]
+    if heading:  # everything the login shell writes goes through runlog.py, redacted, into the log (see there)
+        argv = [sys.executable, "-I", RUNLOG, render, log, *(["--after", after] if after else []), "--", *argv]
     limited = [f"--property=RuntimeMaxSec={limit}", "--property=KillSignal=SIGKILL"] if limit else []  # not SIGTERM
     if tag:
         env = {**env, tag.split("=", 1)[0]: tag.split("=", 1)[1]}
     try:
-        private(log)
+        private(log, keep=bool(heading))
+        if heading:
+            sep = "\n" if os.path.getsize(log) else ""
+            note(log, sep + heading)
+        begun = {"from": os.path.getsize(log)} if heading else {}  # where the run's own output starts
         if tmp:
             remove(tmp)
             os.makedirs(tmp, mode=0o700)
@@ -834,7 +862,7 @@ def start(
             argv = [
                 # systemd would expand the command's ${...} itself, emptying the values the shell is to read there
                 "systemd-run", "--user", "--collect", "--quiet", "--expand-environment=no", f"--working-directory={where}",
-                f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets,
+                f"--property=StandardOutput={'append' if heading else 'truncate'}:{log}", "--property=StandardError=inherit", *sets,
                 *limited, *([f"--unit={unit}"] if unit else []), "env", "-u", "CI", *argv,
             ]  # fmt: skip
         with open(log, "a") as out:
@@ -846,5 +874,5 @@ def start(
         # The launcher exits after systemd starts the unit, not after the agent exits. Until then is-active can lie.
         if isinstance(pid, int) and child.wait():
             raise Error(f"can't start the agent: {unit} failed to launch; see {log}")
-        return {"unit": unit}
-    return {"pid": pid} if isinstance(pid, int) else {}
+        return {"unit": unit, **begun}
+    return {"pid": pid, **begun} if isinstance(pid, int) else begun

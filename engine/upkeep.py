@@ -373,9 +373,9 @@ def clone(slug: str, branch: str) -> Tuple[str, str, str, List[str]]:
     return branch, default, base, names
 
 
-def wrap(cmd: str, done: str, slug: str) -> str:
-    """The run's command, then its exit code into the done file, then the repo's next step, on this machine."""
-    return f"(\n{cmd}\n); echo $? > {shlex.quote(done)}; exec {shlex.quote(agents.ENTRY)} --here upkeep step {shlex.quote(slug)}"
+def ending(done: str, slug: str) -> str:
+    """What follows a run: its exit code into the done file, then the repo's next step, on this machine."""
+    return f"echo $? > {shlex.quote(done)}; exec {shlex.quote(agents.ENTRY)} --here upkeep step {shlex.quote(slug)}"
 
 
 def spawn(*args: Any, **kwargs: Any) -> Any:
@@ -422,7 +422,10 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     preset, path, tmp = chosen(state, role == "review"), clone_path(slug), tmp_dir(slug)
     if role == "review":
         state["reviewer"] = review.who_of(preset)  # what the PR's line says, whatever is installed when it opens
-    log, done = named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")
+    log, done = state.get("log") or named(slug, f".run-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")  # one log per run
+    starts = state.setdefault("starts", {})
+    starts[role] = starts.get(role, 0) + 1
+    what = {"implement": "implement", "review": f"review round {starts[role]}", "fix": f"fix round {starts[role]}", "ci": f"CI fix round {starts[role]}"}[role]
     try:
         for stale in (done, tmp):
             agents.remove(stale)
@@ -435,7 +438,8 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     own = {"OMAINTAIN_SUMMARY": named(slug, ".summary.md"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
     env = {k: v for k, v in {**os.environ, **identity(path), **own}.items() if k != "CI"}
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{slug.replace('/', '-')}-{time.time_ns()}")
-    found = agents.start(wrap(agents.command(preset, prompt_path, facts, extra), done, slug), path, log, env, spawn=start, unit=unit)
+    cmd = agents.command(preset, prompt_path, facts, extra)
+    found = agents.start(cmd, path, log, env, spawn=start, unit=unit, heading=agents.heading(what, preset), render=agents.renderer(preset), after=ending(done, slug))
     review.remember_agent({**found, "done": done, "reserved": slug})  # the run keeps the agent slot between launches
     count = "ci_launches" if role == "ci" else "launches"
     state.update(run={**found, "done": done, "log": log, "agent": agents.label(preset)}, log=log, **{count: state.get(count, 0) + 1})
@@ -597,7 +601,7 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
         return {"done": True, "stop": stop} if stop else read_checks(slug, state, at)
     done, code = review.finished(run_)
     seen: Dict[str, Any] = {
-        "done": done, "code": code, "log": review.tail(run_.get("log", "")) if done else "", "changed": False, "error": "", "verdict": None,
+        "done": done, "code": code, "log": review.tail(run_.get("log", ""), begins=run_.get("from", 0)) if done else "", "changed": False, "error": "", "verdict": None,
         "stop": stop,
     }  # fmt: skip
     if done and code == 0:
@@ -768,7 +772,7 @@ def release(slug: str) -> None:
         agents.remove(path)
 
 
-RUNFILE = r"\.(?:(?:implement|review|fix|ci)-\d{8}-\d{6}\.(?:log|done)|verdict-\d{8}-\d{6}\.md)"  # the files of one agent start
+RUNFILE = r"\.(?:(?:implement|review|fix|ci)-\d{8}-\d{6}\.(?:log|done)|run-\d{8}-\d{6}\.log|verdict-\d{8}-\d{6}\.md)"  # the files of one agent start
 OWN = re.compile(rf"^(?P<key>[A-Za-z0-9_.-]+?)(?:\.json|\.lock|\.summary\.md|\.gitconfig|{RUNFILE})\Z")
 RUN = re.compile(RUNFILE + r"\Z")
 
@@ -866,6 +870,24 @@ def perform(
     return state
 
 
+AGENT_PHASES = ("reviewing", "fixing", "fixing-ci")  # the phases an agent runs in
+
+
+def told(state: Dict[str, Any]) -> str:
+    """What the engine says of the repo's state, for its log and the user."""
+    number, ci_names = (state["pr"] or {}).get("number"), ", ".join((state.get("ci") or {}).get("failed") or [])
+    return {
+        "nothing": state["reason"],
+        "needs-you": f"needs you: {state['reason']}",
+        "reviewing": f"the change from {state['folder']} is under review",
+        "fixing": f"the agent fixes the findings on {state['folder']}",
+        "fixing-ci": f"the CI agent fixes failed checks ({ci_names})",
+        "checks": f"PR #{number} waits for its checks" + (f": {state['reason']}" if state["reason"] else ""),
+        "merged": f"PR #{number} merged",
+        "closed": f"PR #{number} was closed",
+    }.get(state["phase"], f"PR #{number} opened as {state['phase']}, from {state['folder']}")
+
+
 def advance(
     slug: str, say: Callable[[str], object] = print, clock: Optional[Callable[[], datetime.datetime]] = None, wait: float = 0,
     start: Optional[Callable[..., Any]] = None,
@@ -885,29 +907,32 @@ def advance(
         seen = look(slug, state, at, stop)
         if not seen["done"]:
             return state
+        log = state.get("log") or ""
+        if state.get("run") and "code" in seen:  # the run's end and its verdict, in the log
+            agents.note(log, f"[engine] {state['phase']}: the agent exited with code {seen['code']}")
+            if state["phase"] == "reviewing":
+                kind, found = review.verdict(seen["verdict"])
+                agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else ""))
         after, actions = step(state, {**seen, "merge": merging}, at)
         starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
+        before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
+                if "waiting for the agent" not in review.tail(log, 200):  # said once, not at each tick
+                    agents.note(log, "[engine] waiting for the agent: the machine's one agent slot is taken")
                 say("upkeep: waiting for the agent")
                 return state
+            if before:
+                agents.note(log, f"[engine] {told(after)}")
             state = perform(slug, after, actions, at, start)
         if state["phase"] not in ACTIVE:
             agents.remove(tmp_dir(slug))  # the run that ended leaves no scratch files
         if state["phase"] in RELEASED:
             release(slug)
         save(slug, state)
-        number, ci_names = (state["pr"] or {}).get("number"), ", ".join((state.get("ci") or {}).get("failed") or [])
         warned = state["phase"] == "needs-you" or (state["phase"] == "checks" and state["reason"])
-        said = {
-            "nothing": state["reason"],
-            "needs-you": f"needs you: {state['reason']}",
-            "reviewing": f"the change from {state['folder']} is under review",
-            "fixing": f"the agent fixes the findings on {state['folder']}",
-            "fixing-ci": f"the CI agent fixes failed checks ({ci_names})",
-            "checks": f"PR #{number} waits for its checks" + (f": {state['reason']}" if state["reason"] else ""),
-            "merged": f"PR #{number} merged",
-            "closed": f"PR #{number} was closed",
-        }.get(state["phase"], f"PR #{number} opened as {state['phase']}, from {state['folder']}")
+        said = told(state)
+        if not (before and state["phase"] in AGENT_PHASES):
+            agents.note(log, f"[engine] {said}")
         say(f"{'WARN ' if warned else ''}upkeep {slug}: {github.redact(said)}")
         return state

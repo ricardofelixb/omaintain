@@ -246,7 +246,8 @@ class Remote(unittest.TestCase):
                 (Path(upkeep.clone_path(slug)) / name).write_text("y = 2\n")
         if summary is not None:
             Path(upkeep.named(slug, ".summary.md")).write_text(summary)
-        Path(state["run"]["log"]).write_text(log)
+        with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
+            out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
 
     def review_ends(self, verdict="VERDICT: clean\n", code=0, log="done\n", slug=SLUG):
@@ -254,7 +255,8 @@ class Remote(unittest.TestCase):
         state = upkeep.load(slug)
         if verdict is not None:
             Path(state["verdict"]).write_text(verdict)
-        Path(state["run"]["log"]).write_text(log)
+        with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
+            out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
 
     def remote_branches(self):
@@ -281,13 +283,14 @@ class Run(Remote):
         self.assertNotIn("CI", kwargs["env"])
         prompt = Path(argv[-1].split("__ofm_prompt_0=")[1].split("; ")[0].strip("'")).read_text()
         self.assertIn("Start from the folder `.`", prompt)
-        self.assertTrue(state["log"].startswith(str(self.base / "state/omaintain/upkeep/me-app.implement-20261203-")))
+        self.assertTrue(state["log"].startswith(str(self.base / "state/omaintain/upkeep/me-app.run-20261203-")))
         self.assertTrue(state["log"].endswith(".log"))
         self.assertEqual(state["run"]["pid"], os.getpid())
         self.assertIn(f"upkeep {SLUG}: started on .", self.said)
         # the agent's exit wakes this run's step, on this machine
-        self.assertIn("--here upkeep step", argv[-1])
-        self.assertIn(f"me/app", argv[-1])
+        after = argv[argv.index("--after") + 1]
+        self.assertIn("--here upkeep step", after)
+        self.assertIn("me/app", after)
 
     def test_the_custom_agent_gets_its_placeholders(self):
         config.set_upkeep_agent({"custom": "my-agent {fork} {branch} {model} {effort} {upstream} {pr} {files} {checkout} {prompt}", "model": "m1", "effort": "high"})
@@ -827,6 +830,14 @@ class Status(Remote):
         with redirect_stdout(self.out):
             self.assertEqual(entry.main(["--here", "upkeep", "step", SLUG]), 0)
         self.assertEqual(upkeep.load(SLUG)["phase"], "nothing")
+
+    def test_the_step_commands_warning_goes_to_stderr_where_the_runs_log_takes_it_from(self):
+        entry, out, err = self.entry(), io.StringIO(), io.StringIO()
+        with mock.patch.object(upkeep, "advance", side_effect=config.ConfigError("upkeep settings are broken")), \
+                redirect_stdout(out), redirect_stderr(err):  # fmt: skip
+            self.assertEqual(entry.main(["--here", "upkeep", "step", SLUG]), 1)
+        self.assertIn("upkeep settings are broken", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":

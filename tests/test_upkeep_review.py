@@ -6,6 +6,7 @@ git repo as the remote, the same harness as test_upkeep_run, with the agent, the
 import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -83,6 +84,15 @@ class Step(unittest.TestCase):
         self.assertEqual((state["phase"], actions), ("needs-you", []))
         self.assertIn("reviewer", state["reason"])
         self.assertIn("usage limit reached", state["reason"])
+
+    def test_a_failed_runs_reason_is_read_from_where_its_own_output_began(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, "run.log")
+            Path(log).write_text("===== implement · A · t =====\nthe implementer's words\n\n===== fix round 1 · A · t =====\n")
+            begins = os.path.getsize(log)
+            self.assertEqual(review.tail(log, begins=begins), "")  # it printed nothing: not the run before's words
+            Path(log).write_text(Path(log).read_text() + "Compilation failed: missing token\n===== Build failed =====\n")
+            self.assertEqual(review.tail(log, begins=begins), "Compilation failed: missing token\n===== Build failed =====\n")
 
     def test_a_crashed_fixer_needs_you_with_the_last_line_of_its_log(self):
         state, actions = upkeep.step(implementing(phase="fixing", launches=3), seen(code=2, log="auth refused\n"), LATER)
@@ -208,7 +218,7 @@ class Loop(Remote):
         for part in (f"git diff {state['base']}..HEAD", upkeep.PASSES["simplify"].replace("{}", "."), SAYS, state["verdict"]):
             self.assertIn(part, told)
         self.assertRegex(state["verdict"], r"/upkeep/me-app\.verdict-\d{8}-\d{6}\.md\Z")
-        self.assertRegex(state["log"], r"/upkeep/me-app\.review-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["log"], r"/upkeep/me-app\.run-\d{8}-\d{6}\.log\Z")
         self.assertEqual(state["run"]["log"], state["log"])
         # the change under review is committed: the diff has it and the tree is clean
         self.assertEqual(self.git(clone, "status", "--porcelain"), "")
@@ -227,7 +237,7 @@ class Loop(Remote):
         self.assertTrue(told.startswith(upkeep.prompt("simplify", ".").rstrip()))
         self.assertIn("Review findings", told)
         self.assertIn(FINDING, told)
-        self.assertRegex(state["log"], r"\.fix-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["log"], r"\.run-\d{8}-\d{6}\.log\Z")
         self.agent_ends("z = 4\n")
         state = self.advance()
         self.assertEqual((state["phase"], state["launches"], len(self.starts)), ("reviewing", 4, 3))
@@ -237,6 +247,48 @@ class Loop(Remote):
         state = self.advance()
         self.assertEqual((state["phase"], state["pr"]["number"], len(self.gh_calls)), ("draft", 12, 1))
         self.assertEqual(self.git(self.remote, "show", f"{state['branch']}:engine/a.py"), "z = 4")
+
+    def test_the_runs_one_log_holds_each_agent_in_order_with_what_the_engine_decided(self):
+        self.start()
+        self.to_findings()
+        self.agent_ends("z = 4\n")
+        self.advance()
+        self.review_ends("VERDICT: clean\n")
+        state = self.advance()
+        text = Path(state["log"]).read_text()
+        sections = re.findall(r"^===== (.+?) · .+ · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d =====$", text, re.M)
+        self.assertEqual(sections, ["implement", "review round 1", "fix round 1", "review round 2"])
+        found = [text.index(part) for part in ("===== implement", "implementing: the agent exited with code 0", "===== review round 1", f"verdict: findings\n{FINDING}", "===== fix round 1", "===== review round 2", "verdict: clean")]
+        self.assertEqual(found, sorted(found))
+        self.assertIn("[engine] ", text.splitlines()[-1])  # the PR it opened is the last thing said
+
+    def test_a_reviewer_that_fails_silently_is_not_told_with_the_engines_lines_or_an_earlier_agents_output(self):
+        self.start()
+        self.agent_ends()
+        state = self.advance()
+        self.assertEqual(state["phase"], "reviewing")
+        text = Path(state["log"]).read_text()
+        self.assertTrue(text.index("under review") < text.index("===== review round 1"))  # said before the section begins
+        self.assertEqual(text[state["run"]["from"]:], "")  # nothing of the engine's is in the reviewer's own output
+        self.review_ends(None, code=2, log="")
+        state = self.advance()
+        self.assertEqual(state["phase"], "needs-you")
+        self.assertNotIn("under review", state["reason"])
+        self.assertNotIn("=====", state["reason"])
+
+    def test_nothing_is_logged_as_started_while_the_agent_slot_is_taken(self):
+        self.start()
+        self.agent_ends()
+        slot = mock.MagicMock()
+        slot.__enter__.return_value = False
+        with mock.patch.object(review, "agent_slot", return_value=slot):
+            state = self.advance()
+        self.assertEqual(state["phase"], "implementing")
+        self.assertNotIn("under review", Path(state["log"]).read_text())
+        with mock.patch.object(review, "agent_slot", return_value=slot):
+            self.advance()
+        self.assertEqual(Path(state["log"]).read_text().count("waiting for the agent"), 1)  # said once, with why
+        self.assertEqual(self.advance()["phase"], "reviewing")  # the next tick has the slot
 
     def test_a_later_verdicts_findings_replace_the_earlier_ones_in_the_prompt_and_the_state(self):
         self.start()
@@ -534,11 +586,11 @@ class Loop(Remote):
         run = upkeep.status_of(SLUG)
         self.assertEqual(run["findings"], FINDING)
         self.assertEqual(run["phase"], "fixing")
-        self.assertRegex(run["log"], r"\.fix-")
+        self.assertRegex(run["log"], r"\.run-")
         self.assertFalse({"round", "rounds"} & set(run))
         self.agent_ends("z = 4\n")
         self.advance()
-        self.assertRegex(upkeep.status_of(SLUG)["log"], r"\.review-")
+        self.assertRegex(upkeep.status_of(SLUG)["log"], r"\.run-")
 
 
 if __name__ == "__main__":
