@@ -296,6 +296,19 @@ class TimedOut(ChecksCase):
         self.assertEqual(checks.state("me/app", "a" * 40, "true"), "")
         self.assertFalse(done.exists())
 
+    def test_a_check_killed_while_it_cleaned_up_after_its_deadline_still_timed_out(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()  # its deadline stopped it, then its unit was killed before the done file was written
+        sha = "a" * 40
+        done, run = self.held(sha, ".done"), self.held(sha, ".run")
+        (run / "checkout").mkdir(parents=True)
+        self.held(sha, ".timedout").write_text("")
+        checks.save("me/app", {"pid": gone.pid, "sha": sha, "command": "true", "done": str(done), "log": str(self.held(sha, ".log")), "at": 0})
+        self.assertEqual(checks.state("me/app", sha, "true"), "failed")
+        self.assertEqual(done.read_text(), "124\n")
+        self.assertFalse(run.exists())
+        self.assertEqual(checks.latest("me/app", "true")["timedOut"], True)
+
     def test_what_a_check_started_outside_its_group_is_stopped_at_its_deadline_too(self):
         started = self.base / "started"
         config.set_check_command("me/app", f"setsid sleep 300 & echo $! > {started}; wait")
