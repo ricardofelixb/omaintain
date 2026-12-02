@@ -108,7 +108,7 @@ def clean_text(state: Dict[str, Any]) -> str:
     )
 
 
-REVIEWED = re.compile(r"^Reviewed by .* in \d+ rounds?: clean\.[ \t]*$\n?", re.M)
+REVIEWED = re.compile(r"^Reviewed by .* in \d+ rounds?: clean\.[ \t\r]*$\n?", re.M)
 
 
 def review_line(who: Dict[str, str], rounds: int) -> str:

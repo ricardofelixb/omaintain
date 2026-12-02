@@ -231,6 +231,17 @@ class ReviewLine(unittest.TestCase):
         body = "Merges upstream.\n\nReviewed by Codex, in 1 round: clean.\n"
         self.assertEqual(review.with_review_line(body, "Reviewed by X, in 2 rounds: clean."), "Merges upstream.\n\nReviewed by X, in 2 rounds: clean.\n")
         self.assertEqual(review.with_review_line("Merges upstream.", "L"), "Merges upstream.\n\nL\n")
+        crlf = "Merges upstream.\r\n\r\nReviewed by Codex, in 1 round: clean.\r\n"  # as the web editor saves it
+        self.assertEqual(review.with_review_line(crlf, "L"), "Merges upstream.\n\nL\n")
+
+    def test_the_reviewer_that_starts_is_kept_in_the_state_for_the_line(self):
+        preset = agents.Preset("codex", "Codex", "codex", "x", model="m", effort="high")
+        state = {**review.begin(CLAIM, FACTS), "round": 1, "reviewed": PUSH1}
+        with mock.patch.object(review, "git", return_value=(0, "b" * 40)), mock.patch.object(review, "remove_review"), \
+             mock.patch.object(review, "reviewer_prompt", return_value="p"), mock.patch.object(agents, "chosen", return_value=preset), \
+             mock.patch.object(agents, "command", return_value="c"), mock.patch.object(review, "launch", return_value={}):  # fmt: skip
+            review.start_reviewer("me/app", state, mock.Mock())
+        self.assertEqual(state["reviewer"], {"name": "Codex", "model": "m", "effort": "high"})
 
     def test_a_clean_loop_edits_the_body_once_replacing_an_older_line(self):
         calls, edited = [], []
