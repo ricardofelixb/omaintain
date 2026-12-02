@@ -198,6 +198,21 @@ class Agents(SyncCase):
         self.assertIn("--setenv=GIT_AUTHOR_NAME", argv)
         self.assertEqual(argv[-3:], [os.environ["SHELL"], "-lc", "echo hi"])
 
+    def test_a_contained_run_gets_a_unit_whenever_the_user_has_a_systemd_session(self):
+        self.login_shell()
+        for contained, session, unit in ((True, True, True), (True, False, False), (False, True, False)):
+            calls = []
+            with mock.patch.dict(os.environ, {"INVOCATION_ID": ""}), mock.patch.object(agents, "user_session", lambda: session, create=True):
+                found = agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=contained)
+            self.assertEqual((calls[0][0] == "systemd-run", found), (unit, {"unit": "u"} if unit else {}))
+
+    def test_the_user_session_is_what_systemctl_says(self):
+        for code, session in ((0, True), (1, False)):
+            with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=code)) as ran:
+                self.assertEqual(agents.user_session(), session)
+            self.assertEqual(ran.call_args.args[0], ["systemctl", "--user", "show-environment"])
+        self.assertFalse(agents.user_session())  # the tests' own systemctl: no session, as on CI
+
     def test_the_unit_gets_the_services_environment_without_its_secrets_on_the_command_line(self):
         self.login_shell()
         env = {"GH_TOKEN": "s3cret", "GIT_AUTHOR_NAME": "x", "CI": "true", "bad name": "1"}

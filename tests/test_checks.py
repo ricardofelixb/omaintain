@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import checks, config, sync
+from engine import agents, checks, config, sync
 from support import load_entry  # noqa: F401  (loads the stand-ins every test file needs)
 from test_settings import SettingsCase
 
@@ -264,6 +264,11 @@ class TimedOut(ChecksCase):
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])  # not run again
         self.assertEqual((self.posted(head), len(self.children)), (["pending", "failure"], 1))
 
+
+    def test_a_check_gets_a_unit_of_its_own_whenever_the_user_has_a_systemd_session(self):
+        with mock.patch.object(agents, "user_session", lambda: True, create=True):
+            head = self.open_sync_pr()  # the tests' systemd-run runs it in the foreground
+        self.assertRegex(checks.record("me/app", head).get("unit", ""), r"^omaintain-me-app-checks-\d+$")
 
     def test_a_check_in_a_unit_is_stopped_by_its_unit_whatever_its_name(self):
         done, log = self.held("a" * 40, ".done"), self.held("a" * 40, ".log")
