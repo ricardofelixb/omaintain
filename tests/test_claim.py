@@ -692,6 +692,19 @@ class ReviewClaim(ClaimCase):
         self.assertIn("me/app: review round 2 of 3 started with Claude Code (default model, default effort)", self.said)
         self.assertIn("1. README lost the fork's banner", (self.agent_dir() / "me-app.review.prompt.md").read_text())
 
+    def test_findings_answered_without_a_push_go_back_to_the_reviewer_with_the_answer(self):
+        head = self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
+        self.assertEqual(self.run_forks(), [])
+        reply = self.agent_dir() / "me-app.reply.md"
+        self.assertIn(f"Reply file: {reply}", (self.agent_dir() / "me-app.prompt.md").read_text())
+        reply.write_text("1. The banner is upstream's now, in u123.\n")
+        (self.agent_dir() / "me-app.resolver-2.done").write_text("0\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], loop["reviewed"], len(self.spawned)), ("reviewing", 2, head, 4))
+        self.assertIn("1. The banner is upstream's now, in u123.", (self.agent_dir() / "me-app.review.prompt.md").read_text())
+
     def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
         head = self.reviewing()
         self.pushed_a_while_ago(head)

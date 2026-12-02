@@ -151,11 +151,14 @@ second agent, the reviewer, checks its merge in a detached worktree at the head 
 `prompts/review.md` or your own: each conflict kept both sides' intent, no file both sides changed was taken whole from
 one side, no fork change was dropped, the repo's quick checks pass. It writes
 `$XDG_STATE_HOME/omaintain/agents/<owner>-<name>.verdict.md`, first line `VERDICT: clean` or
-`VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round; a
+`VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round; it
+fixes them, or answers that a finding is wrong in `<owner>-<name>.reply.md`, and the reviewer gets that answer with the
+merge again, also when the agent pushed nothing. A
 clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. The
 clean comment carries the claim and the head it approves, so no machine merges a later push, and a later claim's
 PR that you mark ready isn't held by it; the claimer puts such a PR back to
-draft. After the last round with findings, a reviewer with no verdict, an agent that stopped without pushing, a push
+draft. After the last round with findings, a reviewer with no verdict, an agent that stopped without pushing (in a
+later round, one that said `BLOCKED:` or failed), a push
 during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, and only once it is one
 are the findings commented on it and the fork needs you (kind
 `review`): finish by hand and mark the PR ready, or wait for upstream's next news. Each run's exit wakes the loop's next
