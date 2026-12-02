@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import agents, config, review, schedule, sync
-from support import ROOT, load_entry
+from support import ROOT, load_entry, unlogged
 from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
@@ -93,7 +93,7 @@ class Agents(SyncCase):
         self.assertEqual(
             {p.id: agents.command(p, path) for p in agents.PRESETS},
             {
-                "claude": f"claude -p --dangerously-skip-permissions < {quoted}",
+                "claude": f"claude -p --dangerously-skip-permissions --output-format stream-json --verbose < {quoted}",
                 "codex": f"codex exec --dangerously-bypass-approvals-and-sandbox - < {quoted}",
                 "pi": f'pi -p "$(cat {quoted})"',
                 "agy": f'agy -p --dangerously-skip-permissions "$(cat {quoted})"',
@@ -374,7 +374,8 @@ class Choice(SyncCase):
         self.conflict()
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
-        ran = agents.clearing(f'pi -p "$(cat {prompt})"', agents.tmp_dir("me/app"))
+        logged = agents.logged(f'pi -p "$(cat {prompt})"', agents.preset("pi"), str(self.agent_dir() / "me-app.log"))
+        ran = agents.clearing(logged, agents.tmp_dir("me/app"))
         self.assertEqual(self.command_run(), review.wrap(ran, str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn("me/app: started pi (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
@@ -633,7 +634,7 @@ class Choice(SyncCase):
         self.assertEqual(self.run_forks(), [])
         out = self.base / "args"
         script = 'my-job() { for a in "$@"; do printf "%s\\0" "$a"; done > "$OUT"; }; '
-        subprocess.run(["/bin/bash", "-c", script + self.command_run()], env={"OUT": str(out)}, check=True)
+        subprocess.run(["/bin/bash", "-c", script + unlogged(self.command_run())], env={"OUT": str(out)}, check=True)
         got = out.read_bytes().split(b"\0")[:-1]
         self.assertEqual(got[1:], [os.fsencode(name) for name in names])
         prompt = (self.agent_dir() / "me-app.prompt.md").read_text()

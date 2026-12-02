@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import agents, config, github, review, upkeep
-from support import ROOT, load_entry
+from support import ROOT, load_entry, unlogged
 
 UTC = datetime.timezone.utc
 T0 = datetime.datetime(2026, 12, 3, 3, 4, tzinfo=UTC)
@@ -246,7 +246,8 @@ class Remote(unittest.TestCase):
                 (Path(upkeep.clone_path(slug)) / name).write_text("y = 2\n")
         if summary is not None:
             Path(upkeep.named(slug, ".summary.md")).write_text(summary)
-        Path(state["run"]["log"]).write_text(log)
+        with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
+            out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
 
     def review_ends(self, verdict="VERDICT: clean\n", code=0, log="done\n", slug=SLUG):
@@ -254,7 +255,8 @@ class Remote(unittest.TestCase):
         state = upkeep.load(slug)
         if verdict is not None:
             Path(state["verdict"]).write_text(verdict)
-        Path(state["run"]["log"]).write_text(log)
+        with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
+            out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
 
     def remote_branches(self):
@@ -281,7 +283,7 @@ class Run(Remote):
         self.assertNotIn("CI", kwargs["env"])
         prompt = Path(argv[-1].split("__ofm_prompt_0=")[1].split("; ")[0].strip("'")).read_text()
         self.assertIn("Start from the folder `.`", prompt)
-        self.assertTrue(state["log"].startswith(str(self.base / "state/omaintain/upkeep/me-app.implement-20261203-")))
+        self.assertTrue(state["log"].startswith(str(self.base / "state/omaintain/upkeep/me-app.run-20261203-")))
         self.assertTrue(state["log"].endswith(".log"))
         self.assertEqual(state["run"]["pid"], os.getpid())
         self.assertIn(f"upkeep {SLUG}: started on .", self.said)
@@ -292,7 +294,7 @@ class Run(Remote):
     def test_the_custom_agent_gets_its_placeholders(self):
         config.set_upkeep_agent({"custom": "my-agent {fork} {branch} {model} {effort} {upstream} {pr} {files} {checkout} {prompt}", "model": "m1", "effort": "high"})
         self.tend()
-        text = self.starts[0][0][-1]
+        text = unlogged(self.starts[0][0][-1])
         for name in ("fork", "branch", "model", "effort", "checkout", "prompt"):
             self.assertIn(f"__ofm_{name}_0=", text)
         self.assertIn("__ofm_model_0=m1; ", text)

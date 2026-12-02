@@ -471,8 +471,8 @@ def read(path: str) -> Optional[str]:
 
 
 def run_files(slug: str, role: str, round_: int) -> Tuple[str, str]:
-    """(log, done file) of a run."""
-    return agents.named(slug, f".{role}-{round_}.log"), agents.named(slug, f".{role}-{round_}.done")
+    """(log, done file) of a run: every run of the loop writes the loop's one log."""
+    return agents.named(slug, ".run.log"), agents.named(slug, f".{role}-{round_}.done")
 
 
 def facts_of(slug: str, state: Dict[str, Any], checkout: str) -> agents.Facts:
@@ -492,8 +492,14 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     log, done = run_files(slug, role, round_)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(done)
+        if role == "resolver" and round_ == 1:
+            os.unlink(log)  # a new loop's log starts empty
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
-    found = agents.start(wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit, tmp=agents.tmp_dir(slug))
+    head = agents.heading(f"{role} round {round_}", preset)
+    found = agents.start(
+        wrap(agents.logged(cmd, preset, log), done, slug), where, log, environment(state), spawn=spawn, unit=unit,
+        tmp=agents.tmp_dir(slug), heading=head,
+    )  # fmt: skip
     remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}
 
@@ -670,6 +676,16 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
     return state
 
 
+def told(log: str, say: Callable[[str], object]) -> Callable[[str], object]:
+    """`say` that also writes each line it says, as the engine's, into the run's log."""
+
+    def both(line: str) -> object:
+        agents.note(log, f"[engine] {line}")
+        return say(line)
+
+    return both
+
+
 def advance(
     slug: str, say: Callable[[str], object] = print, spawn: Callable[..., Any] = subprocess.Popen,
     clock: Callable[[], float] = time.time, wait: float = 0,
@@ -688,6 +704,10 @@ def advance(
             return None
         if not seen["running"]:
             agents.remove(agents.tmp_dir(slug))  # the run that ended leaves no scratch files
+        log = run_files(slug, "", 0)[0]
+        say = told(log, say)
+        if seen["done"] and state.get("run") and not state.get("waiting"):
+            agents.note(log, f"[engine] {state['run'].get('role')} round {state['round']} exited with code {seen['code']}")
         next_state, actions = step(state, seen, clock())
         starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
         with (agent_slot() if starts_agent else contextlib.nullcontext(True)) as free:

@@ -6,6 +6,8 @@ import atexit
 import importlib.machinery
 import importlib.util
 import os
+import re
+import shlex
 import shutil
 import tempfile
 from pathlib import Path
@@ -15,19 +17,20 @@ ROOT = Path(__file__).resolve().parents[1]
 # No test starts a unit on the machine it runs on: `systemd-run` on the PATH is this stand-in, which runs the command
 # here the way the engine's options say, and nothing tells the engine that a unit runs the tests.
 SYSTEMD_RUN = r"""#!/bin/sh
-expand=yes out=
+expand=yes out= append=
 while [ $# -gt 0 ]; do
   case "$1" in
     --expand-environment=no) expand=no ;;
     --working-directory=*) cd "${1#*=}" || exit 1 ;;
     --property=StandardOutput=truncate:*) out=${1#*truncate:} ;;
+    --property=StandardOutput=append:*) out=${1#*append:} append=yes ;;
     -*) ;;
     *) break ;;
   esac
   shift
 done
 [ "$expand" = no ] || { echo 'systemd-run expands the ${...} of the command itself' >&2; exit 64; }
-[ -z "$out" ] || exec >"$out" 2>&1
+[ -z "$out" ] || { [ -z "$append" ] && exec >"$out" 2>&1 || exec >>"$out" 2>&1; }
 exec "$@"
 """
 STAND_INS = Path(tempfile.mkdtemp(prefix="omaintain-tests-"))
@@ -58,3 +61,9 @@ def listed(slug, parent, default="main", archived=False):
         "defaultBranchRef": {"name": default},
         "isArchived": archived,
     }
+
+
+def unlogged(command: str) -> str:
+    """The command a run's text holds, without the layer that turns its output into the log's text."""
+    layer = re.compile(r"\S+ -I \S+/runlog\.py \S+ \S+ -- /bin/sh -c ((?:'[^']*'|\"[^\"]*\"|[^\s'\"])+)")
+    return layer.sub(lambda found: shlex.split(found[1])[0], command)

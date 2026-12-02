@@ -46,7 +46,7 @@ the sync PR as a draft and starts the agent you chose (see Agent), by default th
 Antigravity and Gemini that your login shell finds (`omaintain agents --json` lists them). It runs
 unattended with its permissions bypassed, in a clone the engine makes under
 `$XDG_STATE_HOME/omaintain/agents/`, with your instructions or the shipped `prompts/fork-conflicts.md`;
-its output is the `.log` beside the clone, which the panel opens. The agent merges upstream
+its session is the `.log` beside the clone (the commands it ran, their output, the files it read and edited), which the panel opens. The agent merges upstream
 into `sync/upstream` and pushes. With the review on (see Review, the default) a second agent reviews that merge before
 the PR can be readied; with it off, the engine leaves that PR alone until its head is 6 hours old, marks it ready, and
 merges it once every check but the CLA's passed. An agent that pushes nothing within 6 hours is a "stuck" warning on the
@@ -176,7 +176,11 @@ omaintain instructions edit|reset|show --review
 
 In a reviewer's custom command `{checkout}` is the review worktree, `{verdict}` the verdict file and `{sha}` the merge
 under review; `{prompt}` is required. Every round runs two agents, so a fork that needs 3 rounds costs six runs.
-Each run writes its own log, `agents/<owner>-<name>.<resolver|reviewer>-<round>.log`.
+A loop writes one log for all its runs, `agents/<owner>-<name>.run.log`, in order: each resolver or reviewer round starts with a
+marker line (`===== reviewer round 2 · Codex gpt-6.1-terra · 2026-12-02 08:07:46 =====`) followed by the whole session, and the
+engine's decisions (verdicts, pushed, needs you and why) are `[engine]` lines. Claude Code runs with `--output-format stream-json`,
+which the engine renders as text: the agent's messages, each tool call with its input, each tool result in full, then the cost and turns.
+The other agents' own output is kept as printed. Anything that looks like a GitHub token is redacted.
 
 The agents leave nothing behind. Each run gets a temp folder of its own (`TMPDIR`, `TMP` and `TEMP` point at
 `agents/.tmp-<owner>-<name>`), removed when the run ends. Once the sync PR merged or was closed, its branch is gone, or
@@ -516,6 +520,10 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
 
 A repo has one open upkeep PR at a time: while the last one is open (a draft or a PR that needs you), its slots are skipped (and "Run now"
 says it waits on PR #N). Each timer run reads the PR from GitHub; once merged or closed, the next slot takes the next folder (a closed PR is read again, in case you reopen it). A repo switched off keeps its last run while its PR is open, so switching it on again does not open a second one.
+
+A run's whole story is one log, `upkeep/<owner>-<name>.run-<stamp>.log`, that the panel opens: the agent, each review round,
+each fix round and each CI fix round append to it under a marker line, with the verdicts and the engine's decisions as `[engine]`
+lines (rendered and redacted as the fork logs are). It is removed after a week.
 
 Only a process or git/GitHub failure needs you: the agent or reviewer exiting with an error, a git or GitHub step that
 fails, or either loop reaching its limit of 20 agent launches (not a setting). A review or CI failure alone does not:

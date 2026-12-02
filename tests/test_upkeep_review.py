@@ -6,6 +6,7 @@ git repo as the remote, the same harness as test_upkeep_run, with the agent, the
 import datetime
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -208,7 +209,7 @@ class Loop(Remote):
         for part in (f"git diff {state['base']}..HEAD", upkeep.PASSES["simplify"].replace("{}", "."), SAYS, state["verdict"]):
             self.assertIn(part, told)
         self.assertRegex(state["verdict"], r"/upkeep/me-app\.verdict-\d{8}-\d{6}\.md\Z")
-        self.assertRegex(state["log"], r"/upkeep/me-app\.review-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["log"], r"/upkeep/me-app\.run-\d{8}-\d{6}\.log\Z")
         self.assertEqual(state["run"]["log"], state["log"])
         # the change under review is committed: the diff has it and the tree is clean
         self.assertEqual(self.git(clone, "status", "--porcelain"), "")
@@ -227,7 +228,7 @@ class Loop(Remote):
         self.assertTrue(told.startswith(upkeep.prompt("simplify", ".").rstrip()))
         self.assertIn("Review findings", told)
         self.assertIn(FINDING, told)
-        self.assertRegex(state["log"], r"\.fix-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["log"], r"\.run-\d{8}-\d{6}\.log\Z")
         self.agent_ends("z = 4\n")
         state = self.advance()
         self.assertEqual((state["phase"], state["launches"], len(self.starts)), ("reviewing", 4, 3))
@@ -237,6 +238,20 @@ class Loop(Remote):
         state = self.advance()
         self.assertEqual((state["phase"], state["pr"]["number"], len(self.gh_calls)), ("draft", 12, 1))
         self.assertEqual(self.git(self.remote, "show", f"{state['branch']}:engine/a.py"), "z = 4")
+
+    def test_the_runs_one_log_holds_each_agent_in_order_with_what_the_engine_decided(self):
+        self.start()
+        self.to_findings()
+        self.agent_ends("z = 4\n")
+        self.advance()
+        self.review_ends("VERDICT: clean\n")
+        state = self.advance()
+        text = Path(state["log"]).read_text()
+        sections = re.findall(r"^===== (.+?) · .+ · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d =====$", text, re.M)
+        self.assertEqual(sections, ["implement", "review round 1", "fix round 1", "review round 2"])
+        found = [text.index(part) for part in ("===== implement", "implementing: the agent exited with code 0", "===== review round 1", f"verdict: findings\n{FINDING}", "===== fix round 1", "===== review round 2", "verdict: clean")]
+        self.assertEqual(found, sorted(found))
+        self.assertIn("[engine] ", text.splitlines()[-1])  # the PR it opened is the last thing said
 
     def test_a_later_verdicts_findings_replace_the_earlier_ones_in_the_prompt_and_the_state(self):
         self.start()
@@ -534,11 +549,11 @@ class Loop(Remote):
         run = upkeep.status_of(SLUG)
         self.assertEqual(run["findings"], FINDING)
         self.assertEqual(run["phase"], "fixing")
-        self.assertRegex(run["log"], r"\.fix-")
+        self.assertRegex(run["log"], r"\.run-")
         self.assertFalse({"round", "rounds"} & set(run))
         self.agent_ends("z = 4\n")
         self.advance()
-        self.assertRegex(upkeep.status_of(SLUG)["log"], r"\.review-")
+        self.assertRegex(upkeep.status_of(SLUG)["log"], r"\.run-")
 
 
 if __name__ == "__main__":

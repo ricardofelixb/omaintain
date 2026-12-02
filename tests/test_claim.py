@@ -186,7 +186,7 @@ class Claim(ClaimCase):
         checkout = self.agent_dir() / "me-app"
         prompt = self.agent_dir() / "me-app.prompt.md"
         self.assertEqual(kwargs["cwd"], str(checkout))
-        ran = f"claude -p --dangerously-skip-permissions < {prompt}"
+        ran = agents.logged(f"claude -p --dangerously-skip-permissions --output-format stream-json --verbose < {prompt}", agents.preset("claude"), str(self.agent_dir() / "me-app.log"))
         woken = review.wrap(agents.clearing(ran, agents.tmp_dir("me/app")), str(self.agent_dir() / "me-app.done"), "me/app")
         self.assertEqual(args[0][1:], ["-lc", woken])  # no loop to wake: its exit sweeps when no run is to come
         self.assertNotIn("CI", kwargs["env"])
@@ -1104,18 +1104,26 @@ class ReviewClaim(ClaimCase):
             self.claimed_run()
         self.assertEqual(held, [True])
 
+    def test_one_log_holds_the_resolver_and_the_reviewer_with_what_the_engine_decided(self):
+        self.reviewing()
+        self.verdict("VERDICT: clean\n")
+        self.assertEqual(self.run_forks(), [])
+        text = (self.agent_dir() / "me-app.run.log").read_text()
+        found = [text.index(part) for part in ("===== resolver round 1 · ", "[engine] resolver round 1 exited with code", "===== reviewer round 1 · ", "[engine] me/app: review: clean")]
+        self.assertEqual(found, sorted(found), text)
+
     def test_a_merged_sync_pr_leaves_only_its_last_log_and_verdict_for_a_week(self):
         self.reviewing()
         self.verdict("VERDICT: clean\n")
         self.assertEqual(self.run_forks(), [])  # merged, its branch deleted: the loop ends with it
-        self.assertEqual(self.left(), ["me-app.lock", "me-app.reviewer-1.log", "me-app.verdict.md"])
+        self.assertEqual(self.left(), ["me-app.lock", "me-app.run.log", "me-app.verdict.md"])
         entry = github.fork_list(())["forks"][0]
-        last = str(self.agent_dir() / "me-app.reviewer-1.log")  # the panel still opens it
+        last = str(self.agent_dir() / "me-app.run.log")  # the panel still opens it
         self.assertEqual(status.fork_state(entry, self.report())["lastLog"], last)
         self.assertEqual(self.run_forks(), [])
-        self.assertEqual(self.left(), ["me-app.reviewer-1.log", "me-app.verdict.md"])
+        self.assertEqual(self.left(), ["me-app.run.log", "me-app.verdict.md"])
         self.assertEqual(self.run_forks(), [])  # a second sweep changes nothing
-        self.assertEqual(self.left(), ["me-app.reviewer-1.log", "me-app.verdict.md"])
+        self.assertEqual(self.left(), ["me-app.run.log", "me-app.verdict.md"])
         for name in self.left():
             os.utime(self.agent_dir() / name, (0, 0))
         self.assertEqual(self.run_forks(), [])
@@ -1124,16 +1132,16 @@ class ReviewClaim(ClaimCase):
     def test_a_loop_that_needs_you_keeps_its_clone_and_files(self):
         self.stop_without_push()
         self.run_forks()
-        kept = ["me-app", "me-app.lock", "me-app.loop.json", "me-app.prompt.md", "me-app.resolver-1.done", "me-app.resolver-1.log"]
+        kept = ["me-app", "me-app.lock", "me-app.loop.json", "me-app.prompt.md", "me-app.resolver-1.done", "me-app.run.log"]
         self.assertEqual(self.left(), kept)
 
     def test_dismiss_leaves_only_the_last_log(self):
         self.stop_without_push()
         code, out = self.loop_action("dismiss")
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.left(), ["me-app.lock", "me-app.resolver-1.log"])
+        self.assertEqual(self.left(), ["me-app.lock", "me-app.run.log"])
         self.run_forks()
-        self.assertEqual(self.left(), ["me-app.resolver-1.log"])
+        self.assertEqual(self.left(), ["me-app.run.log"])
 
     def switched_off_keeps(self):
         kept, phase = self.left(), self.loop()["phase"]
@@ -1155,7 +1163,7 @@ class ReviewClaim(ClaimCase):
         config.set_enabled("me/app", False)
         self.gh.prs.clear()  # closed on GitHub by hand: no run steps the loop of a fork that is off
         review.sweep()
-        self.assertEqual((self.loop(), self.left()), (None, ["me-app.reviewer-1.log"]))
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.run.log"]))
 
     def test_the_timer_outlives_the_last_fork_on_until_a_run_finds_nothing_left(self):
         self.reviewing()
@@ -1165,9 +1173,9 @@ class ReviewClaim(ClaimCase):
             self.assertEqual((self.loop()["phase"], timer.exists()), ("reviewing", True))  # a run is to see its end
             self.gh.prs.clear()  # closed on GitHub by hand, with every fork off
             self.assertEqual(entry.main(["--here", "run"]), 0)
-            self.assertEqual((self.loop(), self.left(), timer.exists()), (None, ["me-app.reviewer-1.log"], True))
+            self.assertEqual((self.loop(), self.left(), timer.exists()), (None, ["me-app.run.log"], True))
             old = time.time() - agents.KEPT - 60  # the log has had its week
-            os.utime(self.agent_dir() / "me-app.reviewer-1.log", (old, old))
+            os.utime(self.agent_dir() / "me-app.run.log", (old, old))
             self.assertEqual(entry.main(["--here", "run"]), 0)
         self.assertEqual((self.left(), timer.exists()), ([], False))
 
@@ -1176,7 +1184,7 @@ class ReviewClaim(ClaimCase):
         with config.transaction():
             config.save({**config.load(), "forks": {}})
         review.sweep()
-        self.assertEqual((self.loop(), self.left()), (None, ["me-app.reviewer-1.log"]))
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.run.log"]))
 
     def test_a_loop_whose_pr_was_closed_is_over_once_its_agent_stopped(self):
         self.claimed_run()
@@ -1185,7 +1193,7 @@ class ReviewClaim(ClaimCase):
             self.run_forks()
         self.assertEqual((self.loop()["phase"], "me-app" in self.left()), ("resolving", True))  # the agent still runs there
         self.run_forks()
-        self.assertEqual((self.loop(), self.left()), (None, ["me-app.lock", "me-app.resolver-1.log"]))
+        self.assertEqual((self.loop(), self.left()), (None, ["me-app.lock", "me-app.run.log"]))
 
     def test_each_run_has_a_temp_folder_of_its_own_that_goes_when_it_ends(self):
         self.claimed_run()

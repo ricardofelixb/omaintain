@@ -422,7 +422,10 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     preset, path, tmp = chosen(state, role == "review"), clone_path(slug), tmp_dir(slug)
     if role == "review":
         state["reviewer"] = review.who_of(preset)  # what the PR's line says, whatever is installed when it opens
-    log, done = named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")
+    log, done = state.get("log") or named(slug, f".run-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")  # one log per run
+    starts = state.setdefault("starts", {})
+    starts[role] = starts.get(role, 0) + 1
+    what = {"implement": "implement", "review": f"review round {starts[role]}", "fix": f"fix round {starts[role]}", "ci": f"CI fix round {starts[role]}"}[role]
     try:
         for stale in (done, tmp):
             agents.remove(stale)
@@ -435,7 +438,8 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     own = {"OMAINTAIN_SUMMARY": named(slug, ".summary.md"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
     env = {k: v for k, v in {**os.environ, **identity(path), **own}.items() if k != "CI"}
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{slug.replace('/', '-')}-{time.time_ns()}")
-    found = agents.start(wrap(agents.command(preset, prompt_path, facts, extra), done, slug), path, log, env, spawn=start, unit=unit)
+    cmd = wrap(agents.logged(agents.command(preset, prompt_path, facts, extra), preset, log), done, slug)
+    found = agents.start(cmd, path, log, env, spawn=start, unit=unit, heading=agents.heading(what, preset))
     review.remember_agent({**found, "done": done, "reserved": slug})  # the run keeps the agent slot between launches
     count = "ci_launches" if role == "ci" else "launches"
     state.update(run={**found, "done": done, "log": log, "agent": agents.label(preset)}, log=log, **{count: state.get(count, 0) + 1})
@@ -768,7 +772,7 @@ def release(slug: str) -> None:
         agents.remove(path)
 
 
-RUNFILE = r"\.(?:(?:implement|review|fix|ci)-\d{8}-\d{6}\.(?:log|done)|verdict-\d{8}-\d{6}\.md)"  # the files of one agent start
+RUNFILE = r"\.(?:(?:implement|review|fix|ci)-\d{8}-\d{6}\.(?:log|done)|run-\d{8}-\d{6}\.log|verdict-\d{8}-\d{6}\.md)"  # the files of one agent start
 OWN = re.compile(rf"^(?P<key>[A-Za-z0-9_.-]+?)(?:\.json|\.lock|\.summary\.md|\.gitconfig|{RUNFILE})\Z")
 RUN = re.compile(RUNFILE + r"\Z")
 
@@ -885,6 +889,11 @@ def advance(
         seen = look(slug, state, at, stop)
         if not seen["done"]:
             return state
+        log = state.get("log") or ""
+        if state.get("run") and "code" in seen:  # the run's end and its verdict, in the log
+            agents.note(log, f"[engine] {state['phase']}: the agent exited with code {seen['code']}")
+            kind, found = review.verdict(seen["verdict"])
+            agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else "") if state["phase"] == "reviewing" else "")
         after, actions = step(state, {**seen, "merge": merging}, at)
         starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
@@ -909,5 +918,6 @@ def advance(
             "merged": f"PR #{number} merged",
             "closed": f"PR #{number} was closed",
         }.get(state["phase"], f"PR #{number} opened as {state['phase']}, from {state['folder']}")
+        agents.note(log, f"[engine] {said}")
         say(f"{'WARN ' if warned else ''}upkeep {slug}: {github.redact(said)}")
         return state

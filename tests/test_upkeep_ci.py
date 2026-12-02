@@ -337,7 +337,7 @@ class Fixing(Ci):
         self.assertIn("test", told)
         self.assertIn(LOG.strip(), told)
         self.assertEqual(self.calls("run", "view"), [("run", "view", "77", "--log-failed")])
-        self.assertRegex(state["log"], r"\.ci-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["log"], r"\.run-\d{8}-\d{6}\.log\Z")
         self.assertIn(f"upkeep {SLUG}: the CI agent fixes failed checks (test)", self.said)
 
     def test_the_log_is_the_tail_of_each_failed_run_capped_in_all(self):
