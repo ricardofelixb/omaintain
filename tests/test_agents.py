@@ -211,11 +211,12 @@ class Agents(SyncCase):
         for session in (True, False):
             calls = []
             with mock.patch.dict(os.environ, {"INVOCATION_ID": ""}), mock.patch.object(agents, "user_session", lambda: session):
-                agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=True, limit=60)
-            if session:
-                self.assertIn("--property=RuntimeMaxSec=60", calls[0][: calls[0].index("env")])  # the whole unit
-            else:
-                self.assertEqual(calls[0][:5], ["timeout", "--signal=KILL", "60", os.environ["SHELL"], "-lc"])  # its session
+                found = agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=True, limit=60, tag="T=u")
+            if session:  # the whole unit, killed, as a check that ignores SIGTERM would outlive it
+                self.assertTrue({"--property=RuntimeMaxSec=60", "--property=KillSignal=SIGKILL", "--setenv=T"} <= set(calls[0][: calls[0].index("env")]))
+            else:  # its session, and what carries its tag
+                self.assertEqual(calls[0][:6], [sys.executable, "-I", agents.DEADLINE, "60", "T=u", os.environ["SHELL"]])
+            self.assertEqual(found, {"unit": "u"} if session else {})
 
     def test_the_user_session_is_what_systemctl_says(self):
         for code, session in ((0, True), (1, False)):

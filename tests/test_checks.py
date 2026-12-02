@@ -276,6 +276,16 @@ class TimedOut(ChecksCase):
         self.assertRegex(self.held(head, ".log").read_text(), r"\ntimed out after \d+ min: stopped\n$")
         self.assertEqual(self.status_fork()["check"]["timedOut"], True)
 
+    def test_what_a_check_started_outside_its_group_is_stopped_at_its_deadline_too(self):
+        started = self.base / "started"
+        config.set_check_command("me/app", f"setsid sleep 300 & echo $! > {started}; wait")
+        with mock.patch.object(checks, "LIMIT", 1):
+            self.open_sync_pr()
+            self.children[0].wait(10)  # no run looks at it meanwhile
+        sleeper = int(started.read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(sleeper)], check=False, stderr=subprocess.DEVNULL)
+        self.assertFalse(Path(f"/proc/{sleeper}").exists() and Path(f"/proc/{sleeper}/stat").read_text().split()[2] != "Z")
+
     def test_a_check_gets_a_unit_of_its_own_whenever_the_user_has_a_systemd_session(self):
         with mock.patch.object(agents, "user_session", lambda: True, create=True):
             head = self.open_sync_pr()  # the tests' systemd-run runs it in the foreground
