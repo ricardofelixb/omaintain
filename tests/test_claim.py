@@ -98,7 +98,7 @@ class ClaimCase(SyncCase):
             return self.git("rev-parse", "HEAD", cwd=work)
 
     def agent_dir(self):
-        return self.base / "state/omarchy-fork-maintenance/agents"
+        return self.base / "state/omaintain/agents"
 
     def left(self):
         """What the agents folder holds of the forks, without the machine's own record of its agent."""
@@ -163,7 +163,7 @@ class Claim(ClaimCase):
         self.assertEqual(self.merge_parents("sync/upstream"), [claim, main])  # the fork's tree on top of its default
         self.assertEqual(self.git("rev-parse", f"{claim}^{{tree}}", cwd=self.origin), self.git("rev-parse", f"{main}^{{tree}}", cwd=self.origin))
         self.assertEqual(self.git("log", "-1", "--format=%s", claim, cwd=self.origin), f"{CLAIM}{theirs}")
-        self.assertEqual(self.git("log", "-1", "--format=%b", claim, cwd=self.origin), "omarchy-fork-maintenance on box")
+        self.assertEqual(self.git("log", "-1", "--format=%b", claim, cwd=self.origin), "omaintain on box")
         ((pr,),) = [(p,) for p in self.gh.prs]
         self.assertEqual((pr["title"], pr["draft"]), ("chore(sync): merge upstream", True))
         self.assertEqual(len(self.spawned), 1)
@@ -656,7 +656,7 @@ class ReviewClaim(ClaimCase):
 
     def test_the_claim_says_review_on_and_the_resolver_is_told_to_leave_the_draft(self):
         _, claim = self.claimed_run()
-        self.assertEqual(self.git("log", "-1", "--format=%b", claim, cwd=self.origin), "omarchy-fork-maintenance on box\nreview: on")
+        self.assertEqual(self.git("log", "-1", "--format=%b", claim, cwd=self.origin), "omaintain on box\nreview: on")
         self.assertEqual((self.loop()["claim"], self.loop()["phase"], self.loop()["round"]), (claim, "resolving", 1))
         self.assertIn(agents.NO_READY, (self.agent_dir() / "me-app.prompt.md").read_text())
         ((args, _),) = self.spawned
@@ -866,20 +866,20 @@ class ReviewClaim(ClaimCase):
         return head
 
     def test_a_second_machine_leaves_a_review_on_draft_and_reports_it_under_review(self):
-        self.other_machines_claim("omarchy-fork-maintenance on laptop\nreview: on")
+        self.other_machines_claim("omaintain on laptop\nreview: on")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.readies(), self.merges(), self.spawned, self.loop()), ([], [], [], None))
         self.assertIn("me/app: the sync PR is under review on laptop", self.said)
         self.assertIn("me/app: sync PR #1 waits for its review on laptop", self.said)
 
     def test_a_pr_the_user_marked_ready_merges(self):
-        head = self.other_machines_claim("omarchy-fork-maintenance on laptop\nreview: on")
+        head = self.other_machines_claim("omaintain on laptop\nreview: on")
         self.gh.prs[0]["draft"] = False
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
 
     def test_a_claim_without_the_line_keeps_the_agent_rules(self):
-        self.other_machines_claim("omarchy-fork-maintenance on laptop")
+        self.other_machines_claim("omaintain on laptop")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.readies(), [("pr", "ready", "1")])
         self.assertEqual(self.run_forks(), [])
@@ -900,7 +900,7 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", pushed)])
 
     def test_another_machine_never_merges_a_push_after_the_clean_review(self):
-        head = self.other_machines_claim("omarchy-fork-maintenance on laptop\nreview: on")
+        head = self.other_machines_claim("omaintain on laptop\nreview: on")
         claim = self.git("rev-parse", f"{head}^1", cwd=self.origin)
         self.comments.append(f"clean\n\n{review.mark('clean', claim, head)}")
         self.gh.prs[0]["draft"] = False

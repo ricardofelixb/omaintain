@@ -1,6 +1,7 @@
-# omarchy-fork-maintenance
+# Omaintain
 
-Omarchy plugin that keeps your GitHub forks current with their upstream.
+Omarchy plugin that maintains your GitHub repos on a schedule. Its first feature keeps your forks current with their
+upstream.
 
 Open the bar widget, see every fork on your GitHub account with a switch, and turn on the ones you want kept up to
 date. For each fork switched on whose upstream has news, the plugin opens one pull request titled
@@ -42,9 +43,9 @@ commits as a merge commit. You never clone or list anything yourself.
 
 When upstream and the fork changed the same lines, the first machine to push a claim commit to `sync/upstream` opens
 the sync PR as a draft and starts the agent you chose (see Agent), by default the first of Claude Code, Codex, pi,
-Antigravity and Gemini that your login shell finds (`omarchy-fork-maintenance agents --json` lists them). It runs
+Antigravity and Gemini that your login shell finds (`omaintain agents --json` lists them). It runs
 unattended with its permissions bypassed, in a clone the engine makes under
-`$XDG_STATE_HOME/omarchy-fork-maintenance/agents/`, with your instructions or the shipped `prompts/fork-conflicts.md`;
+`$XDG_STATE_HOME/omaintain/agents/`, with your instructions or the shipped `prompts/fork-conflicts.md`;
 its output is the `.log` beside the clone, which the panel opens. The agent merges upstream
 into `sync/upstream` and pushes. With the review on (see Review, the default) a second agent reviews that merge before
 the PR can be readied; with it off, the engine leaves that PR alone until its head is 6 hours old, marks it ready, and
@@ -63,8 +64,8 @@ bypass its permissions are the harnesses' own and may change with their versions
 One agent serves all forks; choose it in the panel's Agent section or:
 
 ```sh
-omarchy-fork-maintenance set-agent pi                        # an installed preset: claude, codex, pi, agy, gemini
-omarchy-fork-maintenance set-agent --custom '<command>'      # your own command
+omaintain set-agent pi                        # an installed preset: claude, codex, pi, agy, gemini
+omaintain set-agent --custom '<command>'      # your own command
 ```
 
 A preset that is no longer installed when a run meets a conflict is a warning, `the chosen agent <id> is not
@@ -99,9 +100,9 @@ Each role, the agent and the reviewer, runs its harness's default model and effo
 Agent section's Model and Effort fields under the role's harness or:
 
 ```sh
-omarchy-fork-maintenance set-agent --model anthropic/claude-fable-5-2 --effort high   # default goes back to the harness's
-omarchy-fork-maintenance set-review --model gemini-4-hydrogen --effort medium
-omarchy-fork-maintenance models --json pi    # {preset, listed, models: [{id, name, efforts}], efforts}
+omaintain set-agent --model anthropic/claude-fable-5-2 --effort high   # default goes back to the harness's
+omaintain set-review --model gemini-4-hydrogen --effort medium
+omaintain models --json pi    # {preset, listed, models: [{id, name, efforts}], efforts}
 ```
 
 The model is passed with the harness's own flag, shell-quoted, and the effort with its own flag, only when set; with
@@ -111,14 +112,17 @@ of the levels below; a model or level the harness rejects makes its run fail, sh
 
 | preset   | model flag | models listed from                     | effort flag                     | levels |
 | -------- | ---------- | -------------------------------------- | ------------------------------- | ------ |
-| `claude` | `--model`  | none: typed, `fable`, `opus`, `sonnet` suggested | `--effort`            | low, medium, high, xhigh, max |
+| `claude` | `--model`  | its `initialize` answer (below)        | `--effort`                      | the model's own levels; low to max for the default model |
 | `codex`  | `-m`       | `codex debug models`                   | `-c model_reasoning_effort="<e>"` | the model's own levels; low to max for the default model |
 | `pi`     | `--model`  | `pi --list-models`                     | `--thinking`                    | off, minimal, low, medium, high, xhigh, max |
 | `agy`    | `--model`  | `agy models`                           | `--effort`                      | low, medium, high, xhigh, max |
 | `gemini` | `-m`       | `gemini models` (from v0.67.0)         | none                            | none |
 
 The lists are read through your login shell when the Agent section opens, for up to 20 seconds; a harness that lists
-none, or fails to, gets a typed model. A model that carries its level, pi's `provider/id:high` or Antigravity's
+none, or fails to, gets a typed model (Claude Code: `fable`, `opus` and `sonnet` suggested). Claude Code is asked
+to `initialize` over its stream-json protocol (`claude -p --input-format stream-json --output-format stream-json
+--verbose --strict-mcp-config --settings '{"disableAllHooks":true}'`, one request on stdin): no session, prompt or
+tokens, and no hooks or MCP servers start. A model that carries its level, pi's `provider/id:high` or Antigravity's
 `gemini-4-hydrogen-high`, takes no effort, so the field hides. Gemini CLI sets thinking only in its own settings file,
 which this plugin doesn't write. A custom command gets them as `{model}` and `{effort}`, typed in the two fields under
 it, `''` when unset. Each run's log line names the model and effort, or "default model" and "default effort".
@@ -126,14 +130,14 @@ it, `''` when unset. Each run's log line names the model and effort, or "default
 A preset wrapped in a sandbox that can write only the clone and Claude's own state:
 
 ```sh
-omarchy-fork-maintenance set-agent --custom 'bwrap --ro-bind / / --dev /dev --proc /proc --bind {checkout} {checkout} --bind ~/.claude ~/.claude --chdir {checkout} claude -p --dangerously-skip-permissions < {prompt}'
+omaintain set-agent --custom 'bwrap --ro-bind / / --dev /dev --proc /proc --bind {checkout} {checkout} --bind ~/.claude ~/.claude --chdir {checkout} claude -p --dangerously-skip-permissions < {prompt}'
 ```
 
-The agent resolves conflicts by default. To handle them by hand, run `omarchy-fork-maintenance set agent off`.
-Conflicts then appear in status with kind `conflict`. Run `omarchy-fork-maintenance set agent on` to turn it back on.
+The agent resolves conflicts by default. To handle them by hand, run `omaintain set agent off`.
+Conflicts then appear in status with kind `conflict`. Run `omaintain set agent on` to turn it back on.
 
-The instructions are one file for all forks. `omarchy-fork-maintenance instructions edit` copies the shipped
-`prompts/fork-conflicts.md` to `$XDG_CONFIG_HOME/omarchy-fork-maintenance/fork-conflicts.md` when it isn't there and
+The instructions are one file for all forks. `omaintain instructions edit` copies the shipped
+`prompts/fork-conflicts.md` to `$XDG_CONFIG_HOME/omaintain/fork-conflicts.md` when it isn't there and
 prints its path (the panel's "Edit instructions" opens it in your editor); from then on the prompt uses it.
 `instructions reset` removes it ("Reset to shipped"), and `instructions show` prints which file is in use, `shipped` or
 `user`, and what it says. An empty file counts as missing. A fork's own `AGENTS.md` is read by the agent if the
@@ -146,7 +150,7 @@ can't), and the agent is told to leave the PR a draft. When it exits, a
 second agent, the reviewer, checks its merge in a detached worktree at the head it pushed, read only, with the shipped
 `prompts/review.md` or your own: each conflict kept both sides' intent, no file both sides changed was taken whole from
 one side, no fork change was dropped, the repo's quick checks pass. It writes
-`$XDG_STATE_HOME/omarchy-fork-maintenance/agents/<owner>-<name>.verdict.md`, first line `VERDICT: clean` or
+`$XDG_STATE_HOME/omaintain/agents/<owner>-<name>.verdict.md`, first line `VERDICT: clean` or
 `VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round; a
 clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. The
 clean comment carries the claim and the head it approves, so no machine merges a later push, and a later claim's
@@ -155,16 +159,16 @@ draft. After the last round with findings, a reviewer with no verdict, an agent 
 during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, and only once it is one
 are the findings commented on it and the fork needs you (kind
 `review`): finish by hand and mark the PR ready, or wait for upstream's next news. Each run's exit wakes the loop's next
-step (`omarchy-fork-maintenance step owner/fork`), and every scheduled run steps it too. Another machine never readies
+step (`omaintain step owner/fork`), and every scheduled run steps it too. Another machine never readies
 a draft whose claim says `review: on`; it reports it under review on the claimer's machine.
 
 ```bash
-omarchy-fork-maintenance set-review on|off                 # on by default
-omarchy-fork-maintenance set-review --rounds 3             # 1 to 5 rounds before the fork needs you
-omarchy-fork-maintenance set-review --agent claude|same    # an installed preset, or the conflict agent (same)
-omarchy-fork-maintenance set-review --custom '<command>'   # the placeholders of a custom agent, plus {verdict} and {sha}
-omarchy-fork-maintenance set-review --model <m>|default --effort <e>|default   # the reviewer's own, as in Agent
-omarchy-fork-maintenance instructions edit|reset|show --review
+omaintain set-review on|off                 # on by default
+omaintain set-review --rounds 3             # 1 to 5 rounds before the fork needs you
+omaintain set-review --agent claude|same    # an installed preset, or the conflict agent (same)
+omaintain set-review --custom '<command>'   # the placeholders of a custom agent, plus {verdict} and {sha}
+omaintain set-review --model <m>|default --effort <e>|default   # the reviewer's own, as in Agent
+omaintain instructions edit|reset|show --review
 ```
 
 In a reviewer's custom command `{checkout}` is the review worktree, `{verdict}` the verdict file and `{sha}` the merge
@@ -185,10 +189,10 @@ With no fork on, the timer stays for as long as anything of the agents is left, 
 An optional extra, off by default: the panel's "Recommended fork conventions" switch in the Agent section, or
 
 ```sh
-omarchy-fork-maintenance set-conventions on      # or off
+omaintain set-conventions on      # or off
 ```
 
-With it on, the conflict agent also follows the fork-maintenance skill shipped in `skills/fork-maintenance/SKILL.md`
+With it on, the conflict agent also follows the omaintain-forks skill shipped in `skills/omaintain-forks/SKILL.md`
 (MIT, from the fork script this plugin replaces): fork code lives in fork-owned folders behind one-line hooks, and a
 `docs/fork.md` inventory is walked after each merge. Its prompt is then the facts, the instructions, and a
 `# Fork conventions` section holding the skill, told to stop with `BLOCKED:` where the skill says to ask. With it off
@@ -197,26 +201,26 @@ no word of the skill is in the prompt.
 The panel's switch also gives your everyday agents the same skill, on the machine showing the panel only:
 
 ```sh
-omarchy-fork-maintenance skills install          # what the switch runs when turned on
-omarchy-fork-maintenance skills remove           # and when turned off
-omarchy-fork-maintenance skills status --json    # [{"harness", "path", "state"}]
+omaintain skills install          # what the switch runs when turned on
+omaintain skills remove           # and when turned off
+omaintain skills status --json    # [{"harness", "path", "state"}]
 ```
 
 `skills install` copies the skill into the user-level skill folder of each harness found here, once per folder:
 
 | harness               | folder                                     |
 | --------------------- | ------------------------------------------ |
-| Claude Code           | `~/.claude/skills/fork-maintenance/`        |
-| Codex, pi, Gemini CLI | `~/.agents/skills/fork-maintenance/`        |
-| Antigravity           | `~/.gemini/config/skills/fork-maintenance/` |
+| Claude Code           | `~/.claude/skills/omaintain-forks/`        |
+| Codex, pi, Gemini CLI | `~/.agents/skills/omaintain-forks/`        |
+| Antigravity           | `~/.gemini/config/skills/omaintain-forks/` |
 
-Each copy is recorded with its SHA-256 in `$XDG_STATE_HOME/omarchy-fork-maintenance/skills.json`, and a copy is the
+Each copy is recorded with its SHA-256 in `$XDG_STATE_HOME/omaintain/skills.json`, and a copy is the
 plugin's only while it is recorded and unchanged. The states `skills status` and the panel list:
 
 | state       | meaning                                                                                  |
 | ----------- | ---------------------------------------------------------------------------------------- |
 | `installed` | the plugin's copy                                                                        |
-| `yours`     | a `fork-maintenance` the plugin didn't install (a folder or a link): never written or removed |
+| `yours`     | a `omaintain-forks` the plugin didn't install (a folder or a link): never written or removed |
 | `edited`    | the plugin's copy, changed by you since: left as is, and yours once the switch goes off  |
 | `absent`    | nothing there                                                                            |
 
@@ -254,11 +258,11 @@ A copy is:
 If you keep clones elsewhere, change the list (the panel's "Change" under Updates, comma separated):
 
 ```sh
-omarchy-fork-maintenance updates folders ~/Work /srv/code   # look only here
-omarchy-fork-maintenance updates folders default            # back to the usual places
-omarchy-fork-maintenance updates off                        # leave every copy alone
-omarchy-fork-maintenance updates now --fork owner/fork      # update the copies now, without a run
-omarchy-fork-maintenance copies --json                      # the copies found, changing nothing
+omaintain updates folders ~/Work /srv/code   # look only here
+omaintain updates folders default            # back to the usual places
+omaintain updates off                        # leave every copy alone
+omaintain updates now --fork owner/fork      # update the copies now, without a run
+omaintain copies --json                      # the copies found, changing nothing
 ```
 
 Your work comes first, so a clone is only ever fast-forwarded: nothing is reset, stashed or rebased. It is left alone,
@@ -269,11 +273,11 @@ network, a key that needs a passphrase) is tried again at the next run; git neve
 
 Some forks need a step after their code changes, a rebuild or a reinstall. Give the fork an update command (the
 fork's strip, "After an update, run"); it runs in each copy that updated, in that copy's folder, through your
-login shell, and its output goes to `$XDG_STATE_HOME/omarchy-fork-maintenance/updates.log`:
+login shell, and its output goes to `$XDG_STATE_HOME/omaintain/updates.log`:
 
 ```sh
-omarchy-fork-maintenance set owner/fork update-command "make install"
-omarchy-fork-maintenance set owner/fork update-command none
+omaintain set owner/fork update-command "make install"
+omaintain set owner/fork update-command none
 ```
 
 A copy left alone or a failed update command shows in the fork's strip, but doesn't count as needing you: the fork
@@ -296,10 +300,10 @@ under the machine's name. A machine that was unreachable, or whose last update f
 run; one at the fork's head is not reached again until the fork moves.
 
 ```sh
-omarchy-fork-maintenance updates add vps          # check it has python3 and git, add it and update it now
-omarchy-fork-maintenance updates remove vps       # stop keeping it updated; its copies stay as they are
-omarchy-fork-maintenance updates show --json      # the job a machine gets: folders, forks' heads, update commands
-omarchy-fork-maintenance machines --json --any-os # the tailnet's Linux and macOS machines the panel offers
+omaintain updates add vps          # check it has python3 and git, add it and update it now
+omaintain updates remove vps       # stop keeping it updated; its copies stay as they are
+omaintain updates show --json      # the job a machine gets: folders, forks' heads, update commands
+omaintain machines --json --any-os # the tailnet's Linux and macOS machines the panel offers
 ```
 
 ## Needs
@@ -315,13 +319,13 @@ omarchy-fork-maintenance machines --json --any-os # the tailnet's Linux and macO
 In the panel, flip the switch of a fork. From a terminal the same thing is:
 
 ```sh
-omarchy-fork-maintenance forks --json   # the account's forks and which are switched on
-omarchy-fork-maintenance enable owner/fork
-omarchy-fork-maintenance disable owner/fork
+omaintain forks --json   # the account's forks and which are switched on
+omaintain enable owner/fork
+omaintain disable owner/fork
 ```
 
 A fork that is not one of your account's forks, or is archived, is refused with exit code 2. The choice is kept in
-`$XDG_CONFIG_HOME/omarchy-fork-maintenance/config.json` (`~/.config/omarchy-fork-maintenance/config.json`); a switched-off
+`$XDG_CONFIG_HOME/omaintain/config.json` (`~/.config/omaintain/config.json`); a switched-off
 fork keeps its entry.
 
 ## Settings
@@ -331,7 +335,7 @@ switches, one set for all the switched-on forks, which can be chosen before the 
 sets the same two and `agent`, which the panel leaves out:
 
 ```sh
-omarchy-fork-maintenance set <sync|merge|agent> <on|off>
+omaintain set <sync|merge|agent> <on|off>
 ```
 
 - `sync` (on): open the scheduled upstream sync PR. Off, no new upstream merge is pushed; an open PR is still tended.
@@ -345,9 +349,9 @@ is read as the one set: a switch is on when any switched-on fork had it on.
 Two switches are each fork's own, in its strip in the panel, both off until you turn them on:
 
 ```sh
-omarchy-fork-maintenance set owner/fork <tags|local-checks> <on|off>
-omarchy-fork-maintenance set owner/fork check-command "make test"
-omarchy-fork-maintenance set owner/fork check-command none
+omaintain set owner/fork <tags|local-checks> <on|off>
+omaintain set owner/fork check-command "make test"
+omaintain set owner/fork check-command none
 ```
 
 - `tags`, Release tags: push calendar release tags. When the default branch is ahead of its latest tag and the checks
@@ -367,10 +371,10 @@ temp folder of its own; both are removed when it ends. Exit 0 is a pass. It can 
 its own systemd unit, so a suite that takes half an hour holds up nothing: a run starts it and a later run reads its
 result. Each commit is checked once; Sync now runs a failed one again, and so does a changed command. The fork's row
 shows the newest check as running, passed or failed, with its log, which is kept for a week in
-`$XDG_STATE_HOME/omarchy-fork-maintenance/checks/`.
+`$XDG_STATE_HOME/omaintain/checks/`.
 
 - The sync PR merges once the command passed on its head, and the default branch is tagged once it passed there.
-- Each result is posted to GitHub as a commit status named `omarchy-fork-maintenance/local-checks`, which needs no
+- Each result is posted to GitHub as a commit status named `omaintain/local-checks`, which needs no
   Actions, so the PR shows it.
 - If the default branch's protection requires checks, which can't run, the merge it refuses is made again as an
   administrator (`gh pr merge --admin`), still only at the head that passed. That goes past everything the protection
@@ -384,8 +388,8 @@ Choose Daily or Weekly, a weekday for Weekly, and an hour in the panel's Sync ta
 Monday at 03:00 in the runner's local time. If the runner was off at the scheduled time, its next check catches up.
 
 ```sh
-omarchy-fork-maintenance set-schedule --every week --weekday monday --hour 3
-omarchy-fork-maintenance set-schedule --every day --hour 17
+omaintain set-schedule --every week --weekday monday --hour 3
+omaintain set-schedule --every day --hour 17
 ```
 
 Each flag is optional. `--hour` accepts 0 to 23. On upgrade, an old `syncEveryDays` value of 1 becomes Daily; all
@@ -396,23 +400,23 @@ other values become Weekly. The old `runEveryHours` setting is dropped. Checks n
 The timer runs the engine (see Schedule); from a terminal:
 
 ```sh
-omarchy-fork-maintenance run                      # every fork switched on
-omarchy-fork-maintenance run --fork owner/fork    # just this one
-omarchy-fork-maintenance run --dry-run            # clone and merge, say what would be pushed or opened
+omaintain run                      # every fork switched on
+omaintain run --fork owner/fork    # just this one
+omaintain run --dry-run            # clone and merge, say what would be pushed or opened
 ```
 
 `run --fork owner/fork --now` (the panel's "Sync now") treats that fork's sync as due: upstream's news are merged onto
 `sync/upstream` and pushed now, onto the open PR or into a new one, whatever the schedule says. It follows every other rule
 (merge commit, no force push, the run lock).
 
-Each fork is cloned into a throwaway directory under `$XDG_STATE_HOME/omarchy-fork-maintenance/work/`, removed
+Each fork is cloned into a throwaway directory under `$XDG_STATE_HOME/omaintain/work/`, removed
 afterwards. Every output line starts with the fork's name; failures start with `WARN`, and the exit code is 1 when
 anything warned. Only one run goes at a time on a machine; a second prints `another run is going`.
 
 ## Status
 
 ```sh
-omarchy-fork-maintenance status --json
+omaintain status --json
 ```
 
 prints what `forks --json` does and, for every fork, `behind` (commits upstream has that the fork lacks;
@@ -431,22 +435,22 @@ installed), `installed` (the presets found, `id`, `name`, `path`), `model` and `
 default) and `instructions` (`shipped` or `user`), and the
 top-level `conventions` (`true` while "Recommended fork conventions" is on).
 
-Every run also writes `$XDG_STATE_HOME/omarchy-fork-maintenance/status.json` after each fork, the record of the last run
+Every run also writes `$XDG_STATE_HOME/omaintain/status.json` after each fork, the record of the last run
 per fork (a dry run writes none):
 
 ```sh
-jq '.forks | map_values(.warnings)' ~/.local/state/omarchy-fork-maintenance/status.json
+jq '.forks | map_values(.warnings)' ~/.local/state/omaintain/status.json
 ```
 
 ## Schedule
 
-Switching the first fork on installs a systemd user timer, `omarchy-fork-maintenance.timer`. It checks every hour,
+Switching the first fork on installs a systemd user timer, `omaintain.timer`. It checks every hour,
 with up to 15 minutes of jitter, to advance merges, checks and agents and start any due syncs. A missed check runs
-at wake-up. Switching the last fork off removes the timer, once nothing the agents left is there for a run to sweep (`schedule show` says so meanwhile). The units run a copy of the engine in `~/.local/share/omarchy-fork-maintenance/`, refreshed whenever
-`VERSION` differs. `journalctl --user -u omarchy-fork-maintenance` holds each run's lines.
+at wake-up. Switching the last fork off removes the timer, once nothing the agents left is there for a run to sweep (`schedule show` says so meanwhile). The units run a copy of the engine in `~/.local/share/omaintain/`, refreshed whenever
+`VERSION` differs. `journalctl --user -u omaintain` holds each run's lines.
 
 ```sh
-omarchy-fork-maintenance schedule show --json   # {"installed", "active", "next", "version"}
+omaintain schedule show --json   # {"installed", "active", "next", "version"}
 ```
 
 ## Machine
@@ -456,8 +460,8 @@ panel's Machine section (an always-on machine such as a headless VPS suits it be
 still safe, GitHub is the lock, but one is enough.
 
 ```sh
-omarchy-fork-maintenance machines --json      # [{"name", "target", "online", "self"}], this machine first
-omarchy-fork-maintenance runner use vps       # or: runner use local
+omaintain machines --json      # [{"name", "target", "online", "self"}], this machine first
+omaintain runner use vps       # or: runner use local
 ```
 
 `runner use` reaches the machine with `ssh -o BatchMode=yes`, your own keys and ssh config, and checks it has
@@ -471,7 +475,7 @@ From then on the panel's commands (`forks`, `enable`, `disable`, `set`, `set-sch
 `set-conventions`, `set-review`, `agents`, `status`, `run`, `instructions`) run on that machine over ssh, and the panel says which machine it reads. An engine
 there of another version is replaced first, so plugin updates reach it. An unreachable runner exits 2 with
 `the runner <target> is unreachable`. "Edit instructions" copies the runner's to a file of its own under
-`$XDG_STATE_HOME/omarchy-fork-maintenance/edit/`, readable by you only, and each saved change of that file is sent
+`$XDG_STATE_HOME/omaintain/edit/`, readable by you only, and each saved change of that file is sent
 back to that runner. Choosing "Edit instructions" again opens that same copy as it is, never written over, so no
 save to it is lost. This machine's own instructions are left as they are. Choosing a machine or resetting the
 instructions closes that copy and leaves the file where it is: an editor still open on it saves to a file nothing

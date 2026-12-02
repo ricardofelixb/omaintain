@@ -37,7 +37,7 @@ Item {
     readonly property bool agentSaving: (changing && changeTarget === "agent" && changeRunner === runner)
         || changeQueue.some(function(c) { return c.target === "agent" })
     // "Recommended fork conventions": the runner's switch, as its listings say, and this machine's harnesses with
-    // whose fork-maintenance skill each holds, as `skills` answered (null until it has).
+    // whose omaintain-forks skill each holds, as `skills` answered (null until it has).
     property bool conventions: false
     property var skills: null
     // "Update my machines after a merge", for all forks: {enabled, folders (null for the usual places), searched}, as
@@ -118,21 +118,21 @@ Item {
 
     function reportPath() {
         var state = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state");
-        return state + "/omarchy-fork-maintenance/status.json";
+        return state + "/omaintain/status.json";
     }
 
     function configPath() {
         var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
-        return config + "/omarchy-fork-maintenance/config.json";
+        return config + "/omaintain/config.json";
     }
 
     function panelPath() {
         var config = Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config");
-        return config + "/omarchy-fork-maintenance/panel.json";
+        return config + "/omaintain/panel.json";
     }
 
     function helperPath() {
-        return decodeURIComponent(Qt.resolvedUrl("omarchy-fork-maintenance").toString().replace(/^file:\/\//, ""));
+        return decodeURIComponent(Qt.resolvedUrl("omaintain").toString().replace(/^file:\/\//, ""));
     }
 
     function initialize() {
@@ -648,7 +648,7 @@ Item {
 
     function copiesPath() {
         var state = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state");
-        return state + "/omarchy-fork-maintenance/copies.json";
+        return state + "/omaintain/copies.json";
     }
 
     function loadPeers() {

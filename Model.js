@@ -361,7 +361,7 @@ function effortOptions(listing, model) {
   return [{ value: DEFAULT, label: "Harness default" }].concat(effortLevels(listing, model))
 }
 
-// "Recommended fork conventions": this machine's harnesses and whose fork-maintenance skill each holds, as `skills
+// "Recommended fork conventions": this machine's harnesses and whose omaintain-forks skill each holds, as `skills
 // --json` answered. The answer is untrusted, so only its strings and the four states are kept.
 var SKILL_STATES = { installed: "installed", yours: "yours, left as is", edited: "edited by you, left as is", absent: "not installed" }
 

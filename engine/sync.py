@@ -50,14 +50,14 @@ OFF = {"disabled_fork", "disabled_inactivity"}  # a workflow's states when GitHu
 CLA = re.compile(r"\bcla\b", re.IGNORECASE)  # the CLA check, which fails over 100 commits and means nothing to a fork
 CLAIM = "Claim: an agent resolves the conflicts with upstream "  # the subject of the commit that hands a conflict to an agent
 CLAIM_WAIT = review.CLAIM_WAIT  # seconds an agent has to push its merge onto its claim
-HOST = "omarchy-fork-maintenance on "  # the claim body's first line, then the claimer's host name
+HOST = "omaintain on "  # the claim body's first line, then the claimer's host name
 REVIEW_ON = "review: on"  # the claim body's line that says only the claimer's review loop readies the PR
 STALE = 24 * 3600  # seconds after which a clone left by a killed run is removed
 NOBODY = {
-    "GIT_AUTHOR_NAME": "omarchy-fork-maintenance",
-    "GIT_AUTHOR_EMAIL": "omarchy-fork-maintenance@users.noreply.github.com",
-    "GIT_COMMITTER_NAME": "omarchy-fork-maintenance",
-    "GIT_COMMITTER_EMAIL": "omarchy-fork-maintenance@users.noreply.github.com",
+    "GIT_AUTHOR_NAME": "omaintain",
+    "GIT_AUTHOR_EMAIL": "omaintain@users.noreply.github.com",
+    "GIT_COMMITTER_NAME": "omaintain",
+    "GIT_COMMITTER_EMAIL": "omaintain@users.noreply.github.com",
 }  # for a machine whose git has no identity: the merge commit needs one
 
 
@@ -349,7 +349,7 @@ class Job:
                         f"its review (exit {code}): {github.last(out)}"
                     )
                 self.log(f"put sync PR #{pr.number} back to draft: an agent resolves its conflicts, then a review")
-        host = f"omarchy-fork-maintenance on {socket.gethostname()}" + (f"\n{REVIEW_ON}" if reviewed else "")
+        host = f"omaintain on {socket.gethostname()}" + (f"\n{REVIEW_ON}" if reviewed else "")
         claim = self.must("commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", f"{CLAIM}{theirs}", "-m", host)
         code, out = self.git("push", "-q", "origin", f"{claim}:refs/heads/{BRANCH}")
         if code:
@@ -600,7 +600,7 @@ class Job:
             return self.log(f'would open PR "{TITLE}" into {self.base}')
         body = (
             f"Merges the {news} new commits of upstream's {self.theirs} into {self.base}. "
-            "omarchy-fork-maintenance merges this PR once its checks pass."
+            "omaintain merges this PR once its checks pass."
         )
         if draft:
             body += " They conflict with the fork's own changes: an agent resolves them and pushes its merge onto this branch."

@@ -92,11 +92,11 @@ class CopiesCase(SettingsCase):
         return sync_step(self, list(slugs or ["me/app"]))
 
     def record(self, path):
-        entry = json.loads((self.base / "state/omarchy-fork-maintenance/copies.json").read_text())["forks"]["me/app"]
+        entry = json.loads((self.base / "state/omaintain/copies.json").read_text())["forks"]["me/app"]
         return next(c for c in entry["copies"] if c["path"] == str(path))
 
     def log(self):
-        return (self.base / "state/omarchy-fork-maintenance/updates.log").read_text()
+        return (self.base / "state/omaintain/updates.log").read_text()
 
 
 def sync_step(case, slugs):

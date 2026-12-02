@@ -55,7 +55,7 @@ class Notes(unittest.TestCase):
             env = {**os.environ, "XDG_STATE_HOME": state}
             procs = [subprocess.Popen([sys.executable, "-I", "-c", code, str(ROOT), str(n)], env=env) for n in range(6)]
             self.assertEqual([p.wait() for p in procs], [0] * 6)
-            notes = json.loads((Path(state) / "omarchy-fork-maintenance/sync-branches.json").read_text())
+            notes = json.loads((Path(state) / "omaintain/sync-branches.json").read_text())
             self.assertEqual(len(notes), 6 * 40)
 
 
@@ -156,7 +156,7 @@ class PullRequest(StatusCase):
 
     def test_a_head_this_machine_never_saw_gets_its_grace_period_from_the_first_status_read(self):
         head = self.open_sync_pr()
-        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        (self.base / "state/omaintain/sync-branches.json").unlink()
         self.gh.required = ["CI"]
         self.gh.runs[head] = []
         self.assertEqual(self.fork()["pr"]["checks"], "pending")
@@ -165,7 +165,7 @@ class PullRequest(StatusCase):
 
     def test_a_new_head_on_a_fork_that_already_has_a_note_gets_its_grace_period_from_the_first_read(self):
         head = self.open_sync_pr()
-        notes = self.base / "state/omarchy-fork-maintenance/sync-branches.json"
+        notes = self.base / "state/omaintain/sync-branches.json"
         notes.write_text(json.dumps({"me/app": {"sha": "an-older-head", "at": self.clock.isoformat()}}))
         before = notes.read_text()
         self.gh.required = ["CI"]
@@ -177,7 +177,7 @@ class PullRequest(StatusCase):
 
     def test_a_check_running_on_the_first_read_does_not_hide_when_the_head_was_first_seen(self):
         head = self.open_sync_pr()
-        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        (self.base / "state/omaintain/sync-branches.json").unlink()
         self.gh.required = ["CI", "lint"]
         self.gh.runs[head] = ["in_progress null CI"]
         self.assertEqual(self.fork()["pr"]["checks"], "pending")
@@ -189,7 +189,7 @@ class PullRequest(StatusCase):
         head = self.open_sync_pr()
         self.gh.required = ["CI"]
         self.gh.runs[head] = []
-        (self.base / "state/omarchy-fork-maintenance/sync-branches.json").unlink()
+        (self.base / "state/omaintain/sync-branches.json").unlink()
         self.assertEqual(self.fork()["pr"]["checks"], "pending")  # the read saw it first, now
         pushed = self.clock - datetime.timedelta(days=2)
         seen.note("me/app", head, pushed)  # a run noted it as pushed two days ago
@@ -218,7 +218,7 @@ class PullRequest(StatusCase):
 
     def test_asking_github_does_not_note_when_the_branch_was_pushed(self):
         self.open_sync_pr()
-        notes = self.base / "state/omarchy-fork-maintenance/sync-branches.json"
+        notes = self.base / "state/omaintain/sync-branches.json"
         before = notes.read_text()
         self.clock = self.clock.replace(year=2030)
         self.fork()

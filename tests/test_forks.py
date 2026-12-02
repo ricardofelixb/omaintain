@@ -69,7 +69,7 @@ class Forks(unittest.TestCase):
         return json.loads(self.out.getvalue())
 
     def config_file(self):
-        return self.base / "config/omarchy-fork-maintenance/config.json"
+        return self.base / "config/omaintain/config.json"
 
     # -- the list
 

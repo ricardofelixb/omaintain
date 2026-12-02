@@ -9,8 +9,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "ricardofelixb.fork-maintenance"
-  ipcTarget: "ricardofelixb.fork-maintenance"
+  moduleName: "ricardofelixb.omaintain"
+  ipcTarget: "ricardofelixb.omaintain"
   manageIpc: false
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
@@ -304,7 +304,7 @@ Panel {
     active: forks.badgeCount > 0
     dimmed: forks.enabledCount === 0
     fixedWidth: vertical ? -1 : Math.ceil(buttonContent.implicitWidth + scaledHorizontalMargin * 2)
-    tooltipText: "Fork maintenance: " + Model.summary(forks.status, forks.forks)
+    tooltipText: "Omaintain: " + Model.summary(forks.status, forks.forks)
       + (forks.badgeCount > 0 ? " · " + forks.badgeCount + " need you" : "")
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton || buttonCode === Qt.MiddleButton) forks.refresh(true)
@@ -452,7 +452,7 @@ Panel {
 
             PanelHero {
               width: parent.width
-              title: "Fork maintenance"
+              title: "Omaintain"
               meta: Model.summary(forks.status, forks.forks)
               foreground: root.foreground
               fontFamily: root.fontFamily

@@ -250,7 +250,7 @@ class Prompts(unittest.TestCase):
             self.assertIn(fact, text)
         self.assertIn(Path(ROOT / "prompts/review.md").read_text().strip(), text)
         self.assertNotIn("docs/fork.md", text.split("# Review the merge")[0])
-        self.assertIn(f"- Merge report: `{ROOT / 'omarchy-fork-maintenance'} merge-report`", text.split("# Review the merge")[0])
+        self.assertIn(f"- Merge report: `{ROOT / 'omaintain'} merge-report`", text.split("# Review the merge")[0])
         self.assertIn("First run the merge report command named in the facts above", text.split("# Review the merge")[1])
 
     def test_the_conventions_check_only_when_on(self):
@@ -261,7 +261,7 @@ class Prompts(unittest.TestCase):
     def test_the_review_override_is_used_and_reset(self):
         self.assertEqual(agents.instructions_in_use(review=True)[0], "shipped")
         path = agents.edit_instructions(review=True)
-        self.assertEqual(Path(path), self.base / "config/omarchy-fork-maintenance/review.md")
+        self.assertEqual(Path(path), self.base / "config/omaintain/review.md")
         Path(path).write_text("Review it my way.\n")
         self.assertEqual(agents.instructions(review=True), "Review it my way.\n")
         self.assertIn("Review it my way.", self.facts_of())

@@ -291,7 +291,7 @@ class SyncCase(unittest.TestCase):
         return sync.run_forks(list(slugs), dry, self.said.append, force=now, verbose=verbose)
 
     def report_path(self):
-        return self.base / "state/omarchy-fork-maintenance/status.json"
+        return self.base / "state/omaintain/status.json"
 
     def report(self):
         return json.loads(self.report_path().read_text())
@@ -300,7 +300,7 @@ class SyncCase(unittest.TestCase):
         return [c for c in self.gh.calls if c[:2] == ("pr", "create")]
 
     def work_dirs(self):
-        work = self.base / "state/omarchy-fork-maintenance/work"
+        work = self.base / "state/omaintain/work"
         return list(work.iterdir()) if work.exists() else []
 
     def merge_parents(self, branch):

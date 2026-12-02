@@ -23,7 +23,7 @@ if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then
   panel="$imports/panel"
   mkdir -p "$panel/config" "$panel/state"
   cp "$plugin_dir/Service.qml" "$plugin_dir/Model.js" "$test_dir/panel/shell.qml" "$panel/"
-  cp "$test_dir/panel/helper" "$panel/omarchy-fork-maintenance"
+  cp "$test_dir/panel/helper" "$panel/omaintain"
   : >"$panel/calls"
   said="$(XDG_CONFIG_HOME="$panel/config" XDG_STATE_HOME="$panel/state" PANEL_TEST_CALLS="$panel/calls" \
     QML_XHR_ALLOW_FILE_READ=1 QML_XHR_ALLOW_FILE_WRITE=1 timeout 60 quickshell -p "$panel" 2>&1 | grep -o 'panel: .*' || true)"

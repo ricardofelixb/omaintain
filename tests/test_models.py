@@ -136,6 +136,24 @@ class Parsers(unittest.TestCase):
         self.assertEqual(agents.parse("codex", '{"models": "changed"}'), [])
         self.assertEqual(agents.parse("codex", "not json"), [])
 
+    def test_claude_models_come_from_the_initialize_answer_without_the_default(self):
+        found = agents.parse("claude", self.read("claude-initialize.jsonl"))  # the first line of the output is no answer
+        self.assertEqual([m["id"] for m in found], ["opus", "claude-fable-5-2[1m]", "sonnet", "haiku"])
+        self.assertEqual(found[1], {"id": "claude-fable-5-2[1m]", "name": "Fable", "efforts": FIVE})
+        signed_out = agents.parse("claude", self.read("claude-initialize-signed-out.jsonl"))
+        self.assertEqual([m["id"] for m in signed_out], ["opus", "fable", "sonnet", "haiku"])
+
+    def test_a_login_shell_banner_around_the_claude_answer_is_skipped(self):
+        answer = self.read("claude-initialize.jsonl")
+        plain = [m["id"] for m in agents.parse("claude", answer)]
+        for noise in ("Welcome to host\n", "[1, 2]\n", '"text"\n', "{\n", '{"type": 3}\n'):
+            self.assertEqual([m["id"] for m in agents.parse("claude", noise + answer + "bye\n")], plain, noise)
+
+    def test_claude_answers_that_are_not_a_model_list_name_no_model(self):
+        failed = '{"type": "control_response", "response": {"subtype": "error", "request_id": "x", "error": "no"}}'
+        for text in ("", "not json", failed, '{"type": "control_response", "response": {"subtype": "success", "response": {"models": 3}}}'):
+            self.assertEqual(agents.parse("claude", text), [], text)
+
     def test_agy_tabs_skip_the_fetching_line(self):
         found = agents.parse("agy", self.read("agy-models.txt"))
         self.assertEqual(found[0], {"id": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)", "efforts": None})
@@ -181,10 +199,35 @@ class Listing(unittest.TestCase):
         with mock.patch.object(agents.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 20)):
             self.assertEqual(agents.models("agy")["listed"], False)
 
-    def test_claude_has_no_listing_but_suggestions(self):
+    def claude(self, script):
+        """A `claude` that wants the initialize request on its stdin and the stream-json flags, and runs `script`."""
+        self.tool("claude", f"""case "$*" in *"--input-format stream-json"*"--strict-mcp-config"*'"disableAllHooks":true'*) ;; *) exit 64 ;; esac
+read -r line; case "$line" in *'"subtype":"initialize"'*) ;; *) exit 65 ;; esac
+{script}
+""")
+
+    def test_claude_is_listed_by_asking_it_to_initialize(self):
+        self.claude(f'cat {shlex.quote(str(FIXTURES / "claude-initialize.jsonl"))}')
         answer = agents.models("claude")
-        self.assertEqual((answer["listed"], answer["models"], answer["efforts"]), (False, [], FIVE))
-        self.assertEqual(answer["suggestions"], ["fable", "opus", "sonnet"])
+        self.assertEqual((answer["listed"], answer["efforts"]), (True, FIVE))
+        self.assertEqual([m["id"] for m in answer["models"]], ["opus", "claude-fable-5-2[1m]", "sonnet", "haiku"])
+
+    def test_claude_signed_out_is_listed_too(self):
+        self.claude(f'cat {shlex.quote(str(FIXTURES / "claude-initialize-signed-out.jsonl"))}')
+        self.assertEqual([m["id"] for m in agents.models("claude")["models"]], ["opus", "fable", "sonnet", "haiku"])
+
+    def test_claude_missing_failing_or_silent_falls_back_to_the_shortcuts(self):
+        def typed():
+            answer = agents.models("claude")
+            self.assertEqual((answer["listed"], answer["models"], answer["efforts"]), (False, [], FIVE))
+            self.assertEqual(answer["suggestions"], ["fable", "opus", "sonnet"])
+        typed()  # not installed
+        self.claude("echo boom >&2; exit 3")
+        typed()
+        self.claude("exit 0")  # lists nothing
+        typed()
+        with mock.patch.object(agents.subprocess, "run", side_effect=subprocess.TimeoutExpired("claude", 20)):
+            typed()
 
 
 class Commands(test_agents.Choice):
@@ -241,6 +284,17 @@ class Commands(test_agents.Choice):
             self.assertEqual(self.held()["agent"], {"preset": "codex", "model": "small"})
             self.assertEqual(self.main("set-agent", "--effort", "high"), 2)
             self.assertEqual(self.main("set-agent", "--effort", "medium"), 0, self.err)
+
+    def test_a_claude_model_without_the_effort_resets_it_and_refuses_it(self):
+        listed = [{"id": "opus", "name": "Opus", "efforts": FIVE}, {"id": "claude-opus-4-6", "name": "Opus 4.6", "efforts": ["low", "medium", "high", "max"]}]
+        with mock.patch.object(agents, "listed_models", lambda preset: listed):
+            self.assertEqual(self.main("set-agent", "claude", "--model", "opus", "--effort", "xhigh"), 0, self.err)
+            self.assertEqual(self.main("set-agent", "--model", "claude-opus-4-6"), 0, self.err)
+            self.assertEqual(self.held()["agent"], {"preset": "claude", "model": "claude-opus-4-6"})
+            self.assertEqual(self.main("set-agent", "--effort", "xhigh"), 2)
+            self.assertEqual(self.main("set-agent", "--effort", "max"), 0, self.err)
+            self.assertEqual(self.main("set-agent", "--model", "typed-by-hand"), 0, self.err)  # not listed: the fixed levels
+            self.assertEqual(self.held()["agent"], {"preset": "claude", "model": "typed-by-hand", "effort": "max"})
 
     def test_custom_model_and_effort_are_typed(self):
         cmd = "my-job {prompt} {model} {effort}"

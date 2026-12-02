@@ -10,7 +10,7 @@ import tempfile
 import threading
 from typing import Any, Dict, Iterator, List, Optional
 
-NAME = "omarchy-fork-maintenance"
+NAME = "omaintain"
 VERSION = 1
 SETTINGS = {"sync": True, "merge": True, "agent": True}  # what the forks get, until the user says otherwise
 FORK_SWITCHES = {"tags": "tags", "local-checks": "localChecks"}  # a fork's own switches as `set` names them, off until turned on

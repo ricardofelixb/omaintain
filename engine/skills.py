@@ -1,4 +1,4 @@
-"""The fork-maintenance skill for the user's everyday agents: copied into the user-level skill folder of each AI harness
+"""The omaintain-forks skill for the user's everyday agents: copied into the user-level skill folder of each AI harness
 found on this machine while "Recommended fork conventions" is on, and taken back when it is turned off.
 
 Copies, not links: a link into the plugin's folder would dangle once the plugin is removed. A copy is the plugin's
@@ -29,7 +29,7 @@ from typing import Dict, Iterator, List, Optional
 
 from engine import config
 
-NAME = "fork-maintenance"
+NAME = "omaintain-forks"
 FOLDERS = {  # by preset id (agents.PRESETS), under the home folder
     "claude": ".claude/skills",  # code.claude.com/docs/en/skills, "personal" skills
     "codex": ".agents/skills",  # learn.chatgpt.com/docs/build-skills, the user location

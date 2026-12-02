@@ -39,7 +39,7 @@ REASONS = {
 ACTIVE = ("claimed", "resolving", "reviewing")  # the phases in which the loop still runs
 WATCHED = ACTIVE + ("clean",)  # the phases a step moves on; a clean one until its PR merges
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
-MARK = re.compile(r"<!-- omarchy-fork-maintenance review: (clean|needs-you) claim ([0-9a-f]{40})(?: ([0-9a-f]{40}))? -->")
+MARK = re.compile(r"<!-- omaintain review: (clean|needs-you) claim ([0-9a-f]{40})(?: ([0-9a-f]{40}))? -->")
 ENTRY = agents.ENTRY
 
 

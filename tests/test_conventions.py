@@ -1,4 +1,4 @@
-"""The "Recommended fork conventions" switch: the conflict prompt gains the fork-maintenance skill, and the skill is
+"""The "Recommended fork conventions" switch: the conflict prompt gains the omaintain-forks skill, and the skill is
 copied into the skill folder of each AI harness found on this machine, which turning the switch off takes back."""
 
 # pyright: basic
@@ -21,7 +21,7 @@ from engine import agents, config, github, schedule, skills, sync
 from support import ROOT, load_entry
 from test_sync import SyncCase
 
-SKILL = (ROOT / "skills/fork-maintenance/SKILL.md").read_text()
+SKILL = (ROOT / "skills/omaintain-forks/SKILL.md").read_text()
 BODY = SKILL.split("\n---\n", 1)[1].lstrip("\n")  # without its front matter
 UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
 FACTS = agents.Facts("me/app", "main", "main", "abc123", ["README"], "sync/upstream", 7, "/state/agents/me-app")
@@ -53,13 +53,13 @@ class Case(SyncCase):
         return code
 
     def held(self):
-        return json.loads((self.base / "config/omarchy-fork-maintenance/config.json").read_text())
+        return json.loads((self.base / "config/omaintain/config.json").read_text())
 
     def claimed_prompt(self):
         """What the agent of a conflict claimed now is told."""
         self.conflict()
         self.assertEqual(self.run_forks(), [])
-        return (self.base / "state/omarchy-fork-maintenance/agents/me-app.prompt.md").read_text()
+        return (self.base / "state/omaintain/agents/me-app.prompt.md").read_text()
 
 
 class Switch(Case):
@@ -95,7 +95,7 @@ class Switch(Case):
                 self.assertIs(json.loads(self.out)["conventions"], True)
 
     def test_a_config_that_cant_be_read_says_nothing_of_it(self):
-        (self.base / "config/omarchy-fork-maintenance/config.json").write_text("{")
+        (self.base / "config/omaintain/config.json").write_text("{")
         self.assertEqual(self.main("forks", "--json"), 0, self.err)
         self.assertEqual(json.loads(self.out)["state"], "error")
         self.assertNotIn("conventions", json.loads(self.out))  # not known is not off: no copy is taken back for it
@@ -128,7 +128,7 @@ class Switch(Case):
 
     def test_with_it_on_the_users_instructions_come_before_the_conventions(self):
         self.login_shell("claude")
-        override = self.base / "config/omarchy-fork-maintenance/fork-conflicts.md"
+        override = self.base / "config/omaintain/fork-conflicts.md"
         override.write_text("Run make check\n")
         self.assertEqual(self.main("set-conventions", "on"), 0, self.err)
         text = self.claimed_prompt()
@@ -136,7 +136,7 @@ class Switch(Case):
 
     def test_the_installed_copy_carries_the_skill_for_the_timers_runs(self):
         self.assertTrue(schedule.install_copy())
-        copy = self.base / ".local/share/omarchy-fork-maintenance/skills/fork-maintenance/SKILL.md"
+        copy = self.base / ".local/share/omaintain/skills/omaintain-forks/SKILL.md"
         self.assertEqual(copy.read_text(), SKILL)
 
 
@@ -145,12 +145,12 @@ class Installed(Case):
 
     def setUp(self):
         super().setUp()
-        self.claude = self.base / ".claude/skills/fork-maintenance"
-        self.shared = self.base / ".agents/skills/fork-maintenance"  # Codex, pi and Gemini CLI read this one
-        self.agy = self.base / ".gemini/config/skills/fork-maintenance"
+        self.claude = self.base / ".claude/skills/omaintain-forks"
+        self.shared = self.base / ".agents/skills/omaintain-forks"  # Codex, pi and Gemini CLI read this one
+        self.agy = self.base / ".gemini/config/skills/omaintain-forks"
 
     def record(self):
-        return json.loads((self.base / "state/omarchy-fork-maintenance/skills.json").read_text())
+        return json.loads((self.base / "state/omaintain/skills.json").read_text())
 
     def status(self):
         self.assertEqual(self.main("skills", "status", "--json"), 0, self.err)
@@ -167,9 +167,9 @@ class Installed(Case):
         self.assertEqual(self.main("skills", "remove"), 0, self.err)
         return self.out.splitlines()
 
-    def newer(self, text="---\nname: fork-maintenance\n---\n\n# A newer skill\n"):
+    def newer(self, text="---\nname: omaintain-forks\n---\n\n# A newer skill\n"):
         """The plugin was updated: the skill it ships says something else."""
-        folder = self.base / "newer/fork-maintenance"
+        folder = self.base / "newer/omaintain-forks"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "SKILL.md").write_text(text)
         patch = mock.patch.object(skills, "shipped", lambda: str(folder))
@@ -214,7 +214,7 @@ class Installed(Case):
         self.login_shell("pi")
         self.assertEqual(self.status(), [{"harness": "pi", "path": str(self.shared), "state": "absent"}])
         self.assertFalse((self.base / ".agents").exists())
-        self.assertFalse((self.base / "state/omarchy-fork-maintenance/skills.json").exists())
+        self.assertFalse((self.base / "state/omaintain/skills.json").exists())
         self.assertEqual(self.main("skills", "status"), 0, self.err)
         self.assertEqual(self.out, f"pi  absent  {self.shared}\n")
 
@@ -237,7 +237,7 @@ class Installed(Case):
 
     def test_your_own_link_is_unchanged_by_on_and_off(self):
         self.login_shell("codex")
-        own = self.base / "mine/fork-maintenance"
+        own = self.base / "mine/omaintain-forks"
         own.mkdir(parents=True)
         (own / "SKILL.md").write_text("my own conventions\n")
         self.shared.parent.mkdir(parents=True)
@@ -318,7 +318,7 @@ class Installed(Case):
         elsewhere = self.linked_away(self.claude.parent)  # behind the link, the very copy the record holds
         self.assertEqual(self.states(), {"Claude Code": "edited"})
         self.assertEqual(self.remove(), [f"reached through a link, left as is: {self.claude}"])
-        self.assertEqual((elsewhere / "fork-maintenance/SKILL.md").read_text(), SKILL)
+        self.assertEqual((elsewhere / "omaintain-forks/SKILL.md").read_text(), SKILL)
         self.assertEqual(self.record()["copies"], [])
         self.assertEqual(self.states(), {"Claude Code": "yours"})
 
@@ -328,7 +328,7 @@ class Installed(Case):
         elsewhere = self.linked_away(self.base / ".claude")  # a link anywhere on the way counts
         self.newer()
         self.assertEqual(self.install(), [f"reached through a link, left as is: {self.claude}"])
-        self.assertEqual((elsewhere / "skills/fork-maintenance/SKILL.md").read_text(), SKILL)
+        self.assertEqual((elsewhere / "skills/omaintain-forks/SKILL.md").read_text(), SKILL)
 
     def test_nothing_is_installed_through_a_link(self):
         self.login_shell("claude", "pi")
@@ -350,12 +350,12 @@ class Installed(Case):
         self.assertEqual(self.install(), [f"yours, left as is: {self.claude}"])
         self.assertEqual(self.states(), {"Claude Code": "yours"})
         self.assertEqual(self.remove(), [])
-        self.assertEqual((elsewhere / "fork-maintenance/SKILL.md").read_text(), SKILL)
+        self.assertEqual((elsewhere / "omaintain-forks/SKILL.md").read_text(), SKILL)
 
     def test_a_folder_swapped_for_a_link_while_a_copy_is_removed_loses_nothing_behind_the_link(self):
         self.login_shell("claude")
         self.install()
-        other = self.base / "other/fork-maintenance"
+        other = self.base / "other/omaintain-forks"
         other.mkdir(parents=True)
         (other / "SKILL.md").write_text(SKILL)  # the very words the record holds
         digest = skills.digest
@@ -390,7 +390,7 @@ class Installed(Case):
         with self.saved_once_checked():
             self.assertEqual(self.remove(), [f"edited, left as is: {self.claude}"])
         self.assertEqual((self.claude / "SKILL.md").read_text(), "my edit\n")
-        self.assertEqual(os.listdir(self.claude.parent), ["fork-maintenance"])
+        self.assertEqual(os.listdir(self.claude.parent), ["omaintain-forks"])
         self.assertEqual(self.record()["copies"], [])
 
     def test_a_copy_saved_while_it_is_updated_is_kept(self):
@@ -400,7 +400,7 @@ class Installed(Case):
         with self.saved_once_checked():
             self.assertEqual(self.install(), [f"edited, left as is: {self.claude}"])
         self.assertEqual((self.claude / "SKILL.md").read_text(), "my edit\n")
-        self.assertEqual(os.listdir(self.claude.parent), ["fork-maintenance"])
+        self.assertEqual(os.listdir(self.claude.parent), ["omaintain-forks"])
         self.assertEqual(self.states(), {"Claude Code": "edited"})
 
     def test_a_copy_saved_while_it_is_removed_is_kept_aside_when_its_place_is_taken(self):
@@ -420,7 +420,7 @@ class Installed(Case):
 
         with mock.patch.object(skills, "digest", saving_then_taking_its_place):
             self.assertEqual(self.main("skills", "remove"), 1)
-        (kept,) = [name for name in os.listdir(self.claude.parent) if name != "fork-maintenance"]
+        (kept,) = [name for name in os.listdir(self.claude.parent) if name != "omaintain-forks"]
         self.assertIn(f"it is kept as {self.claude.parent / kept}", self.err)
         self.assertEqual((self.claude.parent / kept / "SKILL.md").read_text(), "my edit\n")
         self.assertEqual((self.claude / "SKILL.md").read_text(), "another\n")
@@ -468,12 +468,12 @@ class Installed(Case):
     def test_a_record_naming_a_folder_that_is_no_skill_folder_removes_nothing_there(self):
         self.login_shell("claude")
         self.install()
-        elsewhere = self.base / "Documents/fork-maintenance"
+        elsewhere = self.base / "Documents/omaintain-forks"
         elsewhere.mkdir(parents=True)
         (elsewhere / "SKILL.md").write_text(SKILL)
         held = self.record()
         held["copies"].append({"path": str(elsewhere), "sha256": held["copies"][0]["sha256"]})
-        (self.base / "state/omarchy-fork-maintenance/skills.json").write_text(json.dumps(held))
+        (self.base / "state/omaintain/skills.json").write_text(json.dumps(held))
         self.newer()
         self.assertEqual(self.install(), [f"updated {self.claude}"])
         self.assertEqual((elsewhere / "SKILL.md").read_text(), SKILL)
@@ -483,7 +483,7 @@ class Installed(Case):
     def test_a_record_that_cant_be_read_owns_nothing(self):
         self.login_shell("claude")
         self.install()
-        (self.base / "state/omarchy-fork-maintenance/skills.json").write_text("{not json")
+        (self.base / "state/omaintain/skills.json").write_text("{not json")
         self.assertEqual(self.states(), {"Claude Code": "yours"})
         self.assertEqual(self.remove(), [])
         self.assertTrue((self.claude / "SKILL.md").exists())
@@ -491,11 +491,11 @@ class Installed(Case):
     def test_the_home_folder_can_be_another(self):
         home = self.base / "elsewhere"
         found = [{"id": "pi", "name": "pi", "path": "/usr/bin/pi"}]
-        self.assertEqual(skills.install(found, str(home)), [f"installed {home / '.agents/skills/fork-maintenance'}"])
-        row = {"harness": "pi", "path": str(home / ".agents/skills/fork-maintenance"), "state": "installed"}
+        self.assertEqual(skills.install(found, str(home)), [f"installed {home / '.agents/skills/omaintain-forks'}"])
+        row = {"harness": "pi", "path": str(home / ".agents/skills/omaintain-forks"), "state": "installed"}
         self.assertEqual(skills.status(found, str(home)), [row])
         self.assertEqual(skills.status(found), [{**row, "path": str(self.shared), "state": "absent"}])
-        self.assertEqual(skills.remove(str(home)), [f"removed {home / '.agents/skills/fork-maintenance'}"])
+        self.assertEqual(skills.remove(str(home)), [f"removed {home / '.agents/skills/omaintain-forks'}"])
 
     def test_the_sha_is_of_the_copys_names_and_bytes(self):
         self.login_shell("claude")
@@ -522,13 +522,13 @@ class Remote(test_runner.RunnerCase):
         self.out, self.err = io.StringIO(), io.StringIO()
 
     def test_the_engine_copied_to_a_runner_carries_the_skill(self):
-        copy = self.vps / ".local/share/omarchy-fork-maintenance/skills/fork-maintenance/SKILL.md"
+        copy = self.vps / ".local/share/omaintain/skills/omaintain-forks/SKILL.md"
         self.assertEqual(copy.read_text(), SKILL)
 
     def test_set_conventions_goes_to_the_runner(self):
         self.assertEqual(self.main("set-conventions", "on"), 0, self.err.getvalue())
         self.assertEqual(json.loads(self.out.getvalue()), {"conventions": True})
-        held = json.loads((self.vps / ".config/omarchy-fork-maintenance/config.json").read_text())
+        held = json.loads((self.vps / ".config/omaintain/config.json").read_text())
         self.assertIs(held["conventions"], True)
         self.assertNotIn("conventions", config.load())  # this machine's config is untouched
         self.assertEqual(len(self.ssh_calls), 1)
@@ -538,7 +538,7 @@ class Remote(test_runner.RunnerCase):
         with mock.patch.object(agents, "installed", lambda: found):
             self.assertEqual(self.main("skills", "install"), 0, self.err.getvalue())
             self.assertEqual(self.main("skills", "remove"), 0, self.err.getvalue())
-        mine = self.desk / ".claude/skills/fork-maintenance"
+        mine = self.desk / ".claude/skills/omaintain-forks"
         self.assertEqual(self.out.getvalue(), f"installed {mine}\nremoved {mine}\n")
         self.assertEqual(self.ssh_calls, [])
         self.assertFalse((self.vps / ".claude").exists())
