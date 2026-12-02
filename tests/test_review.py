@@ -137,7 +137,8 @@ class Step(unittest.TestCase):
     def test_a_resolver_that_answers_findings_blocked_or_broken_needs_the_user(self):
         state = self.answered()
         for said in (seen(head=PUSH1, log="BLOCKED: X is the owner's call\n"), seen(head=PUSH1, reply="BLOCKED: X is the owner's call"),
-                     seen(head=PUSH1, code=1), seen(head=PUSH1, code=None)):  # fmt: skip
+                     seen(head=PUSH1, code=1), seen(head=PUSH1, code=None), seen(head=PUSH1), seen(head=PUSH1, reply=" \n"),
+                     seen(head=PUSH1, reply="x" * review.FINDINGS_MAX + "\nBLOCKED: requires human decision")):  # fmt: skip
             done, actions = review.step(state, said, T0 + 3 * HOUR)
             self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
         self.assertEqual(review.words(done), "the agent stopped without pushing")

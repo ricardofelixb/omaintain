@@ -230,8 +230,18 @@ class Merging(ChecksCase):
 
 class TimedOut(ChecksCase):
     def test_a_check_over_its_time_limit_is_stopped_with_all_it_started_and_fails(self):
+        self.times_out("sleep 300 & echo $! > {started}; wait")
+
+    def test_what_a_timed_out_check_started_in_a_session_of_its_own_is_stopped_too(self):
+        self.times_out("setsid sleep 300 & echo $! > {started}; wait")
+
+    def test_what_a_timed_out_check_left_to_init_is_stopped_too(self):
+        self.times_out("(setsid sleep 300 & echo $! > {started}); sleep 300")
+
+    def times_out(self, command):
+        """A check whose command starts a `sleep` that writes its pid to {started}, over the limit."""
         started = self.base / "started"
-        config.set_check_command("me/app", f"sleep 300 & echo $! > {started}; wait")
+        config.set_check_command("me/app", command.format(started=started))
         head = self.open_sync_pr()
         self.addCleanup(subprocess.run, ["pkill", "-KILL", "-g", str(self.children[0].pid)], check=False)  # when it fails
         for _ in range(200):
@@ -239,6 +249,7 @@ class TimedOut(ChecksCase):
                 break
             time.sleep(0.05)
         sleeper = int(started.read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(sleeper)], check=False, stderr=subprocess.DEVNULL)
         with mock.patch.object(checks, "LIMIT", 0):
             self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
         self.children[0].wait(10)  # the check's shell, and the sleep it started in the background
