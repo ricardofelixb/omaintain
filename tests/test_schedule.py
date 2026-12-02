@@ -274,6 +274,20 @@ class Schedule(SyncCase):
         self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
         self.assertEqual(sorted(p.name for p in self.copy.parent.iterdir()), ["omaintain"])
 
+    def test_an_older_installer_moving_the_engine_aside_first_does_not_fail_the_install(self):
+        self.seeded_copy()
+        real, moved = os.rename, []
+
+        def rename(src, dst, *args, **kwargs):
+            if str(src) == str(self.copy) and not moved:  # the older one moved it just before ours could
+                moved.append(real(src, f"{src}.older"))
+            return real(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", rename):
+            self.assertTrue(schedule.install_copy())
+        self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
+        self.assertEqual(sorted(p.name for p in self.copy.parent.iterdir()), ["omaintain", "omaintain.older"])
+
     def test_a_swap_that_fails_leaves_the_engine_that_was_installed(self):
         self.seeded_copy()
         real = os.rename

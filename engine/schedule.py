@@ -145,8 +145,12 @@ def install_copy() -> bool:
             # takes no lock, can slip its own copy in between: then the target is there again, and it is moved aside too.
             for attempt in range(SWAP_TRIES):
                 if os.path.exists(target):
-                    asides.append(f"{staging}.old{attempt}")
-                    os.rename(target, asides[-1])
+                    aside = f"{staging}.old{attempt}"
+                    try:
+                        os.rename(target, aside)
+                        asides.append(aside)  # recorded once it exists: an older installer may have moved it first
+                    except FileNotFoundError:
+                        pass
                 try:
                     os.rename(staging, target)
                     staging = ""
