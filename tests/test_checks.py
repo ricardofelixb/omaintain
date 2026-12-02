@@ -254,6 +254,16 @@ class TimedOut(ChecksCase):
         self.assertEqual((self.posted(head), len(self.children)), (["pending", "failure"], 1))
 
 
+    def test_a_check_in_a_unit_is_stopped_by_its_unit_whatever_its_name(self):
+        done, log = self.held("a" * 40, ".done"), self.held("a" * 40, ".log")
+        checks.save("me/app", {"unit": "old-name-checks-1", "sha": "a" * 40, "command": "true", "done": str(done), "log": str(log), "at": 0})
+        (self.held("a" * 40, ".run") / "checkout").mkdir(parents=True)
+        with mock.patch.object(checks.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran:
+            self.assertEqual(checks.state("me/app", "a" * 40, "true"), "failed")
+        stopped = [call.args[0] for call in ran.call_args_list if call.args[0][2] != "is-active"]
+        self.assertEqual(stopped, [["systemctl", "--user", "kill", "--signal=SIGKILL", "old-name-checks-1"], ["systemctl", "--user", "stop", "old-name-checks-1"]])
+        self.assertEqual((done.read_text(), self.held("a" * 40, ".run").exists()), ("124\n", False))
+
 class Staleness(ChecksCase):
     def test_an_open_pr_takes_upstreams_news_before_its_checks_start(self):
         config.set_check_command("me/app", "exit 1")

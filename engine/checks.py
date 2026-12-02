@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import shlex
+import signal
 import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -15,6 +16,8 @@ from engine import agents, config, github, review
 
 CONTEXT = f"{config.NAME}/local-checks"  # the commit status a result is posted to GitHub as
 POSTED = {"running": "pending", "passed": "success", "failed": "failure"}
+LIMIT = 60 * 60  # seconds a check runs before it is stopped, and failed
+TIMED_OUT = 124  # the exit code a stopped check is left with, as timeout(1) has
 
 
 def folder(slug: str) -> str:
@@ -38,11 +41,15 @@ def record(slug: str, sha: str) -> Dict[str, Any]:
 
 def state(slug: str, sha: str, command: str) -> str:
     """'running', 'passed' or 'failed'; '' for a commit to check: it has no check, or its check ended without an exit
-    code (killed, or the runner went down), or ran another command than the fork's now."""
+    code (killed, or the runner went down), or ran another command than the fork's now. One that runs over the limit
+    is stopped here, and failed."""
     held = record(slug, sha)
     if not held:
         return ""
     done, code = review.finished(held)
+    if not done and isinstance(held.get("at"), (int, float)) and time.time() - held["at"] >= LIMIT:
+        stop(slug, held)
+        done, code = True, TIMED_OUT
     if not done:
         return "running"
     if code is None or held.get("command") != command:
@@ -66,6 +73,23 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
     found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"))
     save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time()})
+
+
+def stop(slug: str, held: Dict[str, Any]) -> None:
+    """A check that ran over the limit, stopped with everything it started: its unit, else the session it was started
+    in; then ended as one that failed, its log saying why, and its folder gone as when a check ends."""
+    if held.get("unit"):
+        for verb in (("kill", "--signal=SIGKILL"), ("stop",)):  # the unit's processes, whatever group each is in
+            with contextlib.suppress(OSError):
+                subprocess.run(["systemctl", "--user", *verb, str(held["unit"])], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif isinstance(held.get("pid"), int):
+        with contextlib.suppress(OSError):
+            os.killpg(held["pid"], signal.SIGKILL)  # it leads its own session: its group is all it started
+    with contextlib.suppress(OSError), open(str(held.get("log") or os.devnull), "a") as log:
+        log.write(f"\ntimed out after {LIMIT // 60} min: stopped\n")
+    agents.write_private(str(held["done"]), f"{TIMED_OUT}\n")
+    agents.remove(named(slug, held["sha"], ".run"))
+    save(slug, {**held, "timedOut": True})
 
 
 def save(slug: str, held: Dict[str, Any]) -> None:
@@ -102,12 +126,14 @@ def report(slug: str) -> List[str]:
 
 
 def latest(slug: str, command: str) -> Optional[Dict[str, str]]:
-    """The fork's newest check, for the panel: its commit, state and log; None when it has none."""
+    """The fork's newest check, for the panel: its commit, state, log and whether it timed out; None when it has none."""
     held = records(slug)
     if not held:
         return None
     last = max(held, key=lambda one: one["at"])
-    return {"sha": last["sha"], "state": state(slug, last["sha"], command), "log": str(last.get("log") or "")}
+    found = state(slug, last["sha"], command)  # which may stop it: what it holds is read after
+    timed_out = found == "failed" and record(slug, last["sha"]).get("timedOut") is True
+    return {"sha": last["sha"], "state": found, "log": str(last.get("log") or ""), "timedOut": timed_out}
 
 
 def prune(slug: str, keep: float = agents.KEPT) -> None:

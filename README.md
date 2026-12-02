@@ -372,9 +372,10 @@ The check command runs on the runner, through your login shell, at the root of a
 temp folder of its own; both are removed when it ends. Exit 0 is a pass. It can be a chain, such as
 `npm ci && npm run build && npm test`; a command that needs `CI` set exports it itself. It runs in the background, in
 its own systemd unit, so a suite that takes half an hour holds up nothing: a run starts it and a later run reads its
-result. Each commit is checked once; Sync now runs a failed one again, and so does a changed command. The fork's row
-shows the newest check as running, passed or failed, with its log, which is kept for a week in
-`$XDG_STATE_HOME/omaintain/checks/`.
+result. A check still running after 60 minutes is stopped, with everything it started, and fails; its log ends with
+`timed out after 60 min: stopped`. Each commit is checked once; Sync now runs a failed one again, and so does a changed
+command. The fork's status line says `checking <sha>` while one runs; a failed or timed-out one shows under it with
+its log, which is kept for a week in `$XDG_STATE_HOME/omaintain/checks/`.
 
 - The sync PR merges once the command passed on its head, and the default branch is tagged once it passed there.
 - Each result is posted to GitHub as a commit status named `omaintain/local-checks`, which needs no
@@ -430,7 +431,8 @@ its checks can't be read, and the `failed` names), `lastRun` and `needsYou` (a l
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
 6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and `lastLog` (the kept log
 of a loop that is over, or `""`). Each also has its own `tags`, `localChecks` and `checkCommand`, and `check` (`null`, or the `sha`,
-`state` and `log` of its newest local check; `state` is `running`, `passed`, `failed`, or `""` for one to run again). A fork waiting
+`state`, `log` and `timedOut` of its newest local check; `state` is `running`, `passed`, `failed`, or `""` for one to run
+again). A fork waiting
 for an agent has `waiting: true` in its `agent` or `review` object. Top-level fields include `needsYouTotal` over all
 forks, `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), `schedule` (`every`, `weekday`, `hour`),
 `settings` (`sync`, `merge`, `agent`, for all forks), and `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
