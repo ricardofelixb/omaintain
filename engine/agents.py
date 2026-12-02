@@ -183,6 +183,29 @@ def label(preset_: Preset) -> str:
     return f"{preset_.name} ({preset_.model or 'default model'}, {preset_.effort or 'default effort'})"
 
 
+QUOTAS = (  # each harness's words for its usage limit, as of 2026-12, with when it resets: at a time, or in a while
+    ("Claude", re.compile(r"\blimit\b.*?[·∙•]\s*resets (?:at )?(?P<at>[^\n(|·]+?)\s*(?:[(|·]|$)|Claude AI usage limit reached", re.I | re.M)),
+    ("Codex", re.compile(r"You've hit your usage limit\b(?:.*?try again (?:at (?P<at>[^\n|]+?)|in (?P<in>[^\n|]+?))\.?\s*$)?", re.I | re.M)),
+    ("Gemini", re.compile(
+        r"(?:exhausted your (?:daily )?(?:quota|capacity)|quota exceeded|RESOURCE_EXHAUSTED)(?:.*?reset (?:after|in) (?P<in>[0-9hms]+))?",
+        re.I | re.M,
+    )),
+)  # fmt: skip
+
+
+def quota(log: str, lines: int = 10) -> str:
+    """"Claude hit its usage limit, resets 9:10pm" when the last lines of a failed run's log are its harness saying
+    it is out of usage, else "". Older lines are left: the agent may have read such words in a file."""
+    end = "\n".join([line for line in log.splitlines() if line.strip()][-lines:])
+    for name, pattern in QUOTAS:
+        found = pattern.search(end)
+        if found:
+            said = found.groupdict()
+            when = said.get("at") or ("in " + said["in"] if said.get("in") else "")
+            return f"{name} hit its usage limit" + (f", resets {when.strip()}" if 0 < len(when) <= 40 else "")
+    return ""
+
+
 def heading(what: str, preset_: Preset) -> str:
     """The line a section of a run's log starts with, naming the step, the agent and the time."""
     return f"===== {what} · {label(preset_)} · {time.strftime('%Y-%m-%d %H:%M:%S')} ====="

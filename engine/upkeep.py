@@ -199,10 +199,9 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         return settle(state, seen)
     if seen.get("error"):
         reason = seen["error"]
-    elif seen.get("code") != 0:
-        code = seen.get("code")
+    elif seen.get("code") != 0:  # one sentence: the run's log, which the panel opens, has the rest
         who = {"reviewing": "the reviewer", "fixing-ci": "the CI agent"}.get(phase, "the agent")
-        reason = f"{who} {'exited ' + str(code) if code is not None else 'stopped without an exit code'}: {brief(seen.get('log') or '')}"
+        reason = agents.quota(seen.get("log") or "") or f"{who} stopped with an error"
     elif phase == "fixing-ci":  # what it changed is pushed; nothing changed is a flaky check, which gets its rerun
         state.update(phase="checks", reason="")
         return state, [{"do": "push" if seen.get("changed") else "rerun"}]
