@@ -583,7 +583,7 @@ class Sweep(Remote):
         config.set_upkeep_enabled(SLUG, False)
         self.make(key="my.org-app")  # the files of a repo switched off
         upkeep.sweep(T0)
-        self.assertEqual(self.names(), ["my-org.app.json"])
+        self.assertEqual(self.names(), ["my-org.app.json", "my-org.app.lock"])  # the lock the sweep took
 
     def test_the_clone_of_a_repo_named_like_another_repos_file_is_its_own(self):
         config.set_upkeep_enabled("me/app.json", True)

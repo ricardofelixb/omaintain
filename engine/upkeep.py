@@ -1,5 +1,5 @@
-"""Upkeep of the user's own repos: on each scheduled day an agent simplifies the next folder in turn, in a fresh clone,
-and the engine commits what it changed. A reviewer, the same agent, reads the change; its findings go back to the agent
+"""Upkeep of the repos the user can push to: on each scheduled day an agent simplifies the next folder in turn, in a
+fresh clone, and the engine commits what it changed. A reviewer, the same agent, reads the change; its findings go back to the agent
 until the review is clean, then the engine pushes a branch and opens the PR. The loop stops for the user after
 MAX_LAUNCHES agent starts. The agent and the reviewer only edit files, and the reviewer not even that.
 
@@ -234,9 +234,15 @@ def upkeep_dir() -> str:
     return os.path.join(config.state_dir(), "upkeep")
 
 
+def stem(slug: str) -> str:
+    """The repo's name in the upkeep folder, <owner>.<name>: GitHub allows no dot in an owner, so no two repos share it,
+    as `my-org/app` and `my/org-app` would share <owner>-<name>. A stem is its own stem."""
+    return slug.replace("/", ".")
+
+
 def named(slug: str, suffix: str = "") -> str:
-    """The path of a file or folder of the repo, <owner>-<name> in the upkeep folder."""
-    return os.path.join(upkeep_dir(), slug.replace("/", "-") + suffix)
+    """The path of a file or folder of the repo in the upkeep folder."""
+    return os.path.join(upkeep_dir(), stem(slug) + suffix)
 
 
 def clone_path(slug: str) -> str:
@@ -244,7 +250,7 @@ def clone_path(slug: str) -> str:
 
 
 def tmp_dir(slug: str) -> str:
-    return os.path.join(upkeep_dir(), agents.TMP + slug.replace("/", "-"))
+    return os.path.join(upkeep_dir(), agents.TMP + stem(slug))
 
 
 def load(slug: str) -> Optional[Dict[str, Any]]:
@@ -437,7 +443,7 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     facts = agents.Facts(slug, state["default"], "", "", [], state["branch"], None, path)
     own = {"OMAINTAIN_SUMMARY": named(slug, ".summary.md"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
     env = {k: v for k, v in {**os.environ, **identity(path), **own}.items() if k != "CI"}
-    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{slug.replace('/', '-')}-{time.time_ns()}")
+    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{stem(slug)}-{time.time_ns()}")
     cmd = agents.command(preset, prompt_path, facts, extra)
     found = agents.start(cmd, path, log, env, spawn=start, unit=unit, heading=agents.heading(what, preset), render=agents.renderer(preset), after=ending(done, slug))
     review.remember_agent({**found, "done": done, "reserved": slug})  # the run keeps the agent slot between launches
@@ -778,8 +784,8 @@ RUN = re.compile(RUNFILE + r"\Z")
 
 
 def owned() -> Dict[str, List[str]]:
-    """The names in the upkeep folder by the repo they belong to (<owner>-<name>): its files, its clone and its temp
-    folder. Anything else in the folder is not upkeep's to remove."""
+    """The names in the upkeep folder by the repo they belong to (its stem): its files, its clone and its temp folder.
+    Anything else in the folder is not upkeep's to remove."""
     found: Dict[str, List[str]] = {}
     try:
         names = os.listdir(upkeep_dir())
@@ -788,17 +794,17 @@ def owned() -> Dict[str, List[str]]:
     for name in names:
         path = os.path.join(upkeep_dir(), name)
         match = OWN.match(name)
-        if match:
-            found.setdefault(match["key"], []).append(name)
-        elif name.startswith(agents.TMP) and os.path.isdir(path):
+        if name.startswith(agents.TMP) and os.path.isdir(path):  # the folders first: a repo's name may end as a file's
             found.setdefault(name[len(agents.TMP) :], []).append(name)
         elif not name.startswith(".") and os.path.isdir(path) and os.path.isdir(os.path.join(path, ".git")):
             found.setdefault(name, []).append(name)
+        elif match:
+            found.setdefault(match["key"], []).append(name)
     return found
 
 
 def switched_on() -> set:
-    return {slug.replace("/", "-") for slug in config.upkeep_slugs()}
+    return {stem(slug) for slug in config.upkeep_slugs()}
 
 
 def leftovers() -> List[str]:
