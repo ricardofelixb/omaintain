@@ -244,13 +244,18 @@ def models(id_: str) -> Dict[str, Any]:
     }  # fmt: skip
 
 
+def gives_levels(preset_: Preset) -> bool:
+    """Whether its listing gives the levels of each model: Codex's and Claude Code's do."""
+    return preset_.id in ("codex", "claude")
+
+
 def effort_problem(preset_: Preset, model: str, effort: str) -> str:
     """Why the effort can't go with this preset and model, '' when it can."""
     if not preset_.effort_flag:
         return f"{preset_.name} has no effort control on its command line"
     if carries_level(preset_, model):
         return f"the model {model} carries its own level"
-    levels = efforts_for(preset_, model, listed_models(preset_) if model and preset_.id == "codex" else None)
+    levels = efforts_for(preset_, model, listed_models(preset_) if model and gives_levels(preset_) else None)
     if effort not in levels:
         return f"{effort} is not a level of {preset_.name}" + (f" with {model}" if model else "") + "; choose " + ", ".join(levels)
     return ""
@@ -286,7 +291,7 @@ def settle(
             if problem:
                 return held, problem
         elif "effort" in held and model is not None:
-            listed = listed_models(preset_) if preset_.id == "codex" and held.get("model") else None
+            listed = listed_models(preset_) if gives_levels(preset_) and held.get("model") else None
             if held["effort"] not in efforts_for(preset_, held.get("model", ""), listed):
                 held.pop("effort")
     return held, ""

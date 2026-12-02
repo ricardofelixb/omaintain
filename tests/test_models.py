@@ -279,6 +279,17 @@ class Commands(test_agents.Choice):
             self.assertEqual(self.main("set-agent", "--effort", "high"), 2)
             self.assertEqual(self.main("set-agent", "--effort", "medium"), 0, self.err)
 
+    def test_a_claude_model_without_the_effort_resets_it_and_refuses_it(self):
+        listed = [{"id": "opus", "name": "Opus", "efforts": FIVE}, {"id": "claude-opus-4-6", "name": "Opus 4.6", "efforts": ["low", "medium", "high", "max"]}]
+        with mock.patch.object(agents, "listed_models", lambda preset: listed):
+            self.assertEqual(self.main("set-agent", "claude", "--model", "opus", "--effort", "xhigh"), 0, self.err)
+            self.assertEqual(self.main("set-agent", "--model", "claude-opus-4-6"), 0, self.err)
+            self.assertEqual(self.held()["agent"], {"preset": "claude", "model": "claude-opus-4-6"})
+            self.assertEqual(self.main("set-agent", "--effort", "xhigh"), 2)
+            self.assertEqual(self.main("set-agent", "--effort", "max"), 0, self.err)
+            self.assertEqual(self.main("set-agent", "--model", "typed-by-hand"), 0, self.err)  # not listed: the fixed levels
+            self.assertEqual(self.held()["agent"], {"preset": "claude", "model": "typed-by-hand", "effort": "max"})
+
     def test_custom_model_and_effort_are_typed(self):
         cmd = "my-job {prompt} {model} {effort}"
         self.assertEqual(self.main("set-agent", "--custom", cmd, "--model", "any/thing", "--effort", "whatever"), 0, self.err)
