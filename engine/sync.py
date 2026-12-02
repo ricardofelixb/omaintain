@@ -37,17 +37,15 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, checks, config, copies, github, review, runner, schedule, seen, tags
+from engine import agents, checks, ci, config, copies, github, review, runner, schedule, seen, tags
+from engine.ci import GRACE, Failed, Run  # noqa: F401  (GRACE: the fork tests read sync.GRACE)
 
 REPORT_VERSION = 1
 BRANCH = "sync/upstream"
 TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's title check asks for
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
-PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
-GRACE = 900  # seconds a commit may go without check runs before having none counts as passing
 OFF = {"disabled_fork", "disabled_inactivity"}  # a workflow's states when GitHub turned it off
-CLA = re.compile(r"\bcla\b", re.IGNORECASE)  # the CLA check, which fails over 100 commits and means nothing to a fork
 CLAIM = "Claim: an agent resolves the conflicts with upstream "  # the subject of the commit that hands a conflict to an agent
 CLAIM_WAIT = review.CLAIM_WAIT  # seconds an agent has to push its merge onto its claim
 HOST = "omaintain on "  # the claim body's first line, then the claimer's host name
@@ -77,16 +75,6 @@ class PR(NamedTuple):
     title: str
     url: str = ""
     draft: bool = False
-
-
-class Run(NamedTuple):
-    status: str
-    conclusion: str
-    name: str
-
-
-class Failed(Exception):
-    """A step that went wrong; the message is the warning."""
 
 
 def now() -> datetime.datetime:
@@ -760,55 +748,13 @@ class Job:
             raise Failed(f"setting the title of sync PR #{number} failed (exit {code}): {github.last(out)}")
 
     def required(self, agent: bool = False) -> Set[str]:
-        """The checks the default branch's protection requires, bar the CLA's for an agent's PR; none when it has no
-        protection (a 404)."""
+        """The checks the default branch's protection requires, bar the CLA's for an agent's PR."""
         if self.required_checks is None:
-            slug = self.fork.slug
-            endpoint = f"repos/{slug}/branches/{self.base}/protection/required_status_checks"
-            code, out = github.gh(slug, "api", endpoint, "--jq", ".contexts // [] | .[]", json_out=True)
-            if code and "HTTP 404" not in out:
-                raise Failed(f"reading the required checks of {self.base} failed (exit {code}): {github.last(out)}")
-            self.required_checks = set() if code else {line.strip() for line in out.splitlines() if line.strip()}
-        return {name for name in self.required_checks if not (agent and CLA.search(name))}
-
-    def check_runs(self, sha: str) -> List[Run]:
-        """The check runs of a commit, a check that ran again counting by its newest run, as `gh pr checks` has it."""
-        slug = self.fork.slug
-        jq = r'.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.name)"'
-        endpoint = f"repos/{slug}/commits/{sha}/check-runs?per_page=100"
-        code, out = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq, json_out=True)
-        if code:
-            raise Failed(f"reading the check runs of {sha[:7]} failed (exit {code}): {github.last(out)}")
-        newest: Dict[str, Tuple[int, Run]] = {}
-        for number, line in enumerate(out.splitlines()):
-            ident, status, conclusion, name = (line.strip().split(" ", 3) + ["", "", ""])[:4]
-            key = name or f"\0{number}"  # a run without a name stands alone
-            if ident.isdigit() and (key not in newest or int(ident) > newest[key][0]):
-                newest[key] = (int(ident), Run(status, conclusion, name))
-        return [run for _, run in newest.values()]
-
-    def statuses(self, sha: str, contexts: Set[str]) -> List[Run]:
-        """The latest commit status of each of the given contexts, as check runs: an integration may post a required
-        check that way."""
-        slug = self.fork.slug
-        jq = r'.statuses[] | "\(.state) \(.context)"'
-        endpoint = f"repos/{slug}/commits/{sha}/status?per_page=100"
-        code, posted = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq, json_out=True)
-        if code:
-            raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}")
-        as_run = {"success": ("completed", "success"), "pending": ("in_progress", "null")}
-        lines = (line.partition(" ") for line in posted.splitlines() if line.strip())
-        return [Run(*as_run.get(state, ("completed", "failure")), name) for state, _, name in lines if name in contexts]
+            self.required_checks = ci.required_checks(self.fork.slug, self.base)
+        return ci.counted(self.required_checks, agent)
 
     def relevant(self, sha: str, agent: bool = False) -> List[Run]:
-        """The runs of a commit that count: the required checks when the default branch requires some, else every
-        check run. An agent's PR counts every check run but the CLA's, and the required statuses besides."""
-        runs, required = self.check_runs(sha), self.required(agent)
-        if agent:
-            runs = [run for run in runs if not CLA.search(run.name)]
-        if required:
-            runs = (runs if agent else [run for run in runs if run.name in required]) + self.statuses(sha, required)
-        return runs
+        return ci.relevant(self.fork.slug, sha, self.required(agent), agent)
 
     def checks(self, sha: str, agent: bool = False) -> Tuple[str, List[str]]:
         if self.settings["localChecks"]:
@@ -841,29 +787,8 @@ class Job:
 
     def judge(self, sha: str, runs: List[Run], agent: bool = False) -> Tuple[str, List[str]]:
         """('passed' | 'pending' | 'failed' | 'missing', the names of the checks that failed) for a commit's relevant
-        runs. A required check that never started, or no run at all in a repo with workflows, is 'missing' once the
-        commit is old enough that it would have started: Actions is off, or no workflow checks it. In a repo without
-        workflows, no runs pass."""
-        required = self.required(agent)
-        done = [run for run in runs if run.status == "completed"]
-        failed = [run.name or "a check" for run in done if run.conclusion not in PASSED]
-        if failed:
-            return "failed", failed
-        if len(done) < len(runs):
-            return "pending", []
-        if not runs or required - {run.name for run in runs}:
-            if (now() - self.first_seen(sha)).total_seconds() < GRACE:  # as pushed, not as made
-                return "pending", []
-            if required or self.workflows():
-                return "missing", []
-        return "passed", []
-
-    def workflows(self) -> int:
-        slug = self.fork.slug
-        code, out = github.gh(slug, "api", f"repos/{slug}/actions/workflows", "--jq", ".total_count", json_out=True)
-        if code or not out.strip().isdigit():
-            raise Failed(f"reading the workflows of {slug} failed (exit {code}): {github.last(out)}")
-        return int(out.strip())
+        runs, as engine/ci.py judges them."""
+        return ci.judge(self.fork.slug, sha, self.first_seen, not agent, required=self.required(agent), runs=runs, clock=now)
 
     def actions(self) -> None:
         """A fork's Actions stay off until enabled on GitHub: then no check runs, and nothing merges; unless its checks
