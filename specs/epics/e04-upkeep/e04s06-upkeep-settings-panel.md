@@ -16,7 +16,7 @@ Expected size: about 250 changed lines without tests.
 Accepted limits:
 
 - The upkeep settings have no tabs of their own. Schedule and agent sit on one page.
-- There is no setting for how long review or CI fixing goes on: both loop until clean and green, with no limit.
+- There is no setting for how long review or CI fixing goes on: each loop stops after 20 agent launches, baked in.
 - The machine choice stays in the fork settings' Machines tab, as one runner serves both.
 
 ## 3. Context
@@ -73,7 +73,7 @@ manifest.json.
 
 ## 7. Out of scope
 
-Any round or limit setting; a separate upkeep runner.
+Any setting for the loop limit; a separate upkeep runner.
 
 ## 8. Data and contracts
 
