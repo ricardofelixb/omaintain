@@ -594,9 +594,11 @@ function runnerOf(panel) {
 }
 
 // The copy of the runner's instructions open for editing, which the service watches; "" when none is.
-// `which` is false, true for the reviewer's, or "upkeep-review" for upkeep's reviewer's.
+// `which` is false, true for the reviewer's, "upkeep" for upkeep's agent's or "upkeep-review" for its reviewer's.
 function editingOf(panel, which) {
-  var path = panel && panel[which === "upkeep-review" ? "editingUpkeepReview" : which ? "editingReview" : "editing"]
+  var key = which === "upkeep" ? "editingUpkeep" : which === "upkeep-review" ? "editingUpkeepReview"
+    : which ? "editingReview" : "editing"
+  var path = panel && panel[key]
   return runnerOf(panel) !== LOCAL && typeof path === "string" && path.charAt(0) === "/" ? path : ""
 }
 

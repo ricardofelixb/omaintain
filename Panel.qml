@@ -486,7 +486,7 @@ Panel {
 
   property bool resetConfirmOpen: false
   property bool resetReview: false  // the reset asked for is of the reviewer's instructions
-  property bool resetUpkeep: false  // and of upkeep's reviewer
+  property bool resetUpkeep: false  // the reset asked for is of upkeep's instructions
   property string expandedSlug: ""  // the fork whose strip is open under its row
   property string copiesSlug: ""  // the fork whose copies are listed one by one
   property bool foldersEditing: false
@@ -838,6 +838,7 @@ Panel {
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
       : (forks.agentSaving ? "" : forks.agentNote)
     readonly property bool roleFailed: forUpkeep ? forks.upkeepAgentFailed : forks.agentFailed
+    readonly property var agent: forUpkeep ? forks.upkeepAgent : forks.agent
     readonly property var reviewer: forUpkeep ? forks.upkeepReview : forks.review
 
     function show() {
@@ -1453,7 +1454,6 @@ Panel {
               }
 
               Row {
-                visible: !view.forUpkeep
                 spacing: Style.space(8)
 
                 Button {
@@ -1461,16 +1461,16 @@ Panel {
                   bordered: true
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  onClicked: forks.instructions("edit")
+                  onClicked: forks.instructions("edit", false, view.forUpkeep)
                 }
 
                 Button {
-                  visible: forks.agent !== null && forks.agent.instructions === "user"
+                  visible: view.agent !== null && view.agent.instructions === "user"
                   text: "Reset"
                   bordered: true
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  onClicked: { root.resetReview = false; root.resetUpkeep = false; root.resetConfirmOpen = true }
+                  onClicked: { root.resetReview = false; root.resetUpkeep = view.forUpkeep; root.resetConfirmOpen = true }
                 }
               }
 

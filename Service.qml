@@ -134,6 +134,7 @@ Item {
     // Choosing a runner names none, so a copy opened before is no longer watched.
     property string editing: ""
     property string editingReview: ""
+    property string editingUpkeep: ""
     property string editingUpkeepReview: ""
     // The copies edited, by their `instructions` flag ("" for the agent's), waiting to be sent one at a time.
     property var putWaiting: []
@@ -758,7 +759,8 @@ Item {
     }
 
     function instructionsFlags(forReview, forUpkeep) {
-        return forUpkeep ? ["--upkeep-review"] : forReview ? ["--review"] : [];
+        const flag = forUpkeep ? (forReview ? "--upkeep-review" : "--upkeep") : (forReview ? "--review" : "");
+        return flag ? [flag] : [];
     }
 
     function roleNote(forUpkeep, text, failed) {
@@ -942,12 +944,14 @@ Item {
             root.runner = Model.runnerOf(panel);
             root.editing = Model.editingOf(panel);
             root.editingReview = Model.editingOf(panel, true);
+            root.editingUpkeep = Model.editingOf(panel, "upkeep");
             root.editingUpkeepReview = Model.editingOf(panel, "upkeep-review");
         }
         onLoadFailed: {
             root.runner = Model.LOCAL;
             root.editing = "";
             root.editingReview = "";
+            root.editingUpkeep = "";
             root.editingUpkeepReview = "";
         }
     }
@@ -1050,6 +1054,16 @@ Item {
     }
 
     FileView {
+        path: root.editingUpkeep
+        watchChanges: true
+        printErrors: false
+        onFileChanged: {
+            reload();
+            root.putLater("--upkeep");
+        }
+    }
+
+    FileView {
         path: root.editingUpkeepReview
         watchChanges: true
         printErrors: false
@@ -1074,7 +1088,7 @@ Item {
                 return ;
             const flag = root.putWaiting[0];
             root.putWaiting = root.putWaiting.slice(1);
-            putProcess.forUpkeep = flag === "--upkeep-review";
+            putProcess.forUpkeep = flag.startsWith("--upkeep");
             putProcess.command = [root.helperPath(), "instructions", "put", "--edited"].concat(flag ? [flag] : []);
             putProcess.running = true;
         }
