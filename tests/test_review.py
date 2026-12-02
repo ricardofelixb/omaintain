@@ -31,8 +31,8 @@ def todo(actions):
 
 
 class Step(unittest.TestCase):
-    def claimed(self, rounds=3):
-        state, actions = review.step(review.begin(CLAIM, rounds, FACTS), seen(done=False), T0)
+    def claimed(self):
+        state, actions = review.step(review.begin(CLAIM, FACTS), seen(done=False), T0)
         self.assertEqual(todo(actions), ["start-resolver"])
         self.assertEqual((state["phase"], state["round"], state["base"]), ("resolving", 1, CLAIM))
         return state
@@ -86,14 +86,13 @@ class Step(unittest.TestCase):
         state, actions = review.step(state, seen(head=PUSH2, verdict="VERDICT: clean"), T0 + 4 * HOUR)
         self.assertEqual((state["phase"], todo(actions)), ("clean", ["comment", "ready-pr"]))
 
-    def test_the_cap_needs_the_user_with_the_findings(self):
-        state = self.claimed(rounds=1)
-        state = self.resolved(state, PUSH1)
-        state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt: put back X"), T0 + 2 * HOUR)
-        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "cap"))
-        self.assertEqual(todo(actions), ["comment"])
-        self.assertIn("1. a.txt: put back X", actions[0]["text"])
-        self.assertEqual(review.words(state), "the reviewer still had findings after 1 rounds")
+    def test_findings_go_back_to_the_resolver_however_many_rounds_it_takes(self):
+        state = self.claimed()
+        for round_ in range(1, 9):
+            state = self.resolved(state, PUSH1 if round_ % 2 else PUSH2, T0 + round_)
+            state, actions = review.step(state, seen(head=state["reviewed"], verdict="VERDICT: findings\n1. put back X"), T0 + round_)
+            self.assertEqual((state["phase"], state["round"], todo(actions)), ("resolving", round_ + 1, ["start-resolver"]))
+        self.assertNotIn("rounds", state)
 
     def test_a_reviewer_with_no_verdict_needs_the_user(self):
         state = self.resolved(self.claimed(), PUSH1)
@@ -113,35 +112,34 @@ class Step(unittest.TestCase):
         done, actions = review.step(state, seen(head=CLAIM, log="working\n"), T0 + HOUR)
         self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
         self.assertEqual(review.words(done), "the agent stopped without pushing")
-        blocked, _ = review.step(state, seen(head=CLAIM, log="x\nBLOCKED: the fork's tests need a secret\n"), T0 + HOUR)
-        self.assertEqual(review.words(blocked), "the agent stopped without pushing: BLOCKED: the fork's tests need a secret")
 
-    def answered(self, rounds=3):
+    def answered(self):
         """A loop in round 2: the reviewer had findings on the first push."""
-        state = self.resolved(self.claimed(rounds), PUSH1)
+        state = self.resolved(self.claimed(), PUSH1)
         state, _ = review.step(state, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt lost X"), T0 + 2 * HOUR)
         self.assertEqual((state["phase"], state["round"], state["base"]), ("resolving", 2, PUSH1))
         return state
 
     def test_a_resolver_that_answers_findings_without_a_push_goes_back_to_the_reviewer(self):
-        state = self.answered(rounds=2)
+        state = self.answered()
         reply = "1. a.txt: X is upstream's now, in u123; the merge is right as it is"
         again, actions = review.step(state, seen(head=PUSH1, reply=reply), T0 + 3 * HOUR)
         self.assertEqual(todo(actions), ["start-reviewer"])
         self.assertEqual((again["phase"], again["round"], again["reviewed"], again["answer"]), ("reviewing", 2, PUSH1, reply))
         clean, actions = review.step(again, seen(head=PUSH1, verdict="VERDICT: clean"), T0 + 4 * HOUR)
         self.assertEqual((clean["phase"], todo(actions)), ("clean", ["comment", "ready-pr"]))
-        capped, _ = review.step(again, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt lost X"), T0 + 4 * HOUR)
-        self.assertEqual((capped["phase"], capped["reason"]), ("needs-you", "cap"))  # a round like any other
+        more, actions = review.step(again, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt lost X"), T0 + 4 * HOUR)
+        self.assertEqual((more["phase"], more["round"], todo(actions)), ("resolving", 3, ["start-resolver"]))  # a round like any other
+        said = "BLOCKED: X is the owner's call"  # no exit any more: an answer like any other
+        again, actions = review.step(state, seen(head=PUSH1, log=said, reply=said), T0 + 3 * HOUR)
+        self.assertEqual((again["phase"], todo(actions)), ("reviewing", ["start-reviewer"]))
 
-    def test_a_resolver_that_answers_findings_blocked_or_broken_needs_the_user(self):
+    def test_a_resolver_that_answers_findings_broken_needs_the_user(self):
         state = self.answered()
-        for said in (seen(head=PUSH1, log="BLOCKED: X is the owner's call\n"), seen(head=PUSH1, reply="BLOCKED: X is the owner's call"),
-                     seen(head=PUSH1, code=1), seen(head=PUSH1, code=None), seen(head=PUSH1), seen(head=PUSH1, reply=" \n"),
-                     seen(head=PUSH1, reply="x" * review.FINDINGS_MAX + "\nBLOCKED: requires human decision")):  # fmt: skip
+        for said in (seen(head=PUSH1, code=1), seen(head=PUSH1, code=None), seen(head=PUSH1), seen(head=PUSH1, reply=" \n")):
             done, actions = review.step(state, said, T0 + 3 * HOUR)
             self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
-        self.assertEqual(review.words(done), "the agent stopped without pushing: BLOCKED: requires human decision")  # read past what the reviewer gets
+        self.assertEqual(review.words(done), "the agent stopped without pushing")
 
     def test_a_run_that_overruns_needs_the_user_and_is_left_running(self):
         state = self.claimed()
@@ -186,10 +184,10 @@ class Files(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_a_new_claim_starts_a_new_loop(self):
-        old = {**review.begin(CLAIM, 3, FACTS), "phase": "needs-you", "reason": "cap"}
+        old = {**review.begin(CLAIM, FACTS), "phase": "needs-you", "reason": "no-push"}
         review.save("me/app", old)
         self.assertEqual(review.load("me/app")["claim"], CLAIM)
-        review.save("me/app", review.begin(OTHER, 3, FACTS))
+        review.save("me/app", review.begin(OTHER, FACTS))
         self.assertEqual((review.load("me/app")["claim"], review.load("me/app")["phase"]), (OTHER, "claimed"))
         self.assertEqual(review.load("other/app"), None)
         path = Path(agents.named("me/app", ".loop.json"))
@@ -213,7 +211,7 @@ class Files(unittest.TestCase):
             waker.start()
             waker.join(0.3)
             self.assertTrue(waker.is_alive())  # it waits rather than leaving
-            review.save("me/app", {**review.begin(CLAIM, 3, FACTS), "phase": "needs-you"})
+            review.save("me/app", {**review.begin(CLAIM, FACTS), "phase": "needs-you"})
         waker.join(10)
         self.assertEqual(got[0]["phase"], "needs-you")
 
@@ -269,19 +267,19 @@ class Prompts(unittest.TestCase):
         self.assertIn("Reply file: /a/me-app.reply.md", reply)
 
     def test_the_reviewer_gets_the_resolvers_answer_to_its_findings(self):
-        state = {**review.begin(CLAIM, 3, FACTS), "round": 2, "reviewed": PUSH1, "findings": "1. a.txt lost X", "answer": "1. X is upstream's"}
+        state = {**review.begin(CLAIM, FACTS), "round": 2, "reviewed": PUSH1, "findings": "1. a.txt lost X", "answer": "1. X is upstream's"}
         text = review.reviewer_prompt("me/app", state, "m" * 40, "/v").split("# Review the merge")[0]
         self.assertIn("# The other agent's answer to them\n\n1. X is upstream's", text)
         self.assertNotIn("answer to them", review.reviewer_prompt("me/app", {**state, "answer": ""}, "m" * 40, "/v"))
 
     def facts_of(self, conventions=False):
-        state = {**review.begin(CLAIM, 3, FACTS), "round": 2, "reviewed": PUSH2, "findings": "1. earlier finding"}
+        state = {**review.begin(CLAIM, FACTS), "round": 2, "reviewed": PUSH2, "findings": "1. earlier finding"}
         with mock.patch.object(review.config, "conventions", lambda: conventions):
             return review.reviewer_prompt("me/app", state, "m" * 40, "/v/me-app.verdict.md")
 
     def test_the_reviewer_gets_the_facts_and_the_review_prompt(self):
         text = self.facts_of()
-        for fact in ("me/app", "`main`", "m" * 40, "u" * 40, PUSH2, "src/app.ts", "round 2 of 3", "/v/me-app.verdict.md", "1. earlier finding"):
+        for fact in ("me/app", "`main`", "m" * 40, "u" * 40, PUSH2, "src/app.ts", "Review round 2.", "/v/me-app.verdict.md", "1. earlier finding"):
             self.assertIn(fact, text)
         self.assertIn(Path(ROOT / "prompts/review.md").read_text().strip(), text)
         self.assertNotIn("docs/fork.md", text.split("# Review the merge")[0])

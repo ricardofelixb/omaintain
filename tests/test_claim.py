@@ -668,7 +668,7 @@ class ReviewClaim(ClaimCase):
         worktree = self.agent_dir() / "me-app.review"
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree), head)
         self.assertEqual(self.spawned[1][1]["cwd"], str(worktree))
-        self.assertIn("me/app: review round 1 of 3 started with Claude Code (default model, default effort)", self.said)
+        self.assertIn("me/app: review round 1 started with Claude Code (default model, default effort)", self.said)
         self.verdict("**VERDICT: clean**\n")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.readies(), [("pr", "ready", "1")])
@@ -689,7 +689,7 @@ class ReviewClaim(ClaimCase):
         fixed = self.commit_to(self.origin, "banner.txt", "the fork's banner\n", branch="sync/upstream")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.loop()["phase"], self.loop()["reviewed"], len(self.spawned)), ("reviewing", fixed, 4))
-        self.assertIn("me/app: review round 2 of 3 started with Claude Code (default model, default effort)", self.said)
+        self.assertIn("me/app: review round 2 started with Claude Code (default model, default effort)", self.said)
         self.assertIn("1. README lost the fork's banner", (self.agent_dir() / "me-app.review.prompt.md").read_text())
 
     def test_findings_answered_without_a_push_go_back_to_the_reviewer_with_the_answer(self):
@@ -704,29 +704,6 @@ class ReviewClaim(ClaimCase):
         loop = self.loop()
         self.assertEqual((loop["phase"], loop["round"], loop["reviewed"], len(self.spawned)), ("reviewing", 2, head, 4))
         self.assertIn("1. The banner is upstream's now, in u123.", (self.agent_dir() / "me-app.review.prompt.md").read_text())
-
-    def test_a_reply_blocked_past_any_length_needs_the_user(self):
-        self.reviewing()
-        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
-        self.run_forks()
-        (self.agent_dir() / "me-app.reply.md").write_text("x" * 40000 + "\nBLOCKED: human decision required\n")
-        (self.agent_dir() / "me-app.resolver-2.done").write_text("0\n")
-        self.run_forks()
-        loop = self.loop()
-        self.assertEqual((loop["phase"], loop["reason"], len(self.spawned)), ("needs-you", "no-push", 3))
-        self.assertIn("BLOCKED: human decision required", review.words(loop))
-
-    def test_a_log_blocked_long_before_its_end_needs_the_user(self):
-        self.reviewing()
-        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
-        self.run_forks()
-        (self.agent_dir() / "me-app.reply.md").write_text("1. The banner is upstream's now.\n")
-        (self.agent_dir() / "me-app.resolver-2.log").write_text("BLOCKED: needs credentials\n" + "y" * 70000 + "\n")
-        (self.agent_dir() / "me-app.resolver-2.done").write_text("0\n")
-        self.run_forks()
-        loop = self.loop()
-        self.assertEqual((loop["phase"], loop["reason"], len(self.spawned)), ("needs-you", "no-push", 3))
-        self.assertIn("BLOCKED: needs credentials", review.words(loop))
 
     def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
         head = self.reviewing()

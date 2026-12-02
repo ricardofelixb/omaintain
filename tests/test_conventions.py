@@ -23,7 +23,7 @@ from test_sync import SyncCase
 
 SKILL = (ROOT / "skills/omaintain-forks/SKILL.md").read_text()
 BODY = SKILL.split("\n---\n", 1)[1].lstrip("\n")  # without its front matter
-UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
+UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, choose what keeps the fork's behavior and say so in your report."
 FACTS = agents.Facts("me/app", "main", "main", "abc123", ["README"], "sync/upstream", 7, "/state/agents/me-app")
 
 

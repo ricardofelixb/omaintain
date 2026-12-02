@@ -301,7 +301,7 @@ class Review(StatusCase):
     """The review loop of a claimed conflict: null without one, else where it is, and kind review when it needs you."""
 
     def loop(self, **fields):
-        state = {**review.begin("c" * 40, 3, {"base": "main", "theirs": "main", "sha": "u" * 40, "files": [], "pr": 1}), **fields}
+        state = {**review.begin("c" * 40, {"base": "main", "theirs": "main", "sha": "u" * 40, "files": [], "pr": 1}), **fields}
         review.save("me/app", state)
 
     def test_every_fork_has_a_review_field(self):
@@ -314,7 +314,7 @@ class Review(StatusCase):
         self.loop(phase="reviewing", round=2, run={"role": "reviewer", "started": 0, "log": "/state/agents/me-app.reviewer-2.log"})
         self.assertEqual(
             self.fork()["review"],
-            {"phase": "reviewing", "round": 2, "rounds": 3, "reason": "", "findings": "", "log": "/state/agents/me-app.reviewer-2.log"},
+            {"phase": "reviewing", "round": 2, "reason": "", "findings": "", "log": "/state/agents/me-app.reviewer-2.log"},
         )
         self.assertEqual(self.fork()["needsYou"], [])
 
@@ -328,21 +328,26 @@ class Review(StatusCase):
                 self.loop(phase=phase, round=1, reason="no-push", run={"role": "resolver", "done": str(done)})
                 self.assertFalse(self.fork()["agent"]["working"])
 
+    def test_a_loop_from_before_that_ran_out_of_rounds_still_says_why(self):
+        self.write_report()
+        self.loop(phase="needs-you", round=3, rounds=3, reason="cap")
+        self.assertEqual(self.fork()["review"]["reason"], "the reviewer still had findings")
+
     def test_a_loop_that_needs_you_says_why_once(self):
         self.write_report(warnings=["the review of the agent's merge needs you: the reviewer gave no verdict"])
-        self.loop(phase="needs-you", round=3, reason="cap", findings="1. src/app.ts lost the banner")
+        self.loop(phase="needs-you", round=3, reason="no-verdict", findings="1. src/app.ts lost the banner")
         fork = self.fork()
-        self.assertEqual(fork["review"]["reason"], "the reviewer still had findings after 3 rounds")
+        self.assertEqual(fork["review"]["reason"], "the reviewer gave no verdict")
         self.assertEqual(fork["review"]["findings"], "1. src/app.ts lost the banner")
         self.assertEqual(
             fork["needsYou"],
-            [{"kind": "review", "text": "the review of the agent's merge needs you: the reviewer still had findings after 3 rounds"}],
+            [{"kind": "review", "text": "the review of the agent's merge needs you: the reviewer gave no verdict"}],
         )
 
     def test_status_says_the_review_settings(self):
         self.write_report()
-        config.set_review(rounds=2)
-        self.assertEqual(self.answer()["review"], {"enabled": True, "rounds": 2, "agent": None, "instructions": "shipped", "model": None, "effort": None})
+        config.set_review(choice={"preset": "pi"})
+        self.assertEqual(self.answer()["review"], {"enabled": True, "agent": {"preset": "pi"}, "instructions": "shipped", "model": None, "effort": None})
 
 
 class Installed(StatusCase):

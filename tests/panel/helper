@@ -17,11 +17,11 @@ echo "$*" >> "$PANEL_TEST_CALLS"
 case "$*" in
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   set-agent*) sleep 0.5; echo '{"chosen":{"custom":"my-agent","model":"sonnet"},"model":"sonnet"}' ;;
-  "set-review off") sleep 0.4; echo '{"enabled":false,"rounds":3,"agent":{}}' ;;
-  "set-review --model sonnet") sleep 0.4; echo '{"enabled":true,"rounds":3,"agent":{"custom":"my-review","model":"sonnet","effort":"low"}}' ;;
-  "set-review --effort high") sleep 0.4; echo '{"enabled":true,"rounds":3,"agent":{"custom":"my-review","model":"sonnet","effort":"high"}}' ;;
-  "set-review --model default") echo '{"enabled":true,"rounds":3,"agent":{"custom":"my-review","effort":"high"}}' ;;
-  "set-review --effort default") echo '{"enabled":true,"rounds":3,"agent":{"custom":"my-review"}}' ;;
+  "set-review off") sleep 0.4; echo '{"enabled":false,"agent":{}}' ;;
+  "set-review --model sonnet") sleep 0.4; echo '{"enabled":true,"agent":{"custom":"my-review","model":"sonnet","effort":"low"}}' ;;
+  "set-review --effort high") sleep 0.4; echo '{"enabled":true,"agent":{"custom":"my-review","model":"sonnet","effort":"high"}}' ;;
+  "set-review --model default") echo '{"enabled":true,"agent":{"custom":"my-review","effort":"high"}}' ;;
+  "set-review --effort default") echo '{"enabled":true,"agent":{"custom":"my-review"}}' ;;
   models*)
     sleep 0.6
     echo "$3 models answered" >> "$PANEL_TEST_CALLS"

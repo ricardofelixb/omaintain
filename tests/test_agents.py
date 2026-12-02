@@ -121,7 +121,8 @@ class Agents(SyncCase):
         self.assertIn("Run in this checkout once the merge is committed", agents.instructions())
 
     def test_the_shipped_instructions_are_read(self):
-        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertIn("## Review findings", agents.instructions())
+        self.assertNotIn("BLOCKED:", agents.instructions())  # no exit: the loop runs until the review is clean
 
     # -- the checkout
 
@@ -401,23 +402,31 @@ class Choice(SyncCase):
 
     # -- the review settings
 
-    def test_set_review_saves_the_switch_the_rounds_and_the_reviewer(self):
+    def test_set_review_saves_the_switch_and_the_reviewer(self):
         self.login_shell("claude", "pi")
-        self.assertEqual(self.main("set-review", "on", "--rounds", "2"), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"enabled": True, "rounds": 2, "agent": {}})
+        self.assertEqual(self.main("set-review", "on"), 0, self.err)
+        self.assertEqual(json.loads(self.out), {"enabled": True, "agent": {}})
         self.assertEqual(self.main("set-review", "--agent", "pi"), 0, self.err)
-        self.assertEqual(config.review(), {"enabled": True, "rounds": 2, "agent": {"preset": "pi"}})
+        self.assertEqual(config.review(), {"enabled": True, "agent": {"preset": "pi"}})
         self.assertEqual(agents.chosen(config.review()["agent"], review=True).id, "pi")
         command = "my-review {prompt} --verdict {verdict} --sha {sha}"
         self.assertEqual(self.main("set-review", "--custom", command), 0, self.err)
         self.assertEqual(config.review()["agent"], {"custom": command})
         self.assertEqual(self.main("set-review", "--agent", "same", "off"), 0, self.err)
-        self.assertEqual(config.review(), {"enabled": False, "rounds": 2, "agent": {}})
+        self.assertEqual(config.review(), {"enabled": False, "agent": {}})
+
+    def test_a_config_from_before_with_review_rounds_still_loads(self):
+        data = config.load()
+        data["review"] = {"enabled": True, "rounds": 3, "agent": {"preset": "pi"}}
+        config.save(data)
+        self.assertEqual(config.review(), {"enabled": True, "agent": {"preset": "pi"}})
+        config.set_review(enabled=False)
+        self.assertEqual(config.load()["review"], {"enabled": False, "agent": {"preset": "pi"}})  # dropped once saved
 
     def test_set_review_refuses_what_it_cant_keep(self):
         self.login_shell("claude")
         before = config.load()["review"]
-        for argv in (("--rounds", "0"), ("--rounds", "6"), ("--rounds", "x"), ("--agent", "codex"), ("--custom", "my-review"),
+        for argv in (("--agent", "codex"), ("--custom", "my-review"),
                      ("--custom", "my-review {prompt} {nope}"), ()):  # fmt: skip
             self.assertEqual(self.main("set-review", *argv), 2, argv)
             self.assertEqual(len(self.err.splitlines()), 1, self.err)
@@ -667,7 +676,7 @@ class Choice(SyncCase):
     def test_an_empty_override_counts_as_missing(self):
         self.override().parent.mkdir(parents=True, exist_ok=True)
         self.override().write_text("  \n")
-        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertIn("## Review findings", agents.instructions())
         self.assertEqual(agents.instructions_in_use(), ("shipped", str(ROOT / "prompts/fork-conflicts.md")))
 
     def test_instructions_edit_copies_the_shipped_file_once_and_prints_its_path(self):
@@ -682,7 +691,7 @@ class Choice(SyncCase):
     def test_instructions_show_says_which_file_is_in_use(self):
         self.assertEqual(self.main("instructions", "show"), 0)
         self.assertTrue(self.out.startswith(f"shipped: {ROOT / 'prompts/fork-conflicts.md'}\n"), self.out)
-        self.assertIn("BLOCKED:", self.out)
+        self.assertIn("## Review findings", self.out)
         self.override().parent.mkdir(parents=True, exist_ok=True)
         self.override().write_text("mine\n")
         self.assertEqual(self.main("instructions", "show"), 0)
@@ -693,7 +702,7 @@ class Choice(SyncCase):
         self.override().write_text("mine\n")
         self.assertEqual(self.main("instructions", "reset"), 0)
         self.assertFalse(self.override().exists())
-        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertIn("## Review findings", agents.instructions())
         self.assertEqual(self.main("instructions", "reset"), 0)  # nothing to remove is no failure
 
     # -- status

@@ -35,7 +35,10 @@ ShellRoot {
         { failed: false, note: "", settings: settings }, "A successful toggle keeps the settings without a save notice")
       const ended = {enabled: true, lastLog: "/state/agents/me-app.reviewer-2.log"}  // its loop is over, the log kept
       expect([Model.agentText(ended), Model.agentLog(ended)], ["", ""], "a loop that is over shows nothing")
-      const loop = {phase: "resolving", round: 2, rounds: 3, log: "/state/agents/me-app.resolver-2.log"}
+      const loop = {phase: "resolving", round: 2, log: "/state/agents/me-app.resolver-2.log"}
+      expect(Model.agentText({enabled: true, review: Object.assign({}, loop, {phase: "reviewing", round: 7})}), "reviewing round 7",
+        "a review runs until it is clean: its round has no cap")
+      expect(Model.changeAnswer(0, JSON.stringify({enabled: true, agent: {}}), "").note, "Saved: review on", "a saved review has no rounds")
       expect([Model.agentText({enabled: true, review: loop}), Model.agentLog({enabled: true, review: loop})], ["agent resolving (round 2)", ""],
         "a loop at work shows where it is without its log")
       const stopped = Object.assign({}, loop, {phase: "needs-you", reason: "the agent stopped without pushing"})
@@ -106,7 +109,7 @@ ShellRoot {
         "a switch still to save stays flipped when the one before it is saved")
       expect(forks.settings, { sync: false, merge: false }, "both saved")
       reset()
-      forks.review = {enabled: true, rounds: 3}
+      forks.review = {enabled: true}
       forks.refresh(true)
       forks.setReview(false)  // queued behind the listing
       expect(forks.agentSaveText(true), "Saving review settings…", "Review shows pending even while queued behind status")
@@ -267,7 +270,7 @@ ShellRoot {
     function() {
       expect(calls().slice(since), ["models --json pi", "pi models answered", "models --json codex", "codex models answered"],
         "model discovery for distinct roles runs serially, without opening either tab")
-      forks.apply('{"state":"ok","forks":[],"review":{"enabled":true,"rounds":3,"agent":{"custom":"my-review","model":"old","effort":"low"},"model":"old","effort":"low","instructions":"user"}}', "")
+      forks.apply('{"state":"ok","forks":[],"review":{"enabled":true,"agent":{"custom":"my-review","model":"old","effort":"low"},"model":"old","effort":"low","instructions":"user"}}', "")
       gate("hold-review")
       since = calls().length
       forks.setTuning(true, "--model", "sonnet")
