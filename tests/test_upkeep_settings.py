@@ -255,6 +255,20 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(self.main("instructions", "reset", "--upkeep-review"), 0)
         self.assertFalse(path.exists())
 
+    def test_the_upkeep_agent_instructions_are_the_users_own_once_edited_and_shipped_after_reset(self):
+        self.assertEqual(self.main("instructions", "show", "--upkeep"), 0, self.err.getvalue())
+        self.assertIn("prompts/upkeep.md\n", self.out.getvalue())
+        self.assertEqual(self.main("instructions", "edit", "--upkeep"), 0, self.err.getvalue())
+        path = Path(self.out.getvalue().strip())
+        self.assertEqual(path, self.base / "config/omaintain/upkeep.md")
+        path.write_text("Mine.\n")
+        self.assertEqual(self.main("upkeep", "status", "--json"), 0)
+        self.assertEqual(self.answer()["agent"]["instructions"], "user")
+        self.assertEqual(self.answer()["review"]["instructions"], "shipped")
+        self.assertFalse((self.base / "config/omaintain/fork-conflicts.md").exists())  # the forks' stay shipped
+        self.assertEqual(self.main("instructions", "reset", "--upkeep"), 0)
+        self.assertFalse(path.exists())
+
     def test_the_plain_status_shows_the_schedule_and_the_agent_with_the_repos(self):
         self.assertEqual(self.main("upkeep", "schedule", "--weekdays", "friday", "--hour", "22"), 0)
         self.assertEqual(self.main("upkeep", "on", "me/app"), 0)

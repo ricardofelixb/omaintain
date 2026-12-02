@@ -563,6 +563,29 @@ class Instructions(RunnerCase):
         self.assertNotEqual(again, opened)
         self.assertEqual(again.read_text(), Path(ROOT, "prompts/fork-conflicts.md").read_text())
 
+    def edit_whose(self, flag):
+        self.out = io.StringIO()
+        self.assertEqual(self.main("instructions", "edit", flag), 0, self.err.getvalue())
+        return Path(self.out.getvalue().strip())
+
+    def test_resetting_one_role_keeps_the_others_copies_open(self):
+        conflicts = self.edit_on("vps", self.vps, "theirs\n")
+        review, upkeep_review = self.edit_whose("--review"), self.edit_whose("--upkeep-review")
+        upkeep_agent = self.edit_whose("--upkeep")
+        self.assertEqual(upkeep_agent.read_text(), (ROOT / "prompts/upkeep.md").read_text())
+        self.assertEqual(self.main("instructions", "reset", "--upkeep-review"), 0, self.err.getvalue())
+        self.assertEqual(self.panel(), {"runner": "vps", "editing": str(conflicts), "editingReview": str(review),
+                                        "editingUpkeep": str(upkeep_agent)})
+        self.editor_saves(review, "review edited\n")
+        self.assertEqual(self.main("instructions", "put", "--edited", "--review"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omaintain/review.md").read_text(), "review edited\n")
+        self.editor_saves(upkeep_agent, "upkeep edited\n")
+        self.assertEqual(self.main("instructions", "put", "--edited", "--upkeep"), 0, self.err.getvalue())
+        self.assertEqual((self.vps / ".config/omaintain/upkeep.md").read_text(), "upkeep edited\n")
+        self.editor_saves(upkeep_review, "too late\n")
+        self.assertEqual(self.main("instructions", "put", "--edited", "--upkeep-review"), 1)
+        self.assertFalse((self.vps / ".config/omaintain/upkeep-review.md").exists())
+
     def test_a_reset_caught_by_a_switch_away_and_back_leaves_the_new_instructions_alone(self):
         self.edit_on("vps", self.vps, "theirs\n")
         new = []

@@ -470,6 +470,13 @@ class Loop(Remote):
         self.assertTrue(told.startswith("Only look at names."))
         self.assertNotIn((ROOT / "prompts" / "upkeep-review.md").read_text().strip()[:200], told)
 
+    def test_the_users_upkeep_instructions_replace_the_shipped_ones_for_the_agent(self):
+        agents.put_instructions("Keep it tiny.\n", agents.UPKEEP)
+        self.start()
+        told = self.prompt()
+        self.assertTrue(told.startswith("Keep it tiny."))
+        self.assertNotIn((ROOT / "prompts" / "upkeep.md").read_text().strip()[:200], told)
+
     def test_the_default_agent_is_resolved_once_for_the_run_so_an_agent_installed_meanwhile_is_not_used(self):
         config.set_upkeep_agent({})
         both = [{"id": "claude", "name": "Claude Code", "path": "/bin/claude"}, {"id": "codex", "name": "Codex", "path": "/bin/codex"}]
