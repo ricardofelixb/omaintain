@@ -5,18 +5,20 @@ git repo as the remote, the same harness as test_upkeep_run, with ci.judge, gh a
 # pyright: basic
 
 import datetime
+import io
 import json
 import os
 import sys
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, ci, config, review, schedule, upkeep
-from support import ROOT
+from engine import agents, ci, config, github, review, schedule, upkeep
+from support import ROOT, load_entry
 from test_upkeep_run import SLUG, T0, Remote
 
 LATER = T0 + datetime.timedelta(minutes=30)
@@ -33,6 +35,7 @@ class Ci(Remote):
         self.verdict, self.failed, self.pr_state, self.pr_head, self.required = "pending", [], "OPEN", None, set()
         self.checks = [{"name": "test", "link": f"https://github.com/{SLUG}/actions/runs/77/job/5", "bucket": "fail"}]
         self.logs, self.merge_answer, self.judged, self.clock, self.after_merge = {"77": LOG}, (0, ""), [], LATER, None
+        self.checks_answer, self.real_judge = None, ci.judge
         for target, name, stand_in in (
             (ci, "judge", self.judge),
             (ci, "required_checks", lambda slug, base: self.required),
@@ -55,7 +58,7 @@ class Ci(Remote):
             return 0, json.dumps({"state": self.pr_state, "headRefOid": self.head()})
         if key == ("pr", "checks"):
             self.gh_calls.append((slug, args, None))
-            return 1, json.dumps(self.checks)  # gh exits non-zero while a check fails
+            return self.checks_answer or (1, json.dumps(self.checks))  # gh exits non-zero while a check fails
         if key == ("run", "view"):
             self.gh_calls.append((slug, args, None))
             return 0, self.logs.get(args[2], "")
@@ -210,6 +213,78 @@ class Phase(Ci):
         self.assertIn("HTTP 502", state["reason"])
         self.assertTrue(any(line.startswith("WARN ") and "HTTP 502" in line for line in self.said))
         self.assertEqual(self.tick()["reason"], "")
+
+
+class Judging(Ci):
+    """What the judgment counts and reads, with the real ci.judge over stubbed check runs."""
+
+    def real(self, runs, workflows=1):
+        for target, name, stand_in in (
+            (ci, "judge", self.real_judge),
+            (ci, "check_runs", lambda slug, sha: runs),
+            (ci, "statuses", lambda slug, sha, contexts: []),
+            (ci, "workflows", lambda slug: workflows),
+        ):
+            patch = mock.patch.object(target, name, stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_failing_cla_check_fails_an_upkeep_pr_the_forks_agent_pr_is_not_held_to_it(self):
+        self.in_checks()
+        self.real([ci.Run("completed", "success", "test"), ci.Run("completed", "failure", "CLA")])
+        state = self.tick()
+        self.assertEqual((state["phase"], state["ci"]["failed"], self.calls("pr", "merge")), ("fixing-ci", ["CLA"], []))
+        self.assertEqual(ci.judge(SLUG, "a" * 40, lambda sha: LATER, required=set(), runs=None, clock=lambda: LATER), ("passed", []))
+
+    def test_a_head_someone_else_pushed_whose_checks_never_start_is_missing_after_the_grace_not_pending_for_ever(self):
+        self.in_checks()
+        self.real([])
+        self.pr_head = "e" * 40
+        self.assertEqual(self.tick()["phase"], "checks")  # first seen
+        self.assertEqual(self.tick()["phase"], "needs-you")  # an hour on, past the grace
+        self.assertEqual(upkeep.load(SLUG)["reason"], "PR #12: no checks ran, though it has workflows")
+
+    def test_a_head_seen_again_inside_the_grace_is_still_pending(self):
+        self.in_checks()
+        self.real([])
+        self.pr_head = "e" * 40
+        state = self.tick()
+        self.clock -= datetime.timedelta(minutes=50)
+        self.assertEqual((self.tick()["phase"], state["pushed"]["sha"]), ("checks", "e" * 40))
+
+    def test_a_github_read_of_the_failed_checks_that_fails_is_retried_not_taken_for_no_checks(self):
+        self.in_checks()
+        self.verdict, self.failed = "failed", ["test"]
+        self.checks_answer = (1, "error connecting to api.github.com\n")
+        state = self.tick()
+        self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("checks", [], []))
+        self.assertIn("error connecting", state["reason"])
+        self.assertTrue(any(line.startswith("WARN ") and "error connecting" in line for line in self.said))
+        self.checks_answer = None
+        self.assertEqual(self.tick()["phase"], "fixing-ci")
+
+    def test_a_failed_log_read_is_retried_too(self):
+        self.in_checks()
+        self.verdict, self.failed = "failed", ["test"]
+        with mock.patch.object(github, "gh", lambda slug, *args, json_out=False: (1, "boom") if args[:2] == ("run", "view") else self.gh(slug, *args, json_out=json_out)):
+            state = self.tick()
+        self.assertEqual((state["phase"], self.starts), ("checks", []))
+        self.assertIn("boom", state["reason"])
+
+    def test_the_plain_status_shows_the_phase_the_pr_and_the_failed_checks_of_each_repo_with_a_run(self):
+        self.in_fixing(("test", "lint"))
+        out = io.StringIO()
+        answer = {"state": "ok", "login": "me", "message": "", "repos": [{"slug": SLUG, "private": False, "enabled": True, "merge": True}]}
+        with mock.patch.object(github, "repo_list", lambda held: answer), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "upkeep", "status"]), 0)
+        line = next(line for line in out.getvalue().splitlines() if SLUG in line)
+        for shown in ("fixing-ci", "PR #12", "test", "lint"):
+            self.assertIn(shown, line)
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "checks"})
+        out.truncate(0), out.seek(0)
+        with mock.patch.object(github, "repo_list", lambda held: answer), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "upkeep", "status"]), 0)
+        self.assertIn("checks  PR #12", out.getvalue())
 
 
 class Fixing(Ci):
