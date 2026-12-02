@@ -154,8 +154,8 @@ one side, no fork change was dropped, the repo's quick checks pass. It writes
 `VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round, as
 many rounds as it takes to a clean verdict, with no limit: only a failure below stops it sooner; it
 fixes them, or answers that a finding is wrong in `<owner>-<name>.reply.md`, and the reviewer gets that answer with the
-merge again, also when the agent pushed nothing. An agent that ends well with nothing for the reviewer (no push, and
-after findings no reply either) is started again, told so. A
+merge again, also when the agent pushed nothing. A reply without a push goes to the reviewer in the first round too;
+an agent that ends well with neither a push nor a reply is started again, told so. A
 clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. The
 clean comment carries the claim and the head it approves, so no machine merges a later push, and a later claim's
 PR that you mark ready isn't held by it; the claimer puts such a PR back to

@@ -66,7 +66,9 @@ each one, and fix it or say in your report why it is right. It runs only the rep
 When this prompt ends with a reviewer's findings, your merge is already pushed and a second agent reviewed it. Answer
 each finding: fix it in a commit of its own and push, or, where the finding is wrong, push nothing for it. Then write
 the reply file named with the findings: for each finding, the commit that fixes it or why the merge is right as it is.
-The reviewer reads your reply with the merge again, so a reply without a push is an answer, not a stop.
+The reviewer reads your reply with the merge again, so a reply without a push is an answer, not a stop. Before the
+first review the same holds: where the branch already holds the right merge, push nothing and write why in the reply
+file. A run that ends with neither a push nor a reply is started again.
 
 ## Decide rather than stop
 

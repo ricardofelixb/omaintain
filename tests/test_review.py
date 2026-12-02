@@ -301,6 +301,8 @@ class Prompts(unittest.TestCase):
         text = review.reviewer_prompt("me/app", state, "m" * 40, "/v").split("# Review the merge")[0]
         self.assertIn("# The other agent's answer to them\n\n1. X is upstream's", text)
         self.assertNotIn("answer to them", review.reviewer_prompt("me/app", {**state, "answer": ""}, "m" * 40, "/v"))
+        first = review.reviewer_prompt("me/app", {**state, "round": 1, "findings": ""}, "m" * 40, "/v")
+        self.assertIn("# The other agent's answer on why it pushed no merge\n\n1. X is upstream's", first)
 
     def facts_of(self, conventions=False):
         state = {**review.begin(CLAIM, FACTS), "round": 2, "reviewed": PUSH2, "findings": "1. earlier finding"}

@@ -25,14 +25,11 @@ FIX = (
     "reply file named below: for each finding, the commit that fixes it or why the merge is right as it is. The "
     "reviewer reads it with the merge again, also when you pushed nothing."
 )
-AGAIN_FIRST = (
-    "Your last run ended without pushing a merge to `sync/upstream`. Merge upstream, resolve the conflicts and push: "
-    "nobody else takes this over."
+FIRST = (
+    "No reviewer has seen your merge yet. Push it to `sync/upstream`, or, where the branch already holds the right merge "
+    "and you push nothing, write why in the reply file named below: the reviewer reads it with the branch as it is."
 )
-AGAIN = (
-    "Your last run ended with neither a push nor the reply file. Answer each finding below as said: a push that fixes "
-    "it, or the reply file saying why the merge is right as it is."
-)
+AGAIN = "Your last run ended with neither a push nor the reply file: do one or the other, as said above."
 CONVENTIONS = (
     "The fork keeps a `docs/fork.md` inventory: every entry on the default branch must still be present after the "
     "merge and still true; a hook or fork-owned file that disappeared is a finding."
@@ -153,8 +150,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         return state, [{"do": "none"}]
     if phase == "resolving":
         reply = (seen.get("reply") or "").strip()
-        # a later round answers findings: a reply without a push, from a run that ended well, goes to the reviewer
-        answered = state["round"] > 1 and seen.get("code") == 0 and bool(reply)
+        # a reply without a push, from a run that ended well, is a judgment for the reviewer: the merge is right as it is
+        answered = seen.get("code") == 0 and bool(reply)
         if head == state["base"] and not answered:
             if seen.get("code") != 0:  # it crashed or never started: a failure for the user
                 return needs_you("no-push")
@@ -192,12 +189,13 @@ def settled(state: Dict[str, Any], head: Optional[str], needs_you: Callable[...,
     return state, actions or [{"do": "none"}]
 
 
-def with_findings(prompt: str, round_: int, findings: str, reply_path: str = "") -> str:
-    """The resolver's prompt for a later round: the first round's, with this round's findings instead of earlier ones,
-    and the file its answer to them goes to."""
+def with_findings(prompt: str, round_: int, findings: str, reply_path: str = "", again: bool = False) -> str:
+    """The resolver's prompt for a round: the first round's, with this round's findings, if any yet, instead of earlier
+    ones, the file its answer goes to, and, `again`, that its last run left neither a push nor an answer."""
     head = prompt.split(FINDINGS, 1)[0].rstrip()
     reply = f"Reply file: {reply_path}\n\n" if reply_path else ""
-    return f"{head}{FINDINGS}{round_})\n\n{FIX}\n\n{reply}{findings.strip()}\n"
+    note = f"{AGAIN}\n\n" if again else ""
+    return f"{head}{FINDINGS}{round_})\n\n{FIX if findings.strip() else FIRST}\n\n{reply}{note}{findings.strip()}".rstrip() + "\n"
 
 
 def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_path: str) -> str:
@@ -219,7 +217,8 @@ def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_pat
     if state.get("findings"):
         lines += ["", "# The previous round's findings", "", state["findings"]]
     if state.get("answer"):
-        lines += ["", "# The other agent's answer to them", "", state["answer"]]
+        about = "to them" if state.get("findings") else "on why it pushed no merge"
+        lines += ["", f"# The other agent's answer {about}", "", state["answer"]]
     told = "\n".join(lines) + "\n\n" + agents.instructions(review=True)
     if config.conventions():
         told = f"{told.rstrip()}\n\n{CONVENTIONS}\n"
@@ -442,16 +441,13 @@ def git(where: str, *args: str) -> Tuple[int, str]:
 
 
 def start_resolver(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) -> Dict[str, Any]:
-    """A later round of the resolver: in its clone, which stays, with this round's findings in its prompt."""
+    """A round of the resolver: in its clone, which stays, with this round's findings, if any yet, in its prompt."""
     where, reply_path = agents.checkout_path(slug), reply_file(slug)
     prompt_path = agents.named(slug, ".prompt.md")
     with contextlib.suppress(FileNotFoundError):
         os.unlink(reply_path)  # an earlier round's answer is not this one's
-    findings = state["findings"]
-    if state.get("again"):  # the last run ended well without what the loop needs: told so
-        findings = f"{AGAIN}\n\n{findings}" if findings else AGAIN_FIRST
     with open(prompt_path, encoding="utf-8") as f:
-        told = with_findings(f.read(), state["round"], findings, reply_path)
+        told = with_findings(f.read(), state["round"], state["findings"], reply_path, bool(state.get("again")))
     agents.write_private(prompt_path, told)
     preset = agents.chosen()
     if not preset:
@@ -460,7 +456,7 @@ def start_resolver(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) 
 
 
 def reply_file(slug: str) -> str:
-    """Where the resolver of a later round answers the findings, for the reviewer."""
+    """Where the resolver answers the findings, or says why it pushed nothing, for the reviewer."""
     return agents.named(slug, ".reply.md")
 
 
@@ -544,7 +540,7 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
     pr = state["facts"].get("pr")
     for action in actions:
         if action["do"] == "start-resolver":
-            said = "nothing to review, the resolver again" if state.get("again") else "findings, back to the resolver"
+            said = "no push and no reply, the resolver again" if state.get("again") else "findings, back to the resolver"
             say(f"{slug}: review: {said} (round {state['round']})")
             try:
                 state["run"] = start_resolver(slug, state, spawn)

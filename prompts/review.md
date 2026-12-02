@@ -47,6 +47,9 @@ merge under review is then the one you saw before. An answer that holds settles 
 neither a fix nor the answer settles, saying why, and raise new ones as in any round. The loop runs until your verdict
 is clean, with no round limit: repeat a finding because it still holds, never only to be safe.
 
+In the first round the other agent may have pushed nothing and answered why the branch already holds the right merge.
+Review the branch as it is, with that answer, as you would a merge it pushed.
+
 ## The verdict
 
 Write the verdict file named in the facts above. Its first line is `VERDICT: clean` when every check holds, or
