@@ -26,9 +26,10 @@ Item {
     property string upkeepError: ""
     property string upkeepNote: ""
     property bool upkeepFailed: false
-    // Upkeep's own schedule and agent, as `upkeep status` says them, apart from the forks'; each has its notes.
+    // Upkeep's own schedule, agent and reviewer, as `upkeep status` says them, apart from the forks'; each has its notes.
     readonly property var upkeepSchedule: Model.upkeepScheduleOf(upkeep)
     readonly property var upkeepAgent: upkeep && upkeep.agent ? upkeep.agent : null
+    readonly property var upkeepReview: upkeep && upkeep.review ? upkeep.review : null
     // An error answer (an unreadable config) holds neither, and its message is what to show instead of defaults.
     // A refresh that failed keeps the old answer, but its error is what to show then, not settings that may be stale.
     // An answer with a message of its own (GitHub logged out) still carries the local settings, which stay shown.
@@ -41,6 +42,8 @@ Item {
     property bool upkeepScheduleFailed: false
     property string upkeepAgentNote: ""
     property bool upkeepAgentFailed: false
+    readonly property bool upkeepAgentSaving: (changing && changeTarget === "upkeep-agent" && changeRunner === runner)
+        || changeQueue.some(function(c) { return c.target === "upkeep-agent" })
     property bool upkeepRolesWanted: false  // the upkeep settings were shown: its agent's models are listed too
     readonly property var upkeepRepos: upkeep && Array.isArray(upkeep.repos) ? Model.withSwitches(upkeep.repos, switches) : []
     property string error: ""
@@ -131,6 +134,9 @@ Item {
     // Choosing a runner names none, so a copy opened before is no longer watched.
     property string editing: ""
     property string editingReview: ""
+    property string editingUpkeepReview: ""
+    // The copies edited, by their `instructions` flag ("" for the agent's), waiting to be sent one at a time.
+    property var putWaiting: []
     readonly property bool remote: runner !== Model.LOCAL
     property int remoteBadge: 0
     property bool unreachable: false
@@ -277,7 +283,7 @@ Item {
             const current = upkeep !== null && upkeep.schedule && upkeep.agent ? upkeep : null;
             const outdated = upkeepAskedAt !== upkeepEdits && current !== null;
             const schedule = outdated ? current.schedule : data.schedule;
-            upkeep = Object.assign({}, data, outdated ? { schedule: schedule, agent: current.agent } : {},
+            upkeep = Object.assign({}, data, outdated ? { schedule: schedule, agent: current.agent, review: current.review } : {},
                                    schedule ? { schedule: Model.withQueuedSchedule(schedule, pendingChanges()) } : {});
             upkeepRefreshFailed = false;
             upkeepError = data.state === "ok" ? "" : String(data.message || "");
@@ -550,6 +556,8 @@ Item {
             upkeepAgentFailed = answer.failed;
             if (answer.agent && upkeep !== null)
                 upkeep = Object.assign({}, upkeep, { agent: answer.agent });
+            if (answer.upkeepReview && upkeep !== null)
+                upkeep = Object.assign({}, upkeep, { review: answer.upkeepReview });
         } else if (target === "fork") {
             forkNote = answer.note;
             forkFailed = answer.failed;
@@ -616,41 +624,24 @@ Item {
         change(["upkeep", "schedule", "--hour", String(hour)], "upkeep-schedule");
     }
 
-    function upkeepAgentSaveText(field) {
-        if (changing && changeTarget === "upkeep-agent" && changeRunner === runner) {
-            const active = Model.upkeepAgentSaveLabel(changeCommand, field);
-            if (active !== "")
-                return active;
-        }
-        for (const item of changeQueue) {
-            const queued = item.target === "upkeep-agent" ? Model.upkeepAgentSaveLabel(item.command, field) : "";
-            if (queued !== "")
-                return queued;
-        }
-        return "";
+    // The agent and reviewer settings below are the forks', or with `forUpkeep` upkeep's own (`upkeep agent|review`).
+    function roleCommand(forReview, forUpkeep) {
+        return forUpkeep ? ["upkeep", forReview ? "review" : "agent"] : [forReview ? "set-review" : "set-agent"];
     }
 
-    function setUpkeepAgent(id) {
-        change(["upkeep", "agent", id], "upkeep-agent");
+    function roleChange(forReview, forUpkeep, args) {
+        change(roleCommand(forReview, forUpkeep).concat(args), forUpkeep ? "upkeep-agent" : "agent");
     }
 
-    function setUpkeepCustomAgent(command) {
-        change(["upkeep", "agent", "--custom", command], "upkeep-agent");
-    }
-
-    // Upkeep's model or effort, "default" for the harness's own.
-    function setUpkeepTuning(flag, value) {
-        change(["upkeep", "agent", flag, value === "" ? Model.DEFAULT : value], "upkeep-agent");
-    }
-
-    function agentSaveText(forReview, field) {
-        if (changing && changeTarget === "agent" && changeRunner === runner) {
+    function agentSaveText(forReview, field, forUpkeep) {
+        const target = forUpkeep ? "upkeep-agent" : "agent";
+        if (changing && changeTarget === target && changeRunner === runner) {
             const active = Model.agentSaveLabel(changeCommand, forReview, field);
             if (active !== "")
                 return active;
         }
         for (const item of changeQueue) {
-            if (item.target !== "agent")
+            if (item.target !== target)
                 continue;
             const queued = Model.agentSaveLabel(item.command, forReview, field);
             if (queued !== "")
@@ -659,37 +650,38 @@ Item {
         return "";
     }
 
-    function setAgent(id) {
-        change(["set-agent", id], "agent");
+    function setAgent(id, forUpkeep) {
+        roleChange(false, forUpkeep, [id]);
     }
 
-    function setCustomAgent(command) {
-        change(["set-agent", "--custom", command], "agent");
+    function setCustomAgent(command, forUpkeep) {
+        roleChange(false, forUpkeep, ["--custom", command]);
     }
 
     // The switch is the runner's; the skill's copies are this machine's, made once the runner saved the switch on
     // and taken back once it saved it off.
-    // The review switch and the reviewer ("same" is the resolver's agent).
+    // The forks' review switch (upkeep's review is always on) and the reviewer ("same" is the agent).
     function setReview(on) {
         change(["set-review", on ? "on" : "off"], "agent");
     }
 
-    function setReviewer(id) {
-        change(["set-review", "--agent", id], "agent");
+    function setReviewer(id, forUpkeep) {
+        roleChange(true, forUpkeep, ["--agent", id]);
     }
 
-    function setCustomReviewer(command) {
-        change(["set-review", "--custom", command], "agent");
+    function setCustomReviewer(command, forUpkeep) {
+        roleChange(true, forUpkeep, ["--custom", command]);
     }
 
     // A role's model or effort, "default" for the harness's own; the engine drops an effort the new model doesn't take.
-    function setTuning(forReview, flag, value) {
-        change([forReview ? "set-review" : "set-agent", flag, value === "" ? Model.DEFAULT : value], "agent");
+    function setTuning(forReview, flag, value, forUpkeep) {
+        roleChange(forReview, forUpkeep, [flag, value === "" ? Model.DEFAULT : value]);
     }
 
     onAgentChanged: if (agent !== null) listRoles()
     onReviewChanged: if (review !== null) listRoles()
     onUpkeepAgentChanged: if (upkeepRolesWanted && upkeepAgent !== null) listRoles()
+    onUpkeepReviewChanged: if (upkeepRolesWanted && upkeepReview !== null) listRoles()
 
     function forgetListings() {
         upkeepRolesWanted = false;
@@ -709,7 +701,7 @@ Item {
         var copy = Object.assign({}, listings);
         var roles = [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)];
         if (upkeepRolesWanted)
-            roles.push(Model.tuningOf(upkeepAgent, null, false));
+            roles.push(Model.tuningOf(upkeepAgent, upkeepReview, false), Model.tuningOf(upkeepAgent, upkeepReview, true));
         roles.forEach(function(role) {
             if (role && role.preset !== "" && copy[role.preset] === undefined) {
                 copy[role.preset] = "listing";
@@ -749,14 +741,34 @@ Item {
     }
 
     // Edit opens the user's copy (made from the shipped file at first) in their editor; reset removes it. With
-    // `forReview` these are the reviewer's instructions.
-    function instructions(action, forReview) {
+    // `forReview` these are the reviewer's instructions, and with `forUpkeep` too upkeep's reviewer's.
+    function instructions(action, forReview, forUpkeep) {
         if (!ready || instructionsProcess.running)
             return ;
-        agentNote = "";
-        agentFailed = false;
-        instructionsProcess.command = [helperPath(), "instructions", action].concat(forReview ? ["--review"] : []);
+        roleNote(!!forUpkeep, "", false);
+        instructionsProcess.forUpkeep = !!forUpkeep;
+        instructionsProcess.command = [helperPath(), "instructions", action].concat(instructionsFlags(forReview, forUpkeep));
         instructionsProcess.running = true;
+    }
+
+    function putLater(flag) {
+        if (putWaiting.indexOf(flag) < 0)
+            putWaiting = putWaiting.concat([flag]);
+        putTimer.restart();
+    }
+
+    function instructionsFlags(forReview, forUpkeep) {
+        return forUpkeep ? ["--upkeep-review"] : forReview ? ["--review"] : [];
+    }
+
+    function roleNote(forUpkeep, text, failed) {
+        if (forUpkeep) {
+            upkeepAgentNote = text;
+            upkeepAgentFailed = failed;
+        } else {
+            agentNote = text;
+            agentFailed = failed;
+        }
     }
 
     function canSync(slug) {
@@ -930,11 +942,13 @@ Item {
             root.runner = Model.runnerOf(panel);
             root.editing = Model.editingOf(panel);
             root.editingReview = Model.editingOf(panel, true);
+            root.editingUpkeepReview = Model.editingOf(panel, "upkeep-review");
         }
         onLoadFailed: {
             root.runner = Model.LOCAL;
             root.editing = "";
             root.editingReview = "";
+            root.editingUpkeepReview = "";
         }
     }
 
@@ -1021,7 +1035,7 @@ Item {
         printErrors: false
         onFileChanged: {
             reload();
-            putTimer.restart();
+            root.putLater("");
         }
     }
 
@@ -1031,7 +1045,17 @@ Item {
         printErrors: false
         onFileChanged: {
             reload();
-            putReviewTimer.restart();
+            root.putLater("--review");
+        }
+    }
+
+    FileView {
+        path: root.editingUpkeepReview
+        watchChanges: true
+        printErrors: false
+        onFileChanged: {
+            reload();
+            root.putLater("--upkeep-review");
         }
     }
 
@@ -1046,21 +1070,12 @@ Item {
                 restart();
                 return ;
             }
-            putProcess.command = [root.helperPath(), "instructions", "put", "--edited"];
-            putProcess.running = true;
-        }
-    }
-
-    Timer {
-        id: putReviewTimer
-
-        interval: 500
-        onTriggered: {
-            if (putProcess.running) {
-                restart();
+            if (root.putWaiting.length === 0)
                 return ;
-            }
-            putProcess.command = [root.helperPath(), "instructions", "put", "--edited", "--review"];
+            const flag = root.putWaiting[0];
+            root.putWaiting = root.putWaiting.slice(1);
+            putProcess.forUpkeep = flag === "--upkeep-review";
+            putProcess.command = [root.helperPath(), "instructions", "put", "--edited"].concat(flag ? [flag] : []);
             putProcess.running = true;
         }
     }
@@ -1068,15 +1083,17 @@ Item {
     Process {
         id: putProcess
 
+        property bool forUpkeep: false
+
         running: false
         command: []
         onExited: function(exitCode) {
-            if (exitCode !== 0) {
-                root.agentNote = String(putErrors.text || "").trim() || "Could not send the instructions to " + root.runnerName + ".";
-                root.agentFailed = true;
-            } else {
+            if (exitCode !== 0)
+                root.roleNote(forUpkeep, String(putErrors.text || "").trim() || "Could not send the instructions to " + root.runnerName + ".", true);
+            else
                 Qt.callLater(function() { root.refresh(true) });
-            }
+            if (root.putWaiting.length > 0)
+                putTimer.restart();
         }
 
         stderr: StdioCollector {
@@ -1236,13 +1253,13 @@ Item {
     Process {
         id: instructionsProcess
 
+        property bool forUpkeep: false
+
         running: false
         command: []
         onExited: function(exitCode) {
-            if (exitCode !== 0) {
-                root.agentNote = String(instructionsErrors.text || "").trim() || "Could not change the instructions.";
-                root.agentFailed = true;
-            }
+            if (exitCode !== 0)
+                root.roleNote(forUpkeep, String(instructionsErrors.text || "").trim() || "Could not change the instructions.", true);
             Qt.callLater(function() { root.refresh(true) });
         }
 
