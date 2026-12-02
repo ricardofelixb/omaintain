@@ -333,8 +333,11 @@ fork keeps its entry.
 
 ## Settings
 
-The panel's gear turns it to the settings, in the tabs Sync, Agent, Review and Machines. The Sync tab starts with two
-switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on. A terminal
+The panel's gear turns it to the settings of the front tab it was on, Forks or Upkeep, in the same three tabs:
+Schedule, Agent and Review. Nothing in them is shared between forks and upkeep. The line under the panel's title,
+"Runs on vps" or "Runs here", is the one setting both share: it opens the machines (see Machine).
+
+The forks' Schedule tab starts with two switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on. A terminal
 sets the same two and `agent`, which the panel leaves out:
 
 ```sh
@@ -391,7 +394,7 @@ its log, which is kept for a week in `$XDG_STATE_HOME/omaintain/checks/`.
   for its merge, before the branch moves again.
 - On without a check command, the fork gets a `WARN` and nothing merges.
 
-Choose Daily or Weekly, a weekday for Weekly, and an hour in the panel's Sync tab. The default for all forks is
+Choose Daily or Weekly, a weekday for Weekly, and an hour in the panel's Schedule tab. The default for all forks is
 Monday at 03:00 in the runner's local time. If the runner was off at the scheduled time, its next check catches up.
 
 ```sh
@@ -464,7 +467,7 @@ omaintain schedule show --json   # {"installed", "active", "next", "version"}
 ## Machine
 
 One machine runs the maintenance: this one, a peer on your Tailscale network, or any ssh host you type in the
-panel's Machine section (an always-on machine such as a headless VPS suits it best). Two machines running it are
+panel's machines, opened from the "Runs on" line under its title (an always-on machine such as a headless VPS suits it best). Two machines running it are
 still safe, GitHub is the lock, but one is enough.
 
 ```sh
@@ -505,7 +508,7 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
 1. The agent works in a fresh clone on a new branch with the simplify prompt for that folder: it picks the one or two
    spots most worth simplifying and cleans them and the code they connect to, with no behavior change. Nothing worth
    changing means nothing changes. It edits files only; the engine commits and pushes.
-2. A reviewer, the same agent, reads the change. Its findings go back to the agent until the review is clean.
+2. A reviewer, the agent unless upkeep's Review tab picks another, reads the change. Its findings go back to the agent until the review is clean.
 3. The engine pushes the branch and opens the PR as a draft. With "Merge when checks pass" on for the repo it opens the
    PR ready instead.
 4. A ready PR waits for its checks: green ones squash-merge it, failed ones start the agent again with the failed logs
@@ -516,10 +519,12 @@ fails, or either loop reaching its limit of 20 agent launches (not a setting). A
 the agent gets the findings or the failed logs and tries again. The panel's Upkeep tab shows the repos that need you
 and the bar badge counts them.
 
-Upkeep has its own schedule and agent, apart from the fork settings. The gear on the Upkeep tab opens them: the day
-chips (Monday and Thursday by default, at least one stays chosen), the hour (03:00 by default, the runner's clock)
-and the agent with its model and effort (the first installed preset by default, a custom command allowed). Which
-machine runs it is the fork settings' Machines tab: one runner serves both.
+Upkeep has its own schedule, agent and reviewer, apart from the fork settings. The gear on the Upkeep tab opens them:
+Schedule has the day chips (Monday and Thursday by default, at least one stays chosen) and the hour (03:00 by default,
+the runner's clock); Agent the agent with its model and effort (the first installed preset by default, a custom command
+allowed); Review the reviewer with its model and effort ("Same as the agent" by default, with the agent's model and
+effort) and its instructions, shipped as `prompts/upkeep-review.md` until you edit them. Upkeep always reviews: there is
+no switch. A run keeps the agent and reviewer it started with. One runner serves both forks and upkeep.
 
 ```sh
 omaintain upkeep repos --json                          # your own repos and whether each is on
@@ -528,6 +533,8 @@ omaintain upkeep on owner/repo                         # or: off
 omaintain upkeep merge owner/repo on                   # or: off. Open PRs ready and merge them when checks pass
 omaintain upkeep schedule --weekdays monday,thursday --hour 3
 omaintain upkeep agent pi --model sonnet --effort high # or: --custom '<command>'; model/effort `default` clears
+omaintain upkeep review --agent codex --model gpt-5    # or: --agent same (the agent), --custom '<command>'
+omaintain instructions edit|reset|show --upkeep-review # the upkeep reviewer's instructions
 omaintain upkeep run [--repo owner/repo [--now]]       # a run now; --now starts that repo even when not due
 ```
 
