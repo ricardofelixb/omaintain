@@ -10,7 +10,7 @@ import re
 import shlex
 import subprocess
 import time
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Tuple
 
 from engine import agents, config, github
 
@@ -266,12 +266,16 @@ def drop(slug: str) -> None:
         os.unlink(state_path(slug))
 
 
+def lock(slug: str, wait: float = 0) -> ContextManager[bool]:
+    """The fork's lock, as `hold` gives it."""
+    return hold(agents.named(slug, ".lock"), wait)
+
+
 @contextlib.contextmanager
-def lock(slug: str, wait: float = 0) -> Iterator[bool]:
-    """Whether this step holds the fork's lock; a second step at the same time gets False and leaves at once, or
+def hold(path: str, wait: float = 0) -> Iterator[bool]:
+    """Whether this step holds the lock file; a second step at the same time gets False and leaves at once, or
     after `wait` seconds of trying: an agent's exit wake waits, so that the step holding the lock, which may just
     have started that agent, saves its state before the wake reads it."""
-    path = agents.named(slug, ".lock")
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
