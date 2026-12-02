@@ -59,6 +59,10 @@ checks pass.
                                                    when upkeep runs, on the runner's own clock
   omaintain upkeep agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
                                                    upkeep's own agent, apart from the forks'
+  omaintain upkeep run [--repo <slug> [--now]]
+                                                   start the agent on the next folder of a due repo (or the one
+                                                   named, due or not with --now); the timer does this after the forks
+  omaintain upkeep step <slug>      what the agent's exit wakes: commit, push and open the PR
   omaintain runner use <target>|local
                                                    the machine that runs the maintenance: set it up over ssh, and
                                                    from then on the commands above run there (skills, machines,
@@ -79,7 +83,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import agents, config, copies, github, merge_report, review, runner, schedule, skills, status, sync, tailnet  # noqa: E402
+from engine import agents, config, copies, github, merge_report, review, runner, schedule, skills, status, sync, tailnet, upkeep  # noqa: E402
 
 
 def tuning(command: argparse.ArgumentParser) -> None:
@@ -148,6 +152,10 @@ def parser() -> argparse.ArgumentParser:
     pick.add_argument("preset", nargs="?")
     pick.add_argument("--custom", metavar="COMMAND")
     tuning(chosen_)
+    running = steps.add_parser("run", allow_abbrev=False, help="start the next upkeep run of a due repo, or of the one named")
+    running.add_argument("--repo", metavar="SLUG", help="the repo to run")
+    running.add_argument("--now", action="store_true", help="with --repo: start it now, due or not")
+    steps.add_parser("step", allow_abbrev=False, help="the next step of a repo's upkeep run").add_argument("slug")
     skills_ = commands.add_parser("skills", allow_abbrev=False, help="the omaintain-forks skill in this machine's harnesses")
     skills_.add_argument("action", choices=("install", "remove", "status"))
     skills_.add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -440,6 +448,7 @@ def upkeep_status() -> int:
     try:
         held = config.upkeep()
         answer = {**answer, "schedule": held["schedule"], "agent": agents.summary(agents.installed(), held["agent"])}
+        answer["repos"] = [{**repo, "run": upkeep.status_of(repo["slug"])} for repo in answer.get("repos", [])]
     except config.ConfigError as error:
         answer = {"state": "error", "login": "", "message": github.redact(str(error)), "repos": []}
     print(json.dumps(answer))
@@ -464,6 +473,22 @@ def show_upkeep(with_settings: bool) -> int:
     return 0
 
 
+def upkeep_step(slug: str) -> int:
+    """`upkeep step`: what an upkeep agent's exit wakes: the repo's run takes its next step, once the step that may have
+    just started it (and holds the repo's lock) saved it."""
+    try:
+        upkeep.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
+    except (OSError, ValueError, config.ConfigError) as error:
+        print(f"WARN {github.redact(slug)}: upkeep: {github.redact(str(error))}", flush=True)
+        return 1
+    return 0
+
+
+def tend_upkeep(only: Optional[str] = None, force: bool = False) -> int:
+    """After the forks: start at most one due repo of upkeep, or the one named (`force`: due or not). Warnings are 1."""
+    return 1 if upkeep.tend(lambda line: print(line, flush=True), only=only, force=force) else 0
+
+
 def manage_upkeep(args: argparse.Namespace) -> int:
     """`upkeep`: the settings of the upkeep of your own repos, apart from the forks'."""
     if args.step in ("repos", "status") and not args.json:
@@ -479,6 +504,10 @@ def manage_upkeep(args: argparse.Namespace) -> int:
         return upkeep_merge(args.slug, args.value)
     if args.step == "schedule":
         return upkeep_reschedule(args.weekdays, args.hour)
+    if args.step == "run":
+        return with_run_lock(lambda: tend_upkeep(args.repo, args.now))
+    if args.step == "step":
+        return upkeep_step(args.slug)
     return choose_agent(args.preset, args.custom, args.model, args.effort, upkeep=True)
 
 
@@ -572,6 +601,8 @@ def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> in
         except (schedule.Error, config.ConfigError, OSError) as error:
             print(f"WARN schedule: {github.redact(str(error))}", flush=True)
             return 1
+    if not dry and not only:
+        warnings += upkeep.tend(lambda line: print(line, flush=True))
     return 1 if warnings else 0
 
 
@@ -853,7 +884,7 @@ def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]
             return 1  # not 2, which says the runner is unreachable
     if args.command == "instructions" and args.action == "put":
         data = sys.stdin.buffer.read()
-    detach = args.command == "retry" or (args.command == "run" and args.now)
+    detach = args.command == "retry" or (args.command == "run" and args.now) or (args.command == "upkeep" and args.step == "run" and args.now)
     return runner.forward(target, argv, data, detach=detach)
 
 
@@ -874,6 +905,8 @@ def main(argv: List[str]) -> int:
     args = top.parse_args(argv)  # an unknown argument is refused here, before anything runs
     if args.command == "run" and args.now and not args.fork:
         top.error("--now needs --fork")
+    if args.command == "upkeep" and args.step == "run" and args.now and not args.repo:
+        top.error("--now needs --repo")
     if args.command == "merge-report":  # about the checkout it runs in, so here whatever machine runs the maintenance
         return report_merge(args.merge, args.fresh, args.timeout, args.json)
     chosen = (tailnet.LOCAL, "") if args.here else runner.choice()
