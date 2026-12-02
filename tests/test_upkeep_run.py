@@ -202,6 +202,7 @@ class Remote(unittest.TestCase):
         self.git(work, "commit", "-q", "-m", "first")
         self.git(work, "push", "-q", str(self.remote), "main")
         self.gh_calls, self.gh_answer, self.starts, self.said = [], (0, f"https://github.com/{SLUG}/pull/12"), [], []
+        self.listed = (0, "[]")  # the repo's open PRs: none
         self.viewed = (1, "gh: no network")  # what `gh pr view` says of the PR: a read that fails, until a test says otherwise
         for target, name, stand_in in (
             (github, "remote_url", lambda slug: f"file://{self.remote}"),
@@ -225,6 +226,8 @@ class Remote(unittest.TestCase):
     def gh(self, slug, *args, json_out=False):
         if args[:2] == ("pr", "view"):
             return self.viewed
+        if args[:2] == ("pr", "list"):
+            return self.listed
         self.gh_calls.append((slug, args, Path(args[args.index("--body-file") + 1]).read_text() if "--body-file" in args else None))
         return self.gh_answer
 
@@ -667,6 +670,45 @@ class After(Remote):
         upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "needs-you", "reason": "PR #12: no checks ran"})
         self.assertEqual(self.tend(monday), [])
         self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("needs-you", []))
+
+    def test_a_closed_pr_the_owner_reopens_before_the_next_slot_holds_it_again(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "CLOSED", "headRefOid": "abc"}')
+        self.tend(T0 + datetime.timedelta(days=1))
+        self.assertEqual(upkeep.load(SLUG)["phase"], "closed")
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
+    def test_a_repo_switched_off_and_on_again_with_its_pr_still_open_does_not_start_another(self):
+        monday = self.drafted()
+        config.set_upkeep_enabled(SLUG, False)
+        self.tend(monday)  # the sweep takes the state of a repo that is off
+        self.assertIsNone(upkeep.load(SLUG))
+        config.set_upkeep_enabled(SLUG, True)
+        self.listed = (0, json.dumps([{"number": 12, "headRefName": "omaintain/upkeep-20261203-0304"}, {"number": 3, "headRefName": "feature"}]))
+        self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
+        self.assertEqual((upkeep.load(SLUG), self.starts, self.said), (None, [], [f"upkeep {SLUG}: waiting on PR #12"]))
+        self.listed = (1, "gh: no network")
+        self.assertEqual(len(self.tend(monday)), 1)  # a read that fails holds it too
+        self.assertEqual((upkeep.load(SLUG), self.starts), (None, []))
+
+    def test_a_repo_after_the_one_that_starts_has_its_merged_pr_noted_all_the_same(self):
+        monday = self.drafted()
+        other = "me/zed"
+        config.set_upkeep_enabled(other, True)
+        upkeep.save(other, {**upkeep.load(SLUG), "pr": {"number": 5, "url": ""}})
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((len(self.starts), upkeep.load(SLUG)["phase"], upkeep.load(other)["phase"]), (1, "implementing", "merged"))
+
+    def test_a_pr_that_needs_you_and_is_merged_lets_go_of_its_clone(self):
+        monday = self.drafted()
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "needs-you", "reason": "PR #12: no checks ran"})
+        os.makedirs(upkeep.clone_path(SLUG))
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.tend(T0 + datetime.timedelta(days=1))
+        self.assertEqual((upkeep.load(SLUG)["phase"], os.path.lexists(upkeep.clone_path(SLUG))), ("merged", False))
 
     def test_a_pr_merged_before_its_slot_is_noted_and_the_slot_still_comes(self):
         self.drafted()

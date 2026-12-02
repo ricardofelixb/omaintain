@@ -492,28 +492,44 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
     }  # fmt: skip
 
 
-def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], object]) -> Optional[int]:
-    """The number of the PR a repo's last run left open, draft or ready, which the repo waits on, else None. Its state is
-    read from GitHub: once merged or closed the phase says so and the repo's slots are its own again. A read that failed,
-    or a repo another step holds, leaves it waiting."""
-    number = ((state or {}).get("pr") or {}).get("number")
-    if not number or (state or {}).get("phase") in ("merged", "closed"):
-        return None
+def swept(slug: str, warn: Callable[[str], object]) -> str:
+    """What a repo with no state waits on, as the words for it: an open upkeep PR, which a switch off and on may have left
+    behind with the state. A read that failed leaves it waiting."""
+    try:
+        code, out = github.gh(slug, "pr", "list", "--state", "open", "--json", "number,headRefName", "--limit", "100", json_out=True)
+        if code:
+            raise ValueError(brief(out))
+        number = next((row["number"] for row in json.loads(out) if str(row["headRefName"]).startswith(BRANCH)), None)
+    except (ValueError, KeyError, TypeError) as error:
+        warn(f"upkeep {slug}: gh pr list failed (exit {code}): {error}")
+        return "its open PRs, which it could not read"
+    return f"PR #{number}" if number else ""
+
+
+def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], object]) -> str:
+    """What a repo's last run left open, draft or ready, as the words for it ("PR #12"), else "". Its state is read from
+    GitHub: a merged PR ends the wait for good, a closed one is read again for the owner may reopen it (it is a draft
+    again then), and the retained clone of either is let go. A read that failed, or a repo another step holds, leaves
+    it waiting."""
+    number, phase = ((state or {}).get("pr") or {}).get("number"), (state or {}).get("phase")
+    if not number or phase == "merged":
+        return ""
+    label = f"PR #{number}"
     try:
         found = pr_view(slug, number)["state"]
     except agents.Error as error:
-        warn(f"upkeep {slug}: PR #{number}: {error}")
-        return number
-    if found not in ("MERGED", "CLOSED"):
-        return number
-    with lock(slug) as mine:
-        if not mine:
-            return number
-        held = load(slug) or {}
-        if (held.get("pr") or {}).get("number") != number or held.get("phase") in LIVE:  # a run began since the read
-            return number
-        save(slug, {**held, "phase": found.lower(), "reason": ""})
-    return None
+        warn(f"upkeep {slug}: {label}: {error}")
+        return label
+    new = found.lower() if found in ("MERGED", "CLOSED") else ("draft" if phase == "closed" else phase)
+    if new != phase:
+        with lock(slug) as mine:
+            held = load(slug) or {}
+            if not mine or (held.get("pr") or {}).get("number") != number or held.get("phase") in LIVE:  # or a run began since
+                return label
+            save(slug, {**held, "phase": new, "reason": ""})
+            if new in ("merged", "closed"):
+                release(slug)
+    return "" if new in ("merged", "closed") else label
 
 
 def tend(
@@ -550,14 +566,19 @@ def tend(
                 advance(slug, said, clock, start=start)  # its agent ended and its wake was lost, or its checks are due a look
         if not only:
             sweep(at)
+        holding: Dict[str, str] = {}  # read before the loop below, which stops at the first repo it starts
+        for slug in [only] if only else on:
+            state = load(slug)
+            if not (state and state.get("phase") in LIVE):
+                holding[slug] = waits(slug, state, warn)
         for slug in [only] if only else on:
             state = load(slug)
             if state and state.get("phase") in LIVE:
                 continue
-            number = waits(slug, state, warn)
-            if number:  # one open PR per repo: the next run waits for the user to merge or close it
+            label = holding.get(slug) or ("" if state else swept(slug, warn))
+            if label:  # one open PR per repo: the next run waits for the user to merge or close it
                 if force:
-                    say(f"upkeep {slug}: waiting on PR #{number}")
+                    say(f"upkeep {slug}: waiting on {label}")
                 continue
             if not (force or due(state, after)):
                 continue

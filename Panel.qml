@@ -332,7 +332,6 @@ Panel {
       readonly property string prUrl: !!run && !!run.pr ? Model.upkeepUrl(repo) : ""
       readonly property string logText: !!run ? String(run.log || "") : ""  // shown whatever its characters
       readonly property string logPath: Model.plainPath(logText)  // opened in an editor only when plain
-      readonly property bool prDone: !!run && (run.phase === "draft" || run.phase === "merged" || run.phase === "closed")
       width: front.width
       spacing: Style.space(2)
       opacity: forks.unreachable ? 0.5 : 1
@@ -387,7 +386,7 @@ Panel {
               }
 
               Button {
-                visible: upkeepRow.prDone && upkeepRow.prUrl !== ""
+                visible: upkeepRow.prUrl !== ""
                 text: "Open PR"
                 foreground: root.foreground
                 fontFamily: root.fontFamily
