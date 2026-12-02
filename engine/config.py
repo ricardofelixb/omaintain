@@ -17,8 +17,6 @@ FORK_SWITCHES = {"tags": "tags", "local-checks": "localChecks"}  # a fork's own 
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 SCHEDULE = {"every": "week", "weekday": "monday", "hour": 3}  # when all forks sync, on the runner's own clock
 UPKEEP_SCHEDULE = {"weekdays": ["monday", "thursday"], "hour": 3}  # when upkeep runs, on the runner's own clock
-REVIEW_ROUNDS = (1, 5)  # the review rounds the user may choose
-DEFAULT_REVIEW_ROUNDS = 3
 
 
 class ConfigError(Exception):
@@ -234,22 +232,15 @@ def set_conventions(on: bool) -> None:
 
 
 def review() -> Dict[str, Any]:
-    """The review of the agent's merge, for all forks: {"enabled", "rounds", "agent"}, the default for each the
-    config lacks or holds wrong; "agent" {} is the resolver's."""
+    """The review of the agent's merge, for all forks: {"enabled", "agent"}, the default for each the config lacks or
+    holds wrong; "agent" {} is the resolver's. A "rounds" from when the cap was a setting is left unread."""
     held = load().get("review")
     held = held if isinstance(held, dict) else {}
-    rounds = held.get("rounds")
-    return {
-        "enabled": held.get("enabled") is not False,
-        "rounds": rounds if type(rounds) is int and REVIEW_ROUNDS[0] <= rounds <= REVIEW_ROUNDS[1] else DEFAULT_REVIEW_ROUNDS,
-        "agent": choice_of(held.get("agent")),
-    }
+    return {"enabled": held.get("enabled") is not False, "agent": choice_of(held.get("agent"))}
 
 
-def set_review(enabled: Optional[bool] = None, rounds: Optional[int] = None, choice: Optional[Dict[str, str]] = None) -> None:
+def set_review(enabled: Optional[bool] = None, choice: Optional[Dict[str, str]] = None) -> None:
     """Save what is given of the review, keeping the rest; `choice` {} is the resolver's agent."""
-    if rounds is not None and not REVIEW_ROUNDS[0] <= rounds <= REVIEW_ROUNDS[1]:
-        raise ConfigError(f"{rounds} review rounds is not possible; choose {REVIEW_ROUNDS[0]} to {REVIEW_ROUNDS[1]}")
     with transaction():
         data = load()
         held = {key: value for key, value in review().items() if key != "agent"}
@@ -258,8 +249,6 @@ def set_review(enabled: Optional[bool] = None, rounds: Optional[int] = None, cho
             held["agent"] = current
         if enabled is not None:
             held["enabled"] = enabled
-        if rounds is not None:
-            held["rounds"] = rounds
         if choice is not None:
             held.pop("agent", None)
             if choice:

@@ -416,7 +416,7 @@ class Job:
         self.track(number, tip, self.made(claim), tip == claim, state)
         if state["phase"] in review.ACTIVE:
             doing = "reviewing" if state["phase"] == "reviewing" else "an agent resolves"
-            self.log(f"{doing} the upstream sync conflicts (round {state['round']} of {state['rounds']})")
+            self.log(f"{doing} the upstream sync conflicts (round {state['round']})")
             return True
         if state["phase"] == "needs-you":
             self.loop_said = True
@@ -475,17 +475,17 @@ class Job:
         prompt_path, log = agents.named(slug, ".prompt.md"), agents.named(slug, ".log")
         loop: Optional[Dict[str, Any]] = None
         if reviewed:
-            rounds = config.review()["rounds"]
             known = {"base": self.base, "theirs": self.theirs, "sha": theirs, "files": files, "parent": self.fork.parent, "pr": number, "identity": self.identity}
-            loop, _ = review.step(review.begin(claim, rounds, known), {"done": False}, now().timestamp())
+            loop, _ = review.step(review.begin(claim, known), {"done": False}, now().timestamp())
             log = review.run_files(slug, "resolver", 1)[0]
         with review.lock(slug, review.WAKE_WAIT if reviewed else 0):  # its exit wake reads the loop once saved
             try:
                 where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
                 facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
                 agents.private(prompt_path)
+                told = agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed)
                 with open(prompt_path, "w") as f:
-                    f.write(agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed))
+                    f.write(review.resolver_prompt(slug, told, loop) if loop is not None else told)
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
                     unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"

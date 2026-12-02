@@ -91,8 +91,9 @@ SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read once their loop is over
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
-    r"\.(review|log|done|prompt\.md|review\.prompt\.md|verdict\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
+    r"\.(review|log|done|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
+DEADLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deadline.py")  # a run's limit, inside its command
 TMP = ".tmp-"  # before <owner>-<name>: a run's temp folder, a name no fork's clone or file has
 LOOP = (".lock", ".loop.json")  # the review loop's own: review drops its state, and its sweep the lock
 # Told to the resolver when a second agent reviews its merge: the engine readies the PR once the review is clean.
@@ -108,7 +109,10 @@ MERGE_REPORT = (
     "checks, each failure marked new or also upstream's."
 )
 # The skill is written for an agent that someone answers; the one of a conflict has nobody.
-UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
+UNATTENDED = (
+    "Nobody answers questions here, so where these conventions say to ask, choose what keeps the fork's behavior and "
+    "say so in your report."
+)
 
 
 class Facts(NamedTuple):
@@ -785,22 +789,37 @@ def private(path: str, mode: int = 0o600) -> None:
     os.chmod(path, mode)
 
 
+def user_session() -> bool:
+    """Whether the user's systemd manager answers, so that a run can have a unit of its own."""
+    try:
+        argv = ["systemctl", "--user", "show-environment"]
+        return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=FOUND).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def start(
     cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = "",
-    tmp: str = "",
+    tmp: str = "", contained: bool = False, limit: int = 0, tag: str = "",
 ) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
-    systemd as a unit of its own, named `unit` when given; otherwise in a session of its own. `tmp` is made its temp
+    systemd as a unit of its own, named `unit` when given; a `contained` run instead whenever, and only when, the user
+    has a systemd session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tag`, NAME=VALUE, is set in
+    its environment. One in a unit with a `limit` has that unit killed after that many seconds. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
     {"unit": name} or {"pid": pid}."""
     argv = [login_shell(), "-lc", cmd]
+    limited = [f"--property=RuntimeMaxSec={limit}", "--property=KillSignal=SIGKILL"] if limit else []  # not SIGTERM
+    if tag:
+        env = {**env, tag.split("=", 1)[0]: tag.split("=", 1)[1]}
     try:
         private(log)
         if tmp:
             remove(tmp)
             os.makedirs(tmp, mode=0o700)
             env = {**env, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
-        if os.environ.get("INVOCATION_ID") and shutil.which("systemd-run"):
+        # a system service has INVOCATION_ID too but no user manager: a contained run asks for the session itself
+        if (user_session() if contained else os.environ.get("INVOCATION_ID")) and shutil.which("systemd-run"):
             # a bare --setenv=NAME takes its value from the environment of systemd-run, which is `env`: no secret is
             # on a command line; the user manager's own CI, which `env -u` removes, never reaches the agent
             sets = [f"--setenv={k}" for k in env if SETENV.match(k) and k != "CI"]
@@ -808,7 +827,7 @@ def start(
                 # systemd would expand the command's ${...} itself, emptying the values the shell is to read there
                 "systemd-run", "--user", "--collect", "--quiet", "--expand-environment=no", f"--working-directory={where}",
                 f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets,
-                *([f"--unit={unit}"] if unit else []), "env", "-u", "CI", *argv,
+                *limited, *([f"--unit={unit}"] if unit else []), "env", "-u", "CI", *argv,
             ]  # fmt: skip
         with open(log, "a") as out:
             child = spawn(argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)

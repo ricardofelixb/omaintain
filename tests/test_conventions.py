@@ -17,13 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 import test_agents
 import test_runner
-from engine import agents, config, github, schedule, skills, sync
+from engine import agents, config, github, review, schedule, skills, sync
 from support import ROOT, load_entry
 from test_sync import SyncCase
 
 SKILL = (ROOT / "skills/omaintain-forks/SKILL.md").read_text()
 BODY = SKILL.split("\n---\n", 1)[1].lstrip("\n")  # without its front matter
-UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
+UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, choose what keeps the fork's behavior and say so in your report."
 FACTS = agents.Facts("me/app", "main", "main", "abc123", ["README"], "sync/upstream", 7, "/state/agents/me-app")
 
 
@@ -59,7 +59,10 @@ class Case(SyncCase):
         """What the agent of a conflict claimed now is told."""
         self.conflict()
         self.assertEqual(self.run_forks(), [])
-        return (self.base / "state/omaintain/agents/me-app.prompt.md").read_text()
+        text = (self.base / "state/omaintain/agents/me-app.prompt.md").read_text()
+        told, found, _ = text.partition(review.FINDINGS)  # the review loop's own part comes last
+        self.assertTrue(found, text[-400:])
+        return told + "\n"
 
 
 class Switch(Case):

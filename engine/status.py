@@ -168,7 +168,7 @@ def review_of(slug: str) -> Optional[Dict[str, Any]]:
     run = state.get("run") if isinstance(state.get("run"), dict) else {}
     log = run.get("log")
     return {
-        "phase": state["phase"], "round": state.get("round"), "rounds": state.get("rounds"),
+        "phase": state["phase"], "round": state.get("round"),
         "reason": review.words(state) if state["phase"] == "needs-you" else "",
         "findings": findings if isinstance(findings, str) else "", "log": log if isinstance(log, str) else "",
         **({"waiting": True} if state.get("waiting") else {}),

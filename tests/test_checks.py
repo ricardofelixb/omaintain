@@ -4,16 +4,18 @@ sync PR merges and the default branch is tagged by it."""
 # pyright: basic
 
 import os
+import shlex
 import stat
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import checks, config, sync
+from engine import agents, checks, config, sync
 from support import load_entry  # noqa: F401  (loads the stand-ins every test file needs)
 from test_settings import SettingsCase
 
@@ -90,7 +92,7 @@ class Merging(ChecksCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.said, len(self.children), self.merges()), (["me/app: sync PR #1 waits for its checks"], 1, []))
         fork = self.status_fork()
-        self.assertEqual((fork["pr"]["checks"], fork["check"]), ("pending", {"sha": head, "state": "running", "log": str(self.held(head, ".log"))}))
+        self.assertEqual((fork["pr"]["checks"], fork["check"]), ("pending", {"sha": head, "state": "running", "log": str(self.held(head, ".log")), "timedOut": False}))
         self.assertEqual(self.posted(head), ["pending"])
         self.finish()
         fork = self.status_fork()
@@ -139,7 +141,9 @@ class Merging(ChecksCase):
         steps = f'pwd > {out}/where && git rev-parse HEAD > {out}/sha && git status --porcelain > {out}/dirty && echo "$TMPDIR" > {out}/tmp'
         config.set_check_command("me/app", f'{steps} && touch "$TMPDIR/junk" node_modules && for n in 1 2; do test -f a.txt || exit 1; done')
         head = self.open_sync_pr()
-        self.assertEqual(self.children[0].args[1], "-lc")
+        self.assertEqual(self.children[0].args[:2], ["/bin/sh", "-lc"])
+        deadline = shlex.join([checks.agents.DEADLINE, str(checks.LIMIT), f"{checks.TAG}={checks.record('me/app', head)['tag']}", str(self.held(head, ".timedout")), "/bin/sh", "-c"])
+        self.assertIn(deadline, self.children[0].args[2])  # the check's own command, under its deadline
         self.finish()
         read = lambda name: (out / name).read_text().strip()
         self.assertEqual((read("where"), read("sha"), read("dirty")), (str(self.held(head, ".run") / "checkout"), head, ""))
@@ -226,6 +230,109 @@ class Merging(ChecksCase):
         config.set_fork("me/app", "localChecks", False)
         self.assertEqual(len(self.run_forks()), 1)
 
+
+class TimedOut(ChecksCase):
+    def test_a_check_over_its_time_limit_is_stopped_with_all_it_started_and_fails(self):
+        self.times_out("sleep 300 & echo $! > {started}; wait")
+
+    def test_what_a_timed_out_check_started_in_a_session_of_its_own_is_stopped_too(self):
+        self.times_out("setsid sleep 300 & echo $! > {started}; wait")
+
+    def test_what_a_timed_out_check_left_to_init_is_stopped_too(self):
+        self.times_out("(setsid sleep 300 & echo $! > {started}); sleep 300")
+
+    def times_out(self, command):
+        """A check whose command starts a `sleep` that writes its pid to {started}, over the limit."""
+        started = self.base / "started"
+        config.set_check_command("me/app", command.format(started=started))
+        head = self.open_sync_pr()
+        self.addCleanup(subprocess.run, ["pkill", "-KILL", "-g", str(self.children[0].pid)], check=False)  # when it fails
+        for _ in range(200):
+            if started.exists() and started.read_text().strip():
+                break
+            time.sleep(0.05)
+        sleeper = int(started.read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(sleeper)], check=False, stderr=subprocess.DEVNULL)
+        with mock.patch.object(checks, "LIMIT", 0):
+            self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
+        self.children[0].wait(10)  # the check's shell, and the sleep it started in the background
+        for _ in range(100):
+            if not Path(f"/proc/{sleeper}").exists():
+                break
+            time.sleep(0.05)
+        self.assertFalse(Path(f"/proc/{sleeper}").exists())
+        self.assertFalse(self.held(head, ".run").exists())  # its checkout goes as when it ends
+        self.assertRegex(self.held(head, ".log").read_text(), r"\ntimed out after \d+ min: stopped\n$")
+        self.assertEqual((self.status_fork()["check"]["state"], self.status_fork()["check"]["timedOut"]), ("failed", True))
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])  # not run again
+        self.assertEqual((self.posted(head), len(self.children)), (["pending", "failure"], 1))
+
+
+    def test_a_check_at_its_deadline_ends_as_timed_out_without_the_engine(self):
+        config.set_check_command("me/app", "sleep 3")  # it would pass, after the limit
+        with mock.patch.object(checks, "LIMIT", 1):
+            head, began = self.open_sync_pr(), time.monotonic()
+            self.children[0].wait(10)  # no run looks at it meanwhile
+            self.assertLess(time.monotonic() - began, 2.5)
+            # its record is whole before any run looks: failed, its log saying why, its checkout gone
+            self.assertEqual(self.held(head, ".done").read_text(), "124\n")
+            self.assertFalse(self.held(head, ".run").exists())
+            self.assertRegex(self.held(head, ".log").read_text(), r"\ntimed out after \d+ min: stopped\n$")
+            self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
+        self.assertEqual(self.status_fork()["check"]["timedOut"], True)
+
+    def test_a_check_that_exits_124_itself_failed_but_did_not_time_out(self):
+        config.set_check_command("me/app", "exit 124")
+        self.open_sync_pr()
+        self.finish()
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
+        self.assertEqual((self.status_fork()["check"]["state"], self.status_fork()["check"]["timedOut"]), ("failed", False))
+
+    def test_a_check_found_dead_without_an_exit_code_runs_again_however_late(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()  # the runner went down a minute in, and the engine looks hours later
+        done, log = self.held("a" * 40, ".done"), self.held("a" * 40, ".log")
+        checks.save("me/app", {"pid": gone.pid, "sha": "a" * 40, "command": "true", "done": str(done), "log": str(log), "at": 0})
+        self.assertEqual(checks.state("me/app", "a" * 40, "true"), "")
+        self.assertFalse(done.exists())
+
+    def test_a_check_killed_while_it_cleaned_up_after_its_deadline_still_timed_out(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()  # its deadline stopped it, then its unit was killed before the done file was written
+        sha = "a" * 40
+        done, run = self.held(sha, ".done"), self.held(sha, ".run")
+        (run / "checkout").mkdir(parents=True)
+        self.held(sha, ".timedout").write_text("")
+        checks.save("me/app", {"pid": gone.pid, "sha": sha, "command": "true", "done": str(done), "log": str(self.held(sha, ".log")), "at": 0})
+        self.assertEqual(checks.state("me/app", sha, "true"), "failed")
+        self.assertEqual(done.read_text(), "124\n")
+        self.assertFalse(run.exists())
+        self.assertEqual(checks.latest("me/app", "true")["timedOut"], True)
+
+    def test_what_a_check_started_outside_its_group_is_stopped_at_its_deadline_too(self):
+        started = self.base / "started"
+        config.set_check_command("me/app", f"setsid sleep 300 & echo $! > {started}; wait")
+        with mock.patch.object(checks, "LIMIT", 1):
+            self.open_sync_pr()
+            self.children[0].wait(10)  # no run looks at it meanwhile
+        sleeper = int(started.read_text())
+        self.addCleanup(subprocess.run, ["kill", "-KILL", str(sleeper)], check=False, stderr=subprocess.DEVNULL)
+        self.assertFalse(Path(f"/proc/{sleeper}").exists() and Path(f"/proc/{sleeper}/stat").read_text().split()[2] != "Z")
+
+    def test_a_check_gets_a_unit_of_its_own_whenever_the_user_has_a_systemd_session(self):
+        with mock.patch.object(agents, "user_session", lambda: True, create=True):
+            head = self.open_sync_pr()  # the tests' systemd-run runs it in the foreground
+        self.assertRegex(checks.record("me/app", head).get("unit", ""), r"^omaintain-me-app-checks-\d+$")
+
+    def test_a_check_in_a_unit_is_stopped_by_its_unit_whatever_its_name(self):
+        done, log = self.held("a" * 40, ".done"), self.held("a" * 40, ".log")
+        checks.save("me/app", {"unit": "old-name-checks-1", "sha": "a" * 40, "command": "true", "done": str(done), "log": str(log), "at": 0})
+        (self.held("a" * 40, ".run") / "checkout").mkdir(parents=True)
+        with mock.patch.object(checks.subprocess, "run", return_value=mock.Mock(returncode=0)) as ran:
+            self.assertEqual(checks.state("me/app", "a" * 40, "true"), "failed")
+        stopped = [call.args[0] for call in ran.call_args_list if call.args[0][2] != "is-active"]
+        self.assertEqual(stopped, [["systemctl", "--user", "kill", "--signal=SIGKILL", "old-name-checks-1"], ["systemctl", "--user", "stop", "old-name-checks-1"]])
+        self.assertEqual((done.read_text(), self.held("a" * 40, ".run").exists()), ("124\n", False))
 
 class Staleness(ChecksCase):
     def test_an_open_pr_takes_upstreams_news_before_its_checks_start(self):

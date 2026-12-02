@@ -39,6 +39,17 @@ judge each one, and dig further with the commands below wherever the report does
    upstream's or older than the merge: each one fixes the cause in a commit of its own, and none deletes, skips or
    weakens a test or switches a check off.
 
+## A later round
+
+When the facts list the previous round's findings, check each one again. The other agent fixed it in a new commit, or,
+where it judged the finding wrong, pushed nothing for it and said why in its answer, listed after the findings; the
+merge under review is then the one you saw before. An answer that holds settles its finding. Repeat a finding that
+neither a fix nor the answer settles, saying why, and raise new ones as in any round. The loop runs until your verdict
+is clean, with no round limit: repeat a finding because it still holds, never only to be safe.
+
+In the first round the other agent may have pushed nothing and answered why the branch already holds the right merge.
+Review the branch as it is, with that answer, as you would a merge it pushed.
+
 ## The verdict
 
 Write the verdict file named in the facts above. Its first line is `VERDICT: clean` when every check holds, or

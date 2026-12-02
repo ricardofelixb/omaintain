@@ -121,7 +121,8 @@ class Agents(SyncCase):
         self.assertIn("Run in this checkout once the merge is committed", agents.instructions())
 
     def test_the_shipped_instructions_are_read(self):
-        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertIn("## Review findings", agents.instructions())
+        self.assertNotIn("BLOCKED:", agents.instructions())  # no exit: the loop runs until the review is clean
 
     # -- the checkout
 
@@ -197,6 +198,33 @@ class Agents(SyncCase):
         self.assertIn(f"--property=StandardOutput=truncate:{log}", argv)
         self.assertIn("--setenv=GIT_AUTHOR_NAME", argv)
         self.assertEqual(argv[-3:], [os.environ["SHELL"], "-lc", "echo hi"])
+
+    def test_a_contained_run_gets_a_unit_whenever_the_user_has_a_systemd_session(self):
+        self.login_shell()
+        for contained, session, unit in ((True, True, True), (True, False, False), (False, True, False)):
+            calls = []
+            with mock.patch.dict(os.environ, {"INVOCATION_ID": ""}), mock.patch.object(agents, "user_session", lambda: session, create=True):
+                found = agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=contained)
+            self.assertEqual((calls[0][0] == "systemd-run", found), (unit, {"unit": "u"} if unit else {}))
+
+    def test_a_run_with_a_limit_in_a_unit_has_the_unit_killed_at_it(self):
+        self.login_shell()
+        for session, service in ((True, ""), (False, ""), (False, "a-system-service")):  # a system service has no user manager
+            calls = []
+            with mock.patch.dict(os.environ, {"INVOCATION_ID": service}), mock.patch.object(agents, "user_session", lambda: session):
+                found = agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=True, limit=60, tag="T=u")
+            if session:  # the whole unit, killed, as a check that ignores SIGTERM would outlive it
+                self.assertTrue({"--property=RuntimeMaxSec=60", "--property=KillSignal=SIGKILL", "--setenv=T"} <= set(calls[0][: calls[0].index("env")]))
+            else:  # the run's own command holds its deadline
+                self.assertEqual(calls[0][0], os.environ["SHELL"])
+            self.assertEqual(found, {"unit": "u"} if session else {})
+
+    def test_the_user_session_is_what_systemctl_says(self):
+        for code, session in ((0, True), (1, False)):
+            with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=code)) as ran:
+                self.assertEqual(agents.user_session(), session)
+            self.assertEqual(ran.call_args.args[0], ["systemctl", "--user", "show-environment"])
+        self.assertFalse(agents.user_session())  # the tests' own systemctl: no session, as on CI
 
     def test_the_unit_gets_the_services_environment_without_its_secrets_on_the_command_line(self):
         self.login_shell()
@@ -374,23 +402,31 @@ class Choice(SyncCase):
 
     # -- the review settings
 
-    def test_set_review_saves_the_switch_the_rounds_and_the_reviewer(self):
+    def test_set_review_saves_the_switch_and_the_reviewer(self):
         self.login_shell("claude", "pi")
-        self.assertEqual(self.main("set-review", "on", "--rounds", "2"), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"enabled": True, "rounds": 2, "agent": {}})
+        self.assertEqual(self.main("set-review", "on"), 0, self.err)
+        self.assertEqual(json.loads(self.out), {"enabled": True, "agent": {}})
         self.assertEqual(self.main("set-review", "--agent", "pi"), 0, self.err)
-        self.assertEqual(config.review(), {"enabled": True, "rounds": 2, "agent": {"preset": "pi"}})
+        self.assertEqual(config.review(), {"enabled": True, "agent": {"preset": "pi"}})
         self.assertEqual(agents.chosen(config.review()["agent"], review=True).id, "pi")
         command = "my-review {prompt} --verdict {verdict} --sha {sha}"
         self.assertEqual(self.main("set-review", "--custom", command), 0, self.err)
         self.assertEqual(config.review()["agent"], {"custom": command})
         self.assertEqual(self.main("set-review", "--agent", "same", "off"), 0, self.err)
-        self.assertEqual(config.review(), {"enabled": False, "rounds": 2, "agent": {}})
+        self.assertEqual(config.review(), {"enabled": False, "agent": {}})
+
+    def test_a_config_from_before_with_review_rounds_still_loads(self):
+        data = config.load()
+        data["review"] = {"enabled": True, "rounds": 3, "agent": {"preset": "pi"}}
+        config.save(data)
+        self.assertEqual(config.review(), {"enabled": True, "agent": {"preset": "pi"}})
+        config.set_review(enabled=False)
+        self.assertEqual(config.load()["review"], {"enabled": False, "agent": {"preset": "pi"}})  # dropped once saved
 
     def test_set_review_refuses_what_it_cant_keep(self):
         self.login_shell("claude")
         before = config.load()["review"]
-        for argv in (("--rounds", "0"), ("--rounds", "6"), ("--rounds", "x"), ("--agent", "codex"), ("--custom", "my-review"),
+        for argv in (("--agent", "codex"), ("--custom", "my-review"),
                      ("--custom", "my-review {prompt} {nope}"), ()):  # fmt: skip
             self.assertEqual(self.main("set-review", *argv), 2, argv)
             self.assertEqual(len(self.err.splitlines()), 1, self.err)
@@ -640,7 +676,7 @@ class Choice(SyncCase):
     def test_an_empty_override_counts_as_missing(self):
         self.override().parent.mkdir(parents=True, exist_ok=True)
         self.override().write_text("  \n")
-        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertIn("## Review findings", agents.instructions())
         self.assertEqual(agents.instructions_in_use(), ("shipped", str(ROOT / "prompts/fork-conflicts.md")))
 
     def test_instructions_edit_copies_the_shipped_file_once_and_prints_its_path(self):
@@ -655,7 +691,7 @@ class Choice(SyncCase):
     def test_instructions_show_says_which_file_is_in_use(self):
         self.assertEqual(self.main("instructions", "show"), 0)
         self.assertTrue(self.out.startswith(f"shipped: {ROOT / 'prompts/fork-conflicts.md'}\n"), self.out)
-        self.assertIn("BLOCKED:", self.out)
+        self.assertIn("## Review findings", self.out)
         self.override().parent.mkdir(parents=True, exist_ok=True)
         self.override().write_text("mine\n")
         self.assertEqual(self.main("instructions", "show"), 0)
@@ -666,7 +702,7 @@ class Choice(SyncCase):
         self.override().write_text("mine\n")
         self.assertEqual(self.main("instructions", "reset"), 0)
         self.assertFalse(self.override().exists())
-        self.assertIn("BLOCKED:", agents.instructions())
+        self.assertIn("## Review findings", agents.instructions())
         self.assertEqual(self.main("instructions", "reset"), 0)  # nothing to remove is no failure
 
     # -- status

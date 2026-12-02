@@ -683,7 +683,7 @@ Panel {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: Model.checkText(forkRow.fork)
-                    color: forkRow.fork.check && forkRow.fork.check.state === "failed" ? root.urgent : root.foreground
+                    color: root.urgent  // only a failed or timed-out check has this row
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     elide: Text.ElideRight
@@ -1183,30 +1183,6 @@ Panel {
                   owner: root
                   forReview: true
                   width: reviewSection.width
-                }
-
-                RowLayout {
-                  width: reviewSection.width
-                  spacing: Style.space(8)
-
-                  Text {
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: "Rounds"
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                  }
-
-                  ButtonGroup {
-                    options: ["1", "2", "3", "4", "5"]
-                    value: forks.review !== null ? String(forks.review.rounds) : ""
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.caption
-                    focusable: false
-                    onChanged: function(value) { if (forks.review === null || String(forks.review.rounds) !== value) forks.setReviewRounds(Number(value)) }
-                  }
                 }
 
                 Row {

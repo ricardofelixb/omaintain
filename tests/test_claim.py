@@ -87,7 +87,7 @@ class ClaimCase(SyncCase):
         return theirs, self.tip("sync/upstream")
 
     def agent_pushes(self):
-        """The agent's merge of upstream onto the claim; returns its head."""
+        """The agent's merge of upstream onto the claim, then its exit, done well; returns its head."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "w"
             self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
@@ -95,7 +95,15 @@ class ClaimCase(SyncCase):
             self.git("fetch", "-q", "upstream", cwd=work)
             self.git("merge", "-q", "-X", "theirs", "-m", "Merge upstream", "upstream/main", cwd=work)
             self.git("push", "-q", "origin", "HEAD", cwd=work)
-            return self.git("rev-parse", "HEAD", cwd=work)
+            head = self.git("rev-parse", "HEAD", cwd=work)
+        self.agent_exits()
+        return head
+
+    def agent_exits(self):
+        """The loop's current run ends well: its exit code is what the loop reads."""
+        done = ((review.load("me/app") or {}).get("run") or {}).get("done")
+        if done:
+            Path(done).write_text("0\n")
 
     def agent_dir(self):
         return self.base / "state/omaintain/agents"
@@ -668,7 +676,7 @@ class ReviewClaim(ClaimCase):
         worktree = self.agent_dir() / "me-app.review"
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=worktree), head)
         self.assertEqual(self.spawned[1][1]["cwd"], str(worktree))
-        self.assertIn("me/app: review round 1 of 3 started with Claude Code (default model, default effort)", self.said)
+        self.assertIn("me/app: review round 1 started with Claude Code (default model, default effort)", self.said)
         self.verdict("**VERDICT: clean**\n")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.readies(), [("pr", "ready", "1")])
@@ -687,10 +695,24 @@ class ReviewClaim(ClaimCase):
         self.assertIn("1. README lost the fork's banner", text)
         self.assertEqual((self.readies(), self.merges()), ([], []))
         fixed = self.commit_to(self.origin, "banner.txt", "the fork's banner\n", branch="sync/upstream")
+        self.agent_exits()
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.loop()["phase"], self.loop()["reviewed"], len(self.spawned)), ("reviewing", fixed, 4))
-        self.assertIn("me/app: review round 2 of 3 started with Claude Code (default model, default effort)", self.said)
+        self.assertIn("me/app: review round 2 started with Claude Code (default model, default effort)", self.said)
         self.assertIn("1. README lost the fork's banner", (self.agent_dir() / "me-app.review.prompt.md").read_text())
+
+    def test_findings_answered_without_a_push_go_back_to_the_reviewer_with_the_answer(self):
+        head = self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
+        self.assertEqual(self.run_forks(), [])
+        reply = self.agent_dir() / "me-app.reply.md"
+        self.assertIn(f"Reply file: {reply}", (self.agent_dir() / "me-app.prompt.md").read_text())
+        reply.write_text("1. The banner is upstream's now, in u123.\n")
+        (self.agent_dir() / "me-app.resolver-2.done").write_text("0\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], loop["reviewed"], len(self.spawned)), ("reviewing", 2, head, 4))
+        self.assertIn("1. The banner is upstream's now, in u123.", (self.agent_dir() / "me-app.review.prompt.md").read_text())
 
     def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
         head = self.reviewing()
@@ -707,8 +729,33 @@ class ReviewClaim(ClaimCase):
     def test_an_agent_that_never_pushes_starts_no_reviewer(self):
         self.claimed_run()
         self.said.clear()
-        self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent stopped without pushing"])
-        self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "no-push"))
+        self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent failed or never started"])
+        self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "failed"))
+
+    def test_a_first_resolver_that_answers_without_a_push_goes_to_the_reviewer(self):
+        reply = self.agent_dir() / "me-app.reply.md"
+        reply.parent.mkdir(parents=True, exist_ok=True)
+        reply.write_text("an earlier loop's answer\n")
+        self.claimed_run()
+        told = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn(f"Reply file: {reply}", told)  # the first launch names it, as later rounds do
+        self.assertIn(review.FIRST, told)
+        self.assertFalse(reply.exists())
+        reply.write_text("The claim already holds the right merge: upstream's change is in it.\n")
+        (self.agent_dir() / "me-app.resolver-1.done").write_text("0\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("reviewing", 1, 2))
+        self.assertIn("upstream's change is in it", (self.agent_dir() / "me-app.review.prompt.md").read_text())
+
+    def test_an_agent_that_ends_well_without_a_push_is_started_again_and_told_so(self):
+        self.claimed_run()
+        (self.agent_dir() / "me-app.resolver-1.done").write_text("0\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("resolving", 1, 2))
+        self.assertIn(review.AGAIN, (self.agent_dir() / "me-app.prompt.md").read_text())
+        self.assertFalse((self.agent_dir() / "me-app.resolver-1.done").exists())  # the new run's, once it ends
 
     def loop_action(self, action):
         out = io.StringIO()
@@ -736,7 +783,7 @@ class ReviewClaim(ClaimCase):
 
     def stop_without_push(self):
         self.claimed_run()
-        Path(self.loop()["run"]["done"]).write_text("0\n")
+        Path(self.loop()["run"]["done"]).write_text("1\n")  # it failed: one that ends well starts again
         self.assertTrue(self.run_forks())
         self.assertEqual(self.loop()["phase"], "needs-you")
 
@@ -952,7 +999,9 @@ class ReviewClaim(ClaimCase):
             self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
             self.git("merge", "-q", "-X", "theirs", "-m", "Merge main", "origin/main", cwd=work)
             self.git("push", "-q", "origin", "HEAD", cwd=work)
-            return self.git("rev-parse", "HEAD", cwd=work)
+            head = self.git("rev-parse", "HEAD", cwd=work)
+        self.agent_exits()
+        return head
 
     def test_a_ready_that_took_despite_an_error_goes_back_to_draft_before_the_user_is_handed_the_pr(self):
         head = self.reviewing()

@@ -34,6 +34,8 @@ STAND_INS = Path(tempfile.mkdtemp(prefix="omaintain-tests-"))
 atexit.register(shutil.rmtree, STAND_INS, ignore_errors=True)
 (STAND_INS / "systemd-run").write_text(SYSTEMD_RUN)
 (STAND_INS / "systemd-run").chmod(0o755)
+(STAND_INS / "systemctl").write_text("#!/bin/sh\nexit 1\n")  # no user session, as on CI: a check never gets a real unit
+(STAND_INS / "systemctl").chmod(0o755)
 os.environ["PATH"] = f"{STAND_INS}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
 os.environ.pop("INVOCATION_ID", None)
 
