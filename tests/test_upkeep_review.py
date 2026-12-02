@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, review, upkeep
+from engine import agents, config, review, upkeep
 from support import ROOT
 from test_upkeep_run import SAYS, SLUG, T0, Remote, implementing, seen
 
@@ -431,6 +431,34 @@ class Loop(Remote):
             self.assertIn("__ofm_model_0=m1; ", argv[-1])
             self.assertIn("__ofm_effort_0=high; ", argv[-1])
             self.assertNotIn("m2", argv[-1])
+
+    def test_the_default_agent_is_resolved_once_for_the_run_so_an_agent_installed_meanwhile_is_not_used(self):
+        config.set_upkeep_agent({})
+        both = [{"id": "claude", "name": "Claude Code", "path": "/bin/claude"}, {"id": "codex", "name": "Codex", "path": "/bin/codex"}]
+        with mock.patch.object(agents, "installed", lambda: both[1:]):
+            self.start()
+            self.assertEqual(upkeep.load(SLUG)["choice"], {"preset": "codex"})
+        with mock.patch.object(agents, "installed", lambda: both):
+            self.agent_ends()
+            self.advance()
+            self.review_ends(f"VERDICT: findings\n{FINDING}\n")
+            self.advance()
+        self.assertEqual(len(self.starts), 2)
+        for argv, _ in self.starts:
+            self.assertIn("codex exec", argv[-1])
+            self.assertNotIn("claude", argv[-1])
+
+    def test_a_run_started_before_the_choice_was_kept_goes_on_with_the_setting_and_keeps_it_from_then_on(self):
+        self.start()
+        state = upkeep.load(SLUG)
+        del state["choice"]  # made by the version before
+        upkeep.save(SLUG, state)
+        self.agent_ends()
+        state = self.advance()
+        self.assertEqual((state["phase"], state["choice"]), ("reviewing", {"custom": "sh {prompt}", "model": "m1", "effort": "high"}))
+        config.set_upkeep_agent({"custom": "other {prompt}", "model": "m2", "effort": "low"})
+        self.review_ends(f"VERDICT: findings\n{FINDING}\n")
+        self.assertEqual(self.advance()["choice"]["model"], "m1")
 
     def test_a_reviewer_that_edits_the_tree_does_not_get_it_pushed(self):
         self.start()

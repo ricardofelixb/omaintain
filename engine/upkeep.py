@@ -313,11 +313,14 @@ def spawn(*args: Any, **kwargs: Any) -> Any:
 
 
 def chosen(state: Dict[str, Any]) -> agents.Preset:
-    """The agent the run chose when it started, its reviewer's and fixer's too, whatever the setting is now. Raises
-    agents.Error."""
-    preset = agents.chosen(state["choice"])
+    """The agent of the run, its reviewer's and fixer's too: resolved from the setting at its first launch and kept in
+    the state as `choice`, so a setting changed or an agent installed meanwhile changes nothing. A state without one
+    (made before this) takes the setting now. Raises agents.Error."""
+    preset = agents.chosen(state["choice"] if "choice" in state else config.upkeep()["agent"])
     if not preset:
         raise agents.Error("no agent is installed")
+    kind, value = (agents.CUSTOM, preset.command) if preset.id == agents.CUSTOM else ("preset", preset.id)
+    state["choice"] = {k: v for k, v in {kind: value, "model": preset.model, "effort": preset.effort}.items() if v}
     return preset
 
 
@@ -346,7 +349,6 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
 def launch(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any]) -> None:
     """Clone, pick the folder and start the first agent in the clone; `state` takes what is learned on the way, so that
     a failure leaves it as far as it got. Raises agents.Error."""
-    state["choice"] = config.upkeep()["agent"]
     chosen(state)  # before the clone: no agent, no run
     state["branch"] = f"{BRANCH}{at:%Y%m%d-%H%M}"
     state["branch"], state["default"], state["base"], names = clone(slug, state["branch"])
@@ -393,7 +395,7 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
     return {
         "pass": "simplify", "folder": (state or {}).get("folder", ""), "started": stamped, "serviced": stamped,
         "phase": "implementing", "branch": "", "base": "", "default": "", "pr": None, "reason": "", "log": "", "at": stamped,
-        "run": None, "choice": {}, "launches": 0, "findings": "", "verdict": "", "reviewed": "",
+        "run": None, "launches": 0, "findings": "", "verdict": "", "reviewed": "",
     }  # fmt: skip
 
 
