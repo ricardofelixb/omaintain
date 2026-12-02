@@ -38,7 +38,8 @@ WARNING = "the review of the agent's merge needs you: "
 REASONS = {
     "cap": "the reviewer still had findings",  # a loop from when the rounds had a cap
     "no-verdict": "the reviewer gave no verdict",
-    "no-push": "the agent stopped without pushing",
+    "failed": "the agent failed or never started",
+    "no-push": "the agent stopped without pushing",  # a loop from when a run that ended well could stop it
     "overrun": "an agent ran over 6 hours",
     "moved": "the branch moved during the review",
 }
@@ -152,9 +153,9 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         reply = (seen.get("reply") or "").strip()
         # a reply without a push, from a run that ended well, is a judgment for the reviewer: the merge is right as it is
         answered = seen.get("code") == 0 and bool(reply)
+        if seen.get("code") != 0:  # it crashed or never started, whatever it pushed first: a failure for the user
+            return needs_you("failed")
         if head == state["base"] and not answered:
-            if seen.get("code") != 0:  # it crashed or never started: a failure for the user
-                return needs_you("no-push")
             state.update(again=True, run=run("resolver", now))  # it ended well, with nothing to review: once more
             return state, [{"do": "start-resolver"}]
         state.pop("again", None)
@@ -442,17 +443,21 @@ def git(where: str, *args: str) -> Tuple[int, str]:
 
 def start_resolver(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) -> Dict[str, Any]:
     """A round of the resolver: in its clone, which stays, with this round's findings, if any yet, in its prompt."""
-    where, reply_path = agents.checkout_path(slug), reply_file(slug)
-    prompt_path = agents.named(slug, ".prompt.md")
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(reply_path)  # an earlier round's answer is not this one's
+    where, prompt_path = agents.checkout_path(slug), agents.named(slug, ".prompt.md")
     with open(prompt_path, encoding="utf-8") as f:
-        told = with_findings(f.read(), state["round"], state["findings"], reply_path, bool(state.get("again")))
-    agents.write_private(prompt_path, told)
+        agents.write_private(prompt_path, resolver_prompt(slug, f.read(), state))
     preset = agents.chosen()
     if not preset:
         raise agents.Error("no agent is installed")
     return launch(slug, state, preset, agents.command(preset, prompt_path, facts_of(slug, state, where)), where, spawn)
+
+
+def resolver_prompt(slug: str, prompt: str, state: Dict[str, Any]) -> str:
+    """The resolver's prompt for the state's round, the first one's too, with the reply file it names left empty: an
+    earlier round's or loop's answer is not this one's."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(reply_file(slug))
+    return with_findings(prompt, state["round"], state["findings"], reply_file(slug), bool(state.get("again")))
 
 
 def reply_file(slug: str) -> str:

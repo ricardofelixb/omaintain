@@ -87,7 +87,7 @@ class ClaimCase(SyncCase):
         return theirs, self.tip("sync/upstream")
 
     def agent_pushes(self):
-        """The agent's merge of upstream onto the claim; returns its head."""
+        """The agent's merge of upstream onto the claim, then its exit, done well; returns its head."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "w"
             self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
@@ -95,7 +95,15 @@ class ClaimCase(SyncCase):
             self.git("fetch", "-q", "upstream", cwd=work)
             self.git("merge", "-q", "-X", "theirs", "-m", "Merge upstream", "upstream/main", cwd=work)
             self.git("push", "-q", "origin", "HEAD", cwd=work)
-            return self.git("rev-parse", "HEAD", cwd=work)
+            head = self.git("rev-parse", "HEAD", cwd=work)
+        self.agent_exits()
+        return head
+
+    def agent_exits(self):
+        """The loop's current run ends well: its exit code is what the loop reads."""
+        done = ((review.load("me/app") or {}).get("run") or {}).get("done")
+        if done:
+            Path(done).write_text("0\n")
 
     def agent_dir(self):
         return self.base / "state/omaintain/agents"
@@ -687,6 +695,7 @@ class ReviewClaim(ClaimCase):
         self.assertIn("1. README lost the fork's banner", text)
         self.assertEqual((self.readies(), self.merges()), ([], []))
         fixed = self.commit_to(self.origin, "banner.txt", "the fork's banner\n", branch="sync/upstream")
+        self.agent_exits()
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.loop()["phase"], self.loop()["reviewed"], len(self.spawned)), ("reviewing", fixed, 4))
         self.assertIn("me/app: review round 2 started with Claude Code (default model, default effort)", self.said)
@@ -990,7 +999,9 @@ class ReviewClaim(ClaimCase):
             self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
             self.git("merge", "-q", "-X", "theirs", "-m", "Merge main", "origin/main", cwd=work)
             self.git("push", "-q", "origin", "HEAD", cwd=work)
-            return self.git("rev-parse", "HEAD", cwd=work)
+            head = self.git("rev-parse", "HEAD", cwd=work)
+        self.agent_exits()
+        return head
 
     def test_a_ready_that_took_despite_an_error_goes_back_to_draft_before_the_user_is_handed_the_pr(self):
         head = self.reviewing()

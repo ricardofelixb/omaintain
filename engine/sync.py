@@ -483,8 +483,9 @@ class Job:
                 where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
                 facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
                 agents.private(prompt_path)
+                told = agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed)
                 with open(prompt_path, "w") as f:
-                    f.write(agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed))
+                    f.write(review.resolver_prompt(slug, told, loop) if loop is not None else told)
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
                 if loop is None:
                     unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
