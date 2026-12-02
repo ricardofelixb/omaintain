@@ -90,7 +90,7 @@ class Upkeep(unittest.TestCase):
         self.assertEqual((answer["state"], answer["login"]), ("ok", "me"))
         self.assertEqual(answer["schedule"], {"weekdays": ["monday", "thursday"], "hour": 3})
         self.assertEqual(answer["agent"]["chosen"], {"preset": "claude"})
-        self.assertEqual([r["slug"] for r in answer["repos"]], ["me/app", "me/zeta"])
+        self.assertEqual([r["slug"] for r in answer["repos"]], ["me/app", "me/zeta", "them/shared"])
 
     def test_weekdays_are_kept_in_week_order_without_repeats(self):
         self.assertEqual(self.main("upkeep", "schedule", "--weekdays", "friday,monday,friday", "--hour", "22"), 0)

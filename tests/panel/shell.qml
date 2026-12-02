@@ -346,7 +346,7 @@ ShellRoot {
         url: "https://github.com/me/api/pull/7"}], "only a repo that is on and needs you is a needs-you row")
       expect([Model.upkeepNeeds(null), Model.upkeepNeeds({})], [[], []], "no rows before the first listing")
       expect([Model.upkeepSummary("ok", repos), Model.upkeepSummary("ok", []), Model.upkeepSummary("", [])],
-        ["2 of 3 repos switched on · 1 needs you", "no repos of your own on GitHub", "your own repos on GitHub"],
+        ["2 of 3 repos switched on · 1 needs you", "no repos on GitHub you can push to", "the repos you can push to on GitHub"],
         "the hero counts the repos on and those that need you")
       since = calls().length
       forks.showUpkeep()
