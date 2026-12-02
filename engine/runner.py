@@ -188,11 +188,11 @@ def session() -> Iterator[None]:
 def save(target: str, opened: str = "", review: agents.Which = False, closed: bool = False) -> None:
     """The runner and the copy of its instructions open for editing. Without a copy this is a new choice of a runner:
     one opened before belongs to none, and what an editor still saves to it stays in it and goes nowhere. `review`
-    says whose copy is `opened`, or with `closed` whose copy closes; the others' copies stay open."""
+    says whose copy is `opened`, or with `closed` whose copy closes; the others' copies stay open. Closing marks a new
+    choice too, so an edit that fetched the old text before can't open it after."""
     with session():
-        kept = bool(opened) or closed
-        held = {"runner": target, "selection": selection() if kept else secrets.token_hex(8)}
-        for which in agents.WHICH if kept else ():
+        held = {"runner": target, "selection": selection() if opened else secrets.token_hex(8)}
+        for which in agents.WHICH if opened or closed else ():
             other = editing(which) if which != review else opened
             if other:
                 held[editing_key(which)] = other
