@@ -3,6 +3,7 @@ review of the exact head pushed readies the PR. The state machine is tested on p
 
 # pyright: basic
 
+import json
 import os
 import shlex
 import sys
@@ -13,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, review
+from engine import agents, config, github, review
 from support import ROOT
 
 HOUR = 3600
@@ -47,7 +48,7 @@ class Step(unittest.TestCase):
         state = self.resolved(self.claimed(), PUSH1)
         state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean\n"), T0 + 2 * HOUR)
         self.assertEqual(state["phase"], "clean")
-        self.assertEqual(todo(actions), ["comment", "ready-pr"])  # the mark that approves the head, then the ready
+        self.assertEqual(todo(actions), ["comment", "review-line", "ready-pr"])  # the mark that approves the head, the line, then the ready
         self.assertIn(review.mark("clean", CLAIM, PUSH1), actions[0]["text"])
         self.assertEqual(todo(review.step(state, seen(done=False, head=PUSH1), T0 + 3 * HOUR)[1]), ["none"])
 
@@ -84,7 +85,7 @@ class Step(unittest.TestCase):
         self.assertEqual(state["findings"], "1. src/app.ts lost the fork's banner")
         state = self.resolved(state, PUSH2, T0 + 3 * HOUR)
         state, actions = review.step(state, seen(head=PUSH2, verdict="VERDICT: clean"), T0 + 4 * HOUR)
-        self.assertEqual((state["phase"], todo(actions)), ("clean", ["comment", "ready-pr"]))
+        self.assertEqual((state["phase"], todo(actions)), ("clean", ["comment", "review-line", "ready-pr"]))
 
     def test_findings_go_back_to_the_resolver_for_20_launches_then_the_user_gets_the_last(self):
         state = self.claimed()
@@ -160,7 +161,7 @@ class Step(unittest.TestCase):
         self.assertEqual(todo(actions), ["start-reviewer"])
         self.assertEqual((again["phase"], again["round"], again["reviewed"], again["answer"]), ("reviewing", 2, PUSH1, reply))
         clean, actions = review.step(again, seen(head=PUSH1, verdict="VERDICT: clean"), T0 + 4 * HOUR)
-        self.assertEqual((clean["phase"], todo(actions)), ("clean", ["comment", "ready-pr"]))
+        self.assertEqual((clean["phase"], todo(actions)), ("clean", ["comment", "review-line", "ready-pr"]))
         more, actions = review.step(again, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt lost X"), T0 + 4 * HOUR)
         self.assertEqual((more["phase"], more["round"], todo(actions)), ("resolving", 3, ["start-resolver"]))  # a round like any other
         said = "BLOCKED: X is the owner's call"  # no exit any more: an answer like any other
@@ -211,6 +212,118 @@ class Step(unittest.TestCase):
         before = dict(state)
         review.step(state, seen(head=PUSH1), T0 + HOUR)
         self.assertEqual(state, before)
+
+
+class ReviewLine(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        patch = mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(temp.name) / "state"), "XDG_CONFIG_HOME": str(Path(temp.name) / "config")})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_line_names_harness_model_effort_and_rounds(self):
+        who = {"name": "Codex", "model": "gpt-6.1-terra", "effort": "high"}
+        self.assertEqual(review.review_line(who, 2), "Reviewed by Codex gpt-6.1-terra, high effort, in 2 rounds: clean.")
+        self.assertEqual(review.review_line({**who, "effort": ""}, 1), "Reviewed by Codex gpt-6.1-terra, in 1 round: clean.")
+        self.assertEqual(review.review_line({"name": "Claude Code", "model": "", "effort": ""}, 3), "Reviewed by Claude Code, in 3 rounds: clean.")
+
+    def test_a_new_line_replaces_the_old_one_and_the_rest_of_the_body_stays(self):
+        body = "Merges upstream.\n\nReviewed by Codex, in 1 round: clean.\n"
+        self.assertEqual(review.with_review_line(body, "Reviewed by X, in 2 rounds: clean."), "Merges upstream.\n\nReviewed by X, in 2 rounds: clean.\n")
+        self.assertEqual(review.with_review_line("Merges upstream.", "L"), "Merges upstream.\n\nL\n")
+        crlf = "Merges upstream.\r\n\r\nReviewed by Codex, in 1 round: clean.\r\n"  # as the web editor saves it
+        self.assertEqual(review.with_review_line(crlf, "L"), "Merges upstream.\n\nL\n")
+
+    def test_the_reviewer_that_starts_is_kept_in_the_state_for_the_line(self):
+        preset = agents.Preset("codex", "Codex", "codex", "x", model="m", effort="high")
+        state = {**review.begin(CLAIM, FACTS), "round": 1, "reviewed": PUSH1}
+        with mock.patch.object(review, "git", return_value=(0, "b" * 40)), mock.patch.object(review, "remove_review"), \
+             mock.patch.object(review, "reviewer_prompt", return_value="p"), mock.patch.object(agents, "chosen", return_value=preset), \
+             mock.patch.object(agents, "command", return_value="c"), mock.patch.object(review, "launch", return_value={}):  # fmt: skip
+            review.start_reviewer("me/app", state, mock.Mock())
+        self.assertEqual(state["reviewer"], {"name": "Codex", "model": "m", "effort": "high"})
+
+    def test_a_clean_loop_edits_the_body_once_replacing_an_older_line(self):
+        calls, edited = [], []
+
+        def gh(slug, *args, json_out=False):
+            calls.append(args[:2])
+            if args[:2] == ("pr", "view"):
+                return 0, json.dumps({"body": "Merges upstream.\n\nReviewed by Codex, in 1 round: clean."})
+            if args[:2] == ("pr", "edit"):
+                edited.append(Path(args[args.index("--body-file") + 1]).read_text())
+            return 0, ""
+
+        state = {**review.begin(CLAIM, FACTS), "phase": "reviewing", "round": 2, "launches": 2, "reviewed": PUSH1,
+                 "reviewer": {"name": "Codex", "model": "gpt-6.1-terra", "effort": "high"}}  # fmt: skip
+        state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean"), T0)
+        self.assertEqual(todo(actions), ["comment", "review-line", "ready-pr"])
+        with mock.patch.object(github, "gh", gh):
+            state = review.perform("me/app", state, actions, lambda line: None, mock.Mock())
+            _, again = review.step(state, seen(done=False, head=PUSH1), T0)
+            self.assertEqual(todo(again), ["none"])
+        self.assertEqual(edited, ["Merges upstream.\n\nReviewed by Codex gpt-6.1-terra, high effort, in 2 rounds: clean.\n"])
+        self.assertEqual(calls.count(("pr", "edit")), 1)
+
+    def run_clean(self, gh, **more):
+        state = {**review.begin(CLAIM, FACTS), "phase": "reviewing", "round": 1, "launches": 1, "reviewed": PUSH1, **more}
+        state, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: clean"), T0)
+        with mock.patch.object(github, "gh", gh):
+            return review.perform("me/app", state, actions, lambda line: None, mock.Mock())
+
+    def test_a_pr_is_not_readied_until_its_line_is_in_and_both_are_retried(self):
+        calls, fail = [], [True]
+
+        def gh(slug, *args, json_out=False):
+            calls.append(args[:2])
+            if args[:2] == ("pr", "view"):
+                return 0, json.dumps({"body": "    code block\n\nrest"})
+            return (1, "boom") if args[:2] == ("pr", "edit") and fail[0] else (0, "")
+
+        state = self.run_clean(gh, reviewer={"name": "Codex"})
+        self.assertNotIn(("pr", "ready"), calls)
+        self.assertEqual((state["lined"], state["readied"]), (False, False))
+        fail[0] = False
+        with mock.patch.object(github, "gh", gh):
+            _, actions = review.step(state, seen(done=False, head=PUSH1), T0)
+            self.assertEqual(todo(actions), ["review-line", "ready-pr"])
+            review.perform("me/app", state, actions, lambda line: None, mock.Mock())
+        self.assertEqual(calls[-1], ("pr", "ready"))
+
+    def test_the_body_is_edited_with_its_leading_indentation_kept(self):
+        edited = []
+
+        def gh(slug, *args, json_out=False):
+            if args[:2] == ("pr", "view"):
+                return 0, json.dumps({"body": "    code block\n\nrest"})
+            if args[:2] == ("pr", "edit"):
+                edited.append(Path(args[args.index("--body-file") + 1]).read_text())
+            return 0, ""
+
+        self.run_clean(gh, reviewer={"name": "Codex"})
+        self.assertTrue(edited[0].startswith("    code block\n\nrest\n\nReviewed by Codex, in 1 round: clean."))
+
+    def test_a_loop_saved_before_the_reviewer_was_kept_takes_it_from_its_runs_label_not_from_the_setting(self):
+        edited = []
+
+        def gh(slug, *args, json_out=False):
+            if args[:2] == ("pr", "edit"):
+                edited.append(Path(args[args.index("--body-file") + 1]).read_text())
+            return 0, json.dumps({"body": ""})
+
+        run = {"role": "reviewer", "agent": "Codex (m, high)", "started": T0}
+        gemini = agents.Preset("gemini", "Gemini", "gemini", "x")
+        with mock.patch.object(agents, "chosen", return_value=gemini):  # the setting changed since
+            self.run_clean(gh, run=run)
+        self.assertIn("Reviewed by Codex m, high effort, in 1 round: clean.", edited[0])
+        self.assertEqual(review.who_from_label("Claude Code (default model, default effort)"), {"name": "Claude Code", "model": "", "effort": ""})
+        self.assertIsNone(review.who_from_label(""))
+
+    def test_a_loop_that_needs_you_adds_nothing(self):
+        state = {**review.begin(CLAIM, FACTS), "phase": "reviewing", "round": 1, "launches": 1, "reviewed": PUSH1, "reviewer": {"name": "Codex"}}
+        _, actions = review.step(state, seen(head=OTHER, verdict="VERDICT: clean"), T0)
+        self.assertNotIn("review-line", todo(actions))
 
 
 class Files(unittest.TestCase):

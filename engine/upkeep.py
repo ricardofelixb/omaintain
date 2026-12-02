@@ -420,6 +420,8 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     that its exit wakes the repo's next step; `state` takes the run and one more launch, of the CI agent's own count for
     the role ci. Raises agents.Error."""
     preset, path, tmp = chosen(state, role == "review"), clone_path(slug), tmp_dir(slug)
+    if role == "review":
+        state["reviewer"] = review.who_of(preset)  # what the PR's line says, whatever is installed when it opens
     log, done = named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")
     try:
         for stale in (done, tmp):
@@ -611,6 +613,17 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
     return seen
 
 
+def review_line_of(state: Dict[str, Any]) -> str:
+    """The body's line on the review, with its blank line after: the reviewer as it launched, or for a run saved before
+    that was kept, as its pinned choice resolves now; "" when no reviewer ran or none can be named."""
+    who = state.get("reviewer")
+    try:
+        who = who or (review.who_of(chosen(state, review=True)) if "review_choice" in state else None)
+    except agents.Error:
+        who = None
+    return review.review_line(who, state.get("launches", 1)) + "\n\n" if who else ""
+
+
 def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     """Push the branch, as the reviewer saw it, and open the PR; returns the PR. Raises agents.Error."""
     branch, folder, where = state["branch"], state["folder"], clone_path(slug)
@@ -622,7 +635,7 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     tmp = tmp_dir(slug)
     os.makedirs(tmp, mode=0o700, exist_ok=True)
     body = os.path.join(tmp, "body.md")
-    agents.write_private(body, (f"{text}\n\n" if text else "") + CLOSING.format(folder) + "\n")
+    agents.write_private(body, (f"{text}\n\n" if text else "") + review_line_of(state) + CLOSING.format(folder) + "\n")
     args = ["pr", "create", "--base", state["default"], "--head", branch, "--title", title, "--body-file", body, *(["--draft"] if draft else [])]
     code, out = github.gh(slug, *args, json_out=True)
     found = re.search(r"/pull/(\d+)\s*$", out)

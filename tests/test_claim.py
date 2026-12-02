@@ -597,6 +597,7 @@ class ReviewClaim(ClaimCase):
         self.ready_lies = 0  # how many `gh pr ready` calls take yet report a failure
         self.draft_fails = 0  # how many `gh pr ready --undo` calls fail first
         self.comment_fails = 0  # how many `gh pr comment` calls fail first
+        self.body, self.edits = "Syncs upstream.", []  # the sync PR's body, and each body `gh pr edit` set
         fake = self.gh
 
         def gh(slug, *args, json_out=False):
@@ -605,6 +606,12 @@ class ReviewClaim(ClaimCase):
                 return 1, "HTTP 502: Bad Gateway"
             if args[:2] == ("pr", "comment"):
                 self.comments.append(args[args.index("--body") + 1])
+                return 0, ""
+            if args[:2] == ("pr", "view") and "body" in args:
+                return 0, json.dumps({"body": self.body})
+            if args[:2] == ("pr", "edit"):
+                self.body = Path(args[args.index("--body-file") + 1]).read_text()
+                self.edits.append(self.body)
                 return 0, ""
             if args[:2] == ("pr", "ready") and "--undo" in args:
                 fake.calls.append(args)
@@ -680,6 +687,7 @@ class ReviewClaim(ClaimCase):
         self.verdict("**VERDICT: clean**\n")
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.readies(), [("pr", "ready", "1")])
+        self.assertEqual(self.edits, ["Syncs upstream.\n\nReviewed by Claude Code, in 1 round: clean.\n"])  # once, before the ready
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
         self.assertEqual((self.loop(), worktree.exists(), len(self.comments)), (None, False, 1))  # merged: the loop is over
 
