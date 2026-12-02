@@ -12,7 +12,7 @@ import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional
 
-from engine import agents, config, github, review
+from engine import agents, config, deadline, github, review
 
 CONTEXT = f"{config.NAME}/local-checks"  # the commit status a result is posted to GitHub as
 POSTED = {"running": "pending", "passed": "success", "failed": "failure"}
@@ -74,7 +74,7 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
     cmd = f"(\n{agents.clearing(checked, run)}\n); echo $? > {shlex.quote(done)}"
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
-    found = agents.start(cmd, where, log, {**env, TAG: unit}, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True, limit=LIMIT)
+    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True, limit=LIMIT, tag=f"{TAG}={unit}")
     save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time(), "tag": unit})
 
 
@@ -90,33 +90,12 @@ def stop(slug: str, held: Dict[str, Any]) -> None:
         with contextlib.suppress(OSError):
             os.killpg(held["pid"], signal.SIGKILL)  # it leads its own session: its group is all it started
     if held.get("tag"):
-        kill_tagged(f"{TAG}={held['tag']}".encode())
+        deadline.kill_tagged(f"{TAG}={held['tag']}".encode())
     with contextlib.suppress(OSError), open(str(held.get("log") or os.devnull), "a") as log:
         log.write(f"\ntimed out after {LIMIT // 60} min: stopped\n")
     agents.write_private(str(held["done"]), f"{TIMED_OUT}\n")
     agents.remove(named(slug, held["sha"], ".run"))
     save(slug, {**held, "timedOut": True})
-
-
-def kill_tagged(tag: bytes, passes: int = 20) -> None:
-    """Kill every process of the user's whose environment holds `tag`, again until a pass finds none: one that forks
-    while a pass runs is found by the next."""
-    for _ in range(passes):
-        found = [pid for pid in os.listdir("/proc") if pid.isdigit() and tagged(pid, tag)]
-        for pid in found:
-            with contextlib.suppress(OSError):
-                os.kill(int(pid), signal.SIGKILL)
-        if not found:
-            return
-        time.sleep(0.05)
-
-
-def tagged(pid: str, tag: bytes) -> bool:
-    try:
-        with open(f"/proc/{pid}/environ", "rb") as f:
-            return tag in f.read().split(b"\0")
-    except OSError:  # gone, or another user's
-        return False
 
 
 def save(slug: str, held: Dict[str, Any]) -> None:

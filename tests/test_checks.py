@@ -140,7 +140,7 @@ class Merging(ChecksCase):
         steps = f'pwd > {out}/where && git rev-parse HEAD > {out}/sha && git status --porcelain > {out}/dirty && echo "$TMPDIR" > {out}/tmp'
         config.set_check_command("me/app", f'{steps} && touch "$TMPDIR/junk" node_modules && for n in 1 2; do test -f a.txt || exit 1; done')
         head = self.open_sync_pr()
-        self.assertEqual(self.children[0].args[:5], ["timeout", "--signal=KILL", str(checks.LIMIT), "/bin/sh", "-lc"])
+        self.assertEqual(self.children[0].args[3:7], [str(checks.LIMIT), f"{checks.TAG}={checks.record('me/app', head)['tag']}", "/bin/sh", "-lc"])
         self.finish()
         read = lambda name: (out / name).read_text().strip()
         self.assertEqual((read("where"), read("sha"), read("dirty")), (str(self.held(head, ".run") / "checkout"), head, ""))
