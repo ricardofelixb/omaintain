@@ -651,7 +651,7 @@ function upkeepSummary(state, repos) {
   return enabledCount(repos) + " of " + plural(repos.length, "repo") + " switched on" + (needs ? " · " + needs + " need" + (needs === 1 ? "s" : "") + " you" : "")
 }
 
-var UPKEEP_ACTIVE = ["implementing", "reviewing", "fixing", "fixing-ci"]
+var UPKEEP_ACTIVE = ["implementing", "reviewing", "fixing", "fixing-ci", "checks"]
 var UPKEEP_PHASES = { implementing: "implementing", reviewing: "reviewing", checks: "waiting for checks", fixing: "fixing", "fixing-ci": "fixing CI" }
 
 // A repo's agent is at work: Run now waits for it.
@@ -705,4 +705,13 @@ function upkeepNeeds(upkeep) {
     rows.push({ slug: repo.slug, kind: "upkeep", text: repo.slug + ": " + (repo.run.reason || "upkeep needs you"), url: upkeepUrl(repo) })
   }
   return rows
+}
+
+// What a Run now tells when it did not start a run: the engine's words ("upkeep: waiting for the agent"), or why it failed.
+// "" when the run started.
+function upkeepRunNote(exitCode, out, err) {
+  var last = lastLine(out).replace(/^WARN /, "")
+  if (exitCode !== 0)
+    return String(err || "").trim() || last || "Could not start the run."
+  return /: started on /.test(last) ? "" : last
 }

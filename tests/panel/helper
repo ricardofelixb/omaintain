@@ -68,7 +68,7 @@ case "$*" in
   "upkeep status --json") upkeep_listing ;;
   "upkeep on me/app") sleep 0.3; upkeep_listing ;;
   "upkeep merge me/app on") sleep 0.3; echo '{"slug":"me/app","enabled":true,"merge":true}' ;;
-  "upkeep run --repo me/app --now") sleep 0.3 ;;
+  "upkeep run --repo me/app --now") sleep 0.3; echo "upkeep: waiting for the agent" ;;
   status*)
     if gate hold-review; then
       until gate release-review; do sleep 0.05; done

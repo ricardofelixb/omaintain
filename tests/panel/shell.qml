@@ -332,9 +332,13 @@ ShellRoot {
       expect([Model.upkeepUrl({slug: "me/app", run: {pr: {number: 12}}}), Model.upkeepUrl({slug: "me/app", run: {pr: {number: "12/../x"}}}),
               Model.upkeepUrl({slug: "me/app", run: null})], ["https://github.com/me/app/pull/12", "https://github.com/me/app", "https://github.com/me/app"],
         "the PR's link is built from the slug and its number, else the repo's")
+      expect([Model.upkeepRunNote(0, "upkeep me/app: started on src\n", ""), Model.upkeepRunNote(0, "upkeep: waiting for the agent\n", ""),
+              Model.upkeepRunNote(0, "", ""), Model.upkeepRunNote(1, "", "upkeep: no such repo\n"), Model.upkeepRunNote(1, "", "")],
+        ["", "upkeep: waiting for the agent", "", "upkeep: no such repo", "Could not start the run."],
+        "a Run now that starts nothing says why")
       expect(["implementing", "reviewing", "fixing", "fixing-ci", "checks", "draft", "needs-you"].map(function(phase) {
         return Model.upkeepActive({enabled: true, run: {phase: phase}})
-      }), [true, true, true, true, false, false, false], "an agent runs in the first four phases, where Run now waits")
+      }), [true, true, true, true, true, false, false], "a loop is live in the first five phases, where Run now waits")
       const repos = [{slug: "me/api", enabled: true, run: {phase: "needs-you", reason: "PR #7: the checks keep failing", pr: {number: 7}}},
                      {slug: "me/off", enabled: false, run: {phase: "needs-you", reason: "old"}},
                      {slug: "me/ok", enabled: true, run: {phase: "draft", pr: {number: 2}}}]
@@ -368,6 +372,8 @@ ShellRoot {
       expect(forks.canRunUpkeep("me/app"), true, "Run now is open for a repo on whose agent is not running")
       forks.applyUpkeep('{"state":"ok","repos":[{"slug":"me/app","enabled":true,"merge":true,"run":{"phase":"fixing","folder":"src"}}]}', "")
       expect(forks.canRunUpkeep("me/app"), false, "Run now waits while the repo's agent runs")
+      forks.applyUpkeep('{"state":"ok","repos":[{"slug":"me/app","enabled":true,"merge":true,"run":{"phase":"checks","folder":"src"}}]}', "")
+      expect(forks.canRunUpkeep("me/app"), false, "Run now waits while the PR waits for its checks, the loop is live")
       forks.applyUpkeep(String(JSON.stringify({state: "ok", repos: [{slug: "me/app", enabled: true, merge: true, run: null}]})), "")
       since = calls().length
       forks.runUpkeep("me/app")
@@ -376,6 +382,7 @@ ShellRoot {
     function() {
       expect(calls().slice(since).filter(function(line) { return line.startsWith("upkeep run") }), ["upkeep run --repo me/app --now"],
         "Run now starts the repo's run once")
+      expect([forks.upkeepFailed, forks.upkeepNote], [true, "upkeep: waiting for the agent"], "a Run now that starts nothing says why")
       since = calls().length
       forks.setUpkeep("me/app", false)
       expect(forks.upkeepRepos[0].enabled, false, "switching off flips at once")

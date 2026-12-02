@@ -691,6 +691,7 @@ Item {
     function startSyncCommand(slug, args, reviewAction) {
         syncProcess.reviewAction = reviewAction;
         syncProcess.targetRunner = runner;
+        syncProcess.upkeepRun = args[0] === "upkeep";
         syncingSlug = slug;
         syncProcess.result = ({ exit: null, out: null, err: null });
         syncProcess.command = ["setsid", "-w", helperPath()].concat(args);
@@ -705,6 +706,10 @@ Item {
         const action = reviewActionFor(syncingSlug);
         if (action !== "")
             reviewAnswered(action, syncingSlug, result);
+        if (syncProcess.upkeepRun) {
+            upkeepNote = Model.upkeepRunNote(result.exit, result.out, result.err);
+            upkeepFailed = upkeepNote !== "";
+        }
         syncingSlug = "";
         refresh(true);
     }
@@ -1057,6 +1062,7 @@ Item {
 
         property string reviewAction: ""
         property string targetRunner: ""
+        property bool upkeepRun: false
         property var result: ({ exit: null, out: null, err: null })
         running: false
         command: []

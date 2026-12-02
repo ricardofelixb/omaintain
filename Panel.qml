@@ -330,6 +330,7 @@ Panel {
       readonly property bool expanded: repo.enabled && root.expandedSlug === modelData
       readonly property bool needsYou: !!run && run.phase === "needs-you"
       readonly property string prUrl: !!run && !!run.pr ? Model.upkeepUrl(repo) : ""
+      readonly property string logPath: !!run ? Model.plainPath(String(run.log || "")) : ""
       readonly property bool prDone: !!run && (run.phase === "draft" || run.phase === "merged" || run.phase === "closed")
       width: front.width
       spacing: Style.space(2)
@@ -456,14 +457,24 @@ Panel {
             }
 
             Button {
-              readonly property string log: upkeepRow.run ? Model.plainPath(String(upkeepRow.run.log || "")) : ""
-              visible: log !== ""
+              visible: upkeepRow.logPath !== ""
               text: "Open log"
               foreground: root.foreground
               fontFamily: root.fontFamily
               fontSize: Style.font.caption
-              onClicked: forks.openLog(log)
+              onClicked: forks.openLog(upkeepRow.logPath)
             }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: upkeepRow.logPath !== ""
+            Layout.fillWidth: true
+            text: upkeepRow.logPath
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WrapAnywhere
           }
         }
       }
@@ -817,8 +828,8 @@ Panel {
 
     // A tab of the front, one strip open at a time across both; the Upkeep tab reads its repos when first shown.
     function showFront(which, slug) {
-      if (which !== front) offOpen = false
-      front = which
+      if (which !== view.front) offOpen = false
+      view.front = which
       root.expandedSlug = slug
       if (which === "upkeep") forks.showUpkeep()
     }
@@ -960,6 +971,7 @@ Panel {
               width: parent.width
               text: forks.error || (forks.settingFailed ? forks.settingNote : "")
                 || (view.front === "upkeep" && forks.upkeepFailed ? forks.upkeepNote : "")
+                || (view.front === "upkeep" && forks.upkeepRepos.length > 0 ? forks.upkeepError : "")
               color: root.urgent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall

@@ -18,6 +18,7 @@ if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then
   # A type or an import that does not resolve stops the shell from loading the widget, so it fails here; the other
   # warnings, mostly members of Omarchy's own types that qmllint can't see, are only shown.
   /usr/lib/qt6/bin/qmllint -I "$imports" --import error --unresolved-type error --missing-type error --unresolved-alias error \
+    --id-shadows-member error --read-only-property error \
     "$plugin_dir/Panel.qml" "$plugin_dir/Service.qml"
   # The panel's changes, against a stand-in engine, in a copy of Service.qml with its own config and state folders.
   panel="$imports/panel"
