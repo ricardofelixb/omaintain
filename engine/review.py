@@ -496,8 +496,8 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
     head = agents.heading(f"{role} round {round_}", preset)
     found = agents.start(
-        wrap(agents.logged(cmd, preset, log), done, slug), where, log, environment(state), spawn=spawn, unit=unit,
-        tmp=agents.tmp_dir(slug), heading=head,
+        wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit,
+        tmp=agents.tmp_dir(slug), heading=head, render=agents.renderer(preset),
     )  # fmt: skip
     remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}

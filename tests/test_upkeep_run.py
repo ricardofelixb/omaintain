@@ -21,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import agents, config, github, review, upkeep
-from support import ROOT, load_entry, unlogged
+from support import ROOT, load_entry
 
 UTC = datetime.timezone.utc
 T0 = datetime.datetime(2026, 12, 3, 3, 4, tzinfo=UTC)
@@ -294,7 +294,7 @@ class Run(Remote):
     def test_the_custom_agent_gets_its_placeholders(self):
         config.set_upkeep_agent({"custom": "my-agent {fork} {branch} {model} {effort} {upstream} {pr} {files} {checkout} {prompt}", "model": "m1", "effort": "high"})
         self.tend()
-        text = unlogged(self.starts[0][0][-1])
+        text = self.starts[0][0][-1]
         for name in ("fork", "branch", "model", "effort", "checkout", "prompt"):
             self.assertIn(f"__ofm_{name}_0=", text)
         self.assertIn("__ofm_model_0=m1; ", text)

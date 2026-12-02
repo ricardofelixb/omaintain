@@ -6,8 +6,6 @@ import atexit
 import importlib.machinery
 import importlib.util
 import os
-import re
-import shlex
 import shutil
 import tempfile
 from pathlib import Path
@@ -61,9 +59,3 @@ def listed(slug, parent, default="main", archived=False):
         "defaultBranchRef": {"name": default},
         "isArchived": archived,
     }
-
-
-def unlogged(command: str) -> str:
-    """The command a run's text holds, without the layer that turns its output into the log's text."""
-    layer = re.compile(r"\S+ -I \S+/runlog\.py \S+ \S+ -- \S+ -lc ((?:'[^']*'|\"[^\"]*\"|[^\s'\"])+)")
-    return layer.sub(lambda found: shlex.split(found[1])[0], command)

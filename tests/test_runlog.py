@@ -109,38 +109,49 @@ class Command(unittest.TestCase):
             self.assertEqual(ran.returncode, 0)
             self.assertIn("[tool] Bash $ ls -la", log.read_text())
 
+    def started(self, cmd, shell_script, folder, render="plain"):
+        """`cmd` started as the engine starts an agent, through a fake login shell; the log, once it has ended, and the code."""
+        shell, log = Path(folder, "shell"), os.path.join(folder, "run.log")
+        shell.write_text(shell_script)
+        shell.chmod(0o755)
+        children = []
+
+        def spawn(*args, **kwargs):
+            children.append(subprocess.Popen(*args, **kwargs))
+            return children[0]
+
+        env = {k: v for k, v in os.environ.items() if k != "INVOCATION_ID"}
+        with mock.patch.dict(os.environ, {"SHELL": str(shell)}):
+            os.environ.pop("INVOCATION_ID", None)
+            agents.start(cmd, folder, log, env, spawn=spawn, heading="===== a =====", render=render)
+        return Path(log).read_text() if children[0].wait() == 0 else (children[0].returncode, Path(log).read_text())
+
     def test_a_command_runs_in_the_login_shell_with_what_it_defines(self):
         with tempfile.TemporaryDirectory() as folder:
-            shell, log = Path(folder, "shell"), os.path.join(folder, "run.log")
-            shell.write_text('#!/bin/sh\n[ "$1" = -lc ] || exit 64\nmyagent() { echo "from the login shell"; }\neval "$2"\n')
-            shell.chmod(0o755)
-            with mock.patch.dict(os.environ, {"SHELL": str(shell)}):
-                ran = subprocess.run([str(shell), "-lc", agents.logged("myagent", agents.preset("pi"), log)], check=False)
-            self.assertEqual((ran.returncode, Path(log).read_text()), (0, "from the login shell\n"))
+            text = self.started("myagent", '#!/bin/sh\n[ "$1" = -lc ] || exit 64\nmyagent() { echo "from the login shell"; }\neval "$2"\n', folder)
+            self.assertEqual(text, "===== a =====\nfrom the login shell\n")
 
-    def test_what_the_login_shell_wrote_to_the_log_before_and_after_the_run_is_redacted_too(self):
+    def test_what_the_login_shell_itself_writes_before_and_after_the_command_is_redacted(self):
         token = "ghp_" + "a" * 36
         with tempfile.TemporaryDirectory() as folder:
-            log = Path(folder, "run.log")
-            log.write_text(f"===== x =====\nrc says {token}\n")
-            self.assertEqual(runlog.main(["plain", str(log), "--", "/bin/sh", "-c", "echo ok"]), 0)
-            self.assertEqual(log.read_text().count(token), 0)
-            self.assertTrue(log.read_text().startswith("===== x =====\nrc says "))
-            self.assertTrue(log.read_text().endswith("ok\n"))
+            text = self.started("echo ok", f'#!/bin/sh\necho "rc says {token}"\neval "$2"\necho "bye {token}" >&2\n', folder)
+            self.assertNotIn("ghp_" + "a" * 8, text)
+            lines = text.split("\n")
+            self.assertEqual((lines[0], lines[1].startswith("rc says "), lines[2], lines[3].startswith("bye ")), ("===== a =====", True, "ok", True))
+
+    def test_a_claude_run_is_rendered_through_the_same_layer_and_its_exit_code_stays(self):
+        claude = agents.preset("claude")
+        self.assertIn("--output-format stream-json --verbose", agents.command(claude, "/p"))
+        with tempfile.TemporaryDirectory() as folder:
+            event = json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "result": "done"})
+            code, text = self.started(f"echo '{event}'; echo oops >&2; exit 4", '#!/bin/sh\neval "$2"\n', folder, "claude")
+            self.assertEqual((code, text), (4, "===== a =====\n[result] success · 1 turns\ndone\noops\n"))
 
     def test_a_started_run_says_where_its_own_output_begins(self):
         with tempfile.TemporaryDirectory() as folder:
             log = os.path.join(folder, "run.log")
             found = agents.start("true", folder, log, dict(os.environ), spawn=mock.MagicMock(), heading="===== a =====")
             self.assertEqual(found["from"], len("===== a =====\n"))
-
-    def test_the_wrapped_command_a_run_gets_keeps_its_exit_code_and_its_prompt_redirect(self):
-        claude, pi = agents.preset("claude"), agents.preset("pi")
-        self.assertIn("--output-format stream-json --verbose", agents.command(claude, "/p"))
-        with tempfile.TemporaryDirectory() as folder:
-            log = os.path.join(folder, "run.log")
-            ran = subprocess.run(["/bin/sh", "-c", agents.logged("cat < /dev/null; echo hi >&2; exit 4", pi, log)], check=False)
-            self.assertEqual((ran.returncode, Path(log).read_text()), (4, "hi\n"))
 
 
 class Headings(unittest.TestCase):

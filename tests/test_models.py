@@ -307,7 +307,6 @@ class Commands(test_agents.Choice):
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
         ran = f'pi -p --model anthropic/claude-fable-5-2 --thinking high "$(cat {prompt})"'
-        ran = agents.logged(ran, agents.preset("pi"), str(self.agent_dir() / "me-app.log"))
         self.assertEqual(self.command_run(), review.wrap(agents.clearing(ran, agents.tmp_dir("me/app")), str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn(
             "me/app: started pi (anthropic/claude-fable-5-2, high) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"),

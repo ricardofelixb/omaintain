@@ -188,11 +188,9 @@ def heading(what: str, preset_: Preset) -> str:
     return f"===== {what} · {label(preset_)} · {time.strftime('%Y-%m-%d %H:%M:%S')} ====="
 
 
-def logged(cmd: str, preset_: Preset, log: str) -> str:
-    """The agent's command with its output, stderr too, turned into text appended to the log as it streams (see
-    runlog.py); its exit code stays."""
-    kind = "claude" if preset_.id == "claude" else "plain"
-    return shlex.join([sys.executable, "-I", RUNLOG, kind, log, "--", login_shell(), "-lc", cmd])  # as `start` runs it
+def renderer(preset_: Preset) -> str:
+    """How runlog.py turns the harness's output into the log's text."""
+    return "claude" if preset_.id == "claude" else "plain"
 
 
 def note(log: str, text: str) -> None:
@@ -829,16 +827,18 @@ def user_session() -> bool:
 
 def start(
     cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = "",
-    tmp: str = "", contained: bool = False, limit: int = 0, tag: str = "", heading: str = "",
+    tmp: str = "", contained: bool = False, limit: int = 0, tag: str = "", heading: str = "", render: str = "plain",
 ) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
     systemd as a unit of its own, named `unit` when given; a `contained` run instead whenever, and only when, the user
     has a systemd session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tag`, NAME=VALUE, is set in
     its environment. One in a unit with a `limit` has that unit killed after that many seconds. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
-    {"unit": name} or {"pid": pid}, and, with a heading, "from", the log's size when the run began. A run with a `heading` adds a section
+    {"unit": name} or {"pid": pid}, and, with a heading (its output then rendered as `render` says), "from", the log's size when the run began. A run with a `heading` adds a section
     to the log, which a run before it may have written: the log is kept, and the heading is its first line."""
     argv = [login_shell(), "-lc", cmd]
+    if heading:  # everything the login shell writes goes through runlog.py, redacted, into the log (see there)
+        argv = [sys.executable, "-I", RUNLOG, render, log, "--", *argv]
     limited = [f"--property=RuntimeMaxSec={limit}", "--property=KillSignal=SIGKILL"] if limit else []  # not SIGTERM
     if tag:
         env = {**env, tag.split("=", 1)[0]: tag.split("=", 1)[1]}
