@@ -394,7 +394,8 @@ class Run(Remote):
         state = upkeep.load(SLUG)
         self.assertEqual((state["phase"], state["folder"], state["serviced"]), ("needs-you", ".", at.isoformat(timespec="seconds")))
         self.assertIn("git clone failed", state["reason"])
-        self.assertEqual(len(warned), 1)
+        self.assertIn("missing.git", Path(state["log"]).read_text())  # the clone's own words: in the run's log, made for it
+        self.assertEqual(warned, [f"upkeep {SLUG}: {state['reason']}"])
         self.remote = shutil_target
         self.tend(at + datetime.timedelta(hours=1))  # not due again before the next slot
         self.assertEqual(len(self.starts), 1)
@@ -505,7 +506,7 @@ class After(Remote):
 
     def test_a_refused_push_needs_you_with_the_message_and_opens_no_pr(self):
         hook = self.remote / "hooks/pre-receive"
-        hook.write_text("#!/bin/sh\necho 'protected: no bots here' >&2\nexit 1\n")
+        hook.write_text("#!/bin/sh\necho 'protected: no bots here' >&2\nfor i in 1 2 3 4 5 6; do echo \"rule $i\" >&2; done\nexit 1\n")
         hook.chmod(0o755)
         self.start()
         self.finish()

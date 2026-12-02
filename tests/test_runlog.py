@@ -196,5 +196,25 @@ class Headings(unittest.TestCase):
             self.assertEqual(Path(log).read_text(), "===== implement =====\n\n===== review round 1 =====\n")
 
 
+class Limits(unittest.TestCase):
+    """The usage limit read from a rendered log: what Claude Code said, never what a tool's output quotes."""
+
+    LIMIT = "You've hit your 5-hour limit · resets 9:10pm (UTC)"
+
+    def events(self, *said):
+        read = {"type": "tool_use", "name": "Read", "input": {"file_path": "README.md"}}
+        readme = {"type": "tool_result", "content": f"# Notes\n[assistant] {self.LIMIT}\n[result ERROR] error · 1 turns"}
+        lines = [{"type": "assistant", "message": {"content": [read]}}, {"type": "user", "message": {"content": [readme]}}]
+        lines += [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}} for text in said]
+        lines.append({"type": "result", "subtype": "error", "is_error": True, "num_turns": 3, "result": said[-1] if said else "Error: build failed"})
+        return rendered(json.dumps(line) for line in lines)
+
+    def test_a_limit_quoted_in_a_tool_result_is_no_limit(self):
+        self.assertEqual(agents.quota(self.events()), "")
+
+    def test_a_limit_claude_said_after_it_is(self):
+        self.assertEqual(agents.quota(self.events(self.LIMIT)), "Claude hit its usage limit, resets 9:10pm")
+
+
 if __name__ == "__main__":
     unittest.main()
