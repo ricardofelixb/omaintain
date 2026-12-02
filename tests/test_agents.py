@@ -207,7 +207,7 @@ class Agents(SyncCase):
                 found = agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=contained)
             self.assertEqual((calls[0][0] == "systemd-run", found), (unit, {"unit": "u"} if unit else {}))
 
-    def test_a_run_with_a_limit_is_stopped_at_it_with_or_without_a_unit(self):
+    def test_a_run_with_a_limit_in_a_unit_has_the_unit_killed_at_it(self):
         self.login_shell()
         for session, service in ((True, ""), (False, ""), (False, "a-system-service")):  # a system service has no user manager
             calls = []
@@ -215,8 +215,8 @@ class Agents(SyncCase):
                 found = agents.start("true", str(self.base), str(self.base / "x.log"), {}, spawn=lambda *a, **k: calls.append(a[0]), unit="u", contained=True, limit=60, tag="T=u")
             if session:  # the whole unit, killed, as a check that ignores SIGTERM would outlive it
                 self.assertTrue({"--property=RuntimeMaxSec=60", "--property=KillSignal=SIGKILL", "--setenv=T"} <= set(calls[0][: calls[0].index("env")]))
-            else:  # its session, and what carries its tag
-                self.assertEqual(calls[0][:6], [sys.executable, "-I", agents.DEADLINE, "60", "T=u", os.environ["SHELL"]])
+            else:  # the run's own command holds its deadline
+                self.assertEqual(calls[0][0], os.environ["SHELL"])
             self.assertEqual(found, {"unit": "u"} if session else {})
 
     def test_the_user_session_is_what_systemctl_says(self):

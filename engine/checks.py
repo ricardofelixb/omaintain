@@ -9,6 +9,7 @@ import os
 import shlex
 import signal
 import subprocess
+import sys
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -17,7 +18,8 @@ from engine import agents, config, deadline, github, review
 CONTEXT = f"{config.NAME}/local-checks"  # the commit status a result is posted to GitHub as
 POSTED = {"running": "pending", "passed": "success", "failed": "failure"}
 LIMIT = 60 * 60  # seconds a check runs before it is stopped, and failed
-TIMED_OUT = 124  # the exit code a stopped check is left with, as timeout(1) has
+GRACE = 60  # seconds past the limit its unit is killed after, should what stops it at the limit fail
+TIMED_OUT = deadline.TIMED_OUT  # the exit code a stopped check is left with, as timeout(1) has
 TAG = f"{config.NAME.upper()}_CHECK"  # in a check's environment, which all it starts inherits: what stop finds it by
 
 
@@ -42,14 +44,14 @@ def record(slug: str, sha: str) -> Dict[str, Any]:
 
 def state(slug: str, sha: str, command: str) -> str:
     """'running', 'passed' or 'failed'; '' for a commit to check: it has no check, or its check ended without an exit
-    code (killed, or the runner went down), or ran another command than the fork's now. One that runs over the limit
-    is stopped here, and failed."""
+    code (killed, or the runner went down), or ran another command than the fork's now. A check stops itself at the
+    limit; one still running past it (started by an install from before, or its stop failed) is stopped here, and
+    failed."""
     held = record(slug, sha)
     if not held:
         return ""
     done, code = review.finished(held)
-    # still running at its deadline, or killed there (by its unit's RuntimeMaxSec or timeout): no exit code was left
-    if (not done or code is None) and isinstance(held.get("at"), (int, float)) and time.time() - held["at"] >= LIMIT:
+    if not done and isinstance(held.get("at"), (int, float)) and time.time() - held["at"] >= LIMIT:
         stop(slug, held)
         done, code = True, TIMED_OUT
     if not done:
@@ -72,9 +74,11 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     os.makedirs(where, mode=0o700)
     fetch = f"{shlex.join(('git', *github.GIT_AUTH))} fetch -q --depth 1 {shlex.quote(url)} {shlex.quote(sha)}"
     checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
-    cmd = f"(\n{agents.clearing(checked, run)}\n); echo $? > {shlex.quote(done)}"
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
-    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True, limit=LIMIT, tag=f"{TAG}={unit}")
+    # at the limit the deadline stops all it runs and exits 124, and the check ends as any does: recorded, folder gone
+    limited = shlex.join([sys.executable, "-I", agents.DEADLINE, str(LIMIT), f"{TAG}={unit}", agents.login_shell(), "-c", checked])
+    cmd = f"(\n{agents.clearing(limited, run)}\n); echo $? > {shlex.quote(done)}"
+    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"), contained=True, limit=LIMIT + GRACE, tag=f"{TAG}={unit}")
     save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time(), "tag": unit})
 
 
@@ -95,7 +99,6 @@ def stop(slug: str, held: Dict[str, Any]) -> None:
         log.write(f"\ntimed out after {LIMIT // 60} min: stopped\n")
     agents.write_private(str(held["done"]), f"{TIMED_OUT}\n")
     agents.remove(named(slug, held["sha"], ".run"))
-    save(slug, {**held, "timedOut": True})
 
 
 def save(slug: str, held: Dict[str, Any]) -> None:
@@ -138,7 +141,8 @@ def latest(slug: str, command: str) -> Optional[Dict[str, str]]:
         return None
     last = max(held, key=lambda one: one["at"])
     found = state(slug, last["sha"], command)  # which may stop it: what it holds is read after
-    timed_out = found == "failed" and record(slug, last["sha"]).get("timedOut") is True
+    _, code = review.finished(record(slug, last["sha"]))  # 124: stopped at the limit, by itself or here
+    timed_out = found == "failed" and code == TIMED_OUT
     return {"sha": last["sha"], "state": found, "log": str(last.get("log") or ""), "timedOut": timed_out}
 
 

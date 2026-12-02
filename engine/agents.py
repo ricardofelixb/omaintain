@@ -24,7 +24,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -94,7 +93,7 @@ KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read o
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
     r"\.(review|log|done|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
-DEADLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deadline.py")  # a run's limit, without a unit
+DEADLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deadline.py")  # a run's limit, inside its command
 TMP = ".tmp-"  # before <owner>-<name>: a run's temp folder, a name no fork's clone or file has
 LOOP = (".lock", ".loop.json")  # the review loop's own: review drops its state, and its sweep the lock
 # Told to the resolver when a second agent reviews its merge: the engine readies the PR once the review is clean.
@@ -806,8 +805,7 @@ def start(
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
     systemd as a unit of its own, named `unit` when given; a `contained` run instead whenever, and only when, the user
     has a systemd session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tag`, NAME=VALUE, is set in
-    its environment. One with a `limit` is killed after that many seconds: by systemd its whole unit, else by
-    deadline.py its session and what carries its tag. `tmp` is made its temp
+    its environment. One in a unit with a `limit` has that unit killed after that many seconds. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
     {"unit": name} or {"pid": pid}."""
     argv = [login_shell(), "-lc", cmd]
@@ -831,8 +829,6 @@ def start(
                 f"--property=StandardOutput=truncate:{log}", "--property=StandardError=inherit", *sets,
                 *limited, *([f"--unit={unit}"] if unit else []), "env", "-u", "CI", *argv,
             ]  # fmt: skip
-        elif limit:
-            argv = [sys.executable, "-I", DEADLINE, str(limit), tag, *argv]  # it leads the session: its group goes too
         with open(log, "a") as out:
             child = spawn(argv, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as error:

@@ -4,6 +4,7 @@ sync PR merges and the default branch is tagged by it."""
 # pyright: basic
 
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -140,7 +141,9 @@ class Merging(ChecksCase):
         steps = f'pwd > {out}/where && git rev-parse HEAD > {out}/sha && git status --porcelain > {out}/dirty && echo "$TMPDIR" > {out}/tmp'
         config.set_check_command("me/app", f'{steps} && touch "$TMPDIR/junk" node_modules && for n in 1 2; do test -f a.txt || exit 1; done')
         head = self.open_sync_pr()
-        self.assertEqual(self.children[0].args[3:7], [str(checks.LIMIT), f"{checks.TAG}={checks.record('me/app', head)['tag']}", "/bin/sh", "-lc"])
+        self.assertEqual(self.children[0].args[:2], ["/bin/sh", "-lc"])
+        deadline = shlex.join([checks.agents.DEADLINE, str(checks.LIMIT), f"{checks.TAG}={checks.record('me/app', head)['tag']}", "/bin/sh", "-c"])
+        self.assertIn(deadline, self.children[0].args[2])  # the check's own command, under its deadline
         self.finish()
         read = lambda name: (out / name).read_text().strip()
         self.assertEqual((read("where"), read("sha"), read("dirty")), (str(self.held(head, ".run") / "checkout"), head, ""))
