@@ -916,12 +916,12 @@ def advance(
         after, actions = step(state, {**seen, "merge": merging}, at)
         starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
         before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
-        if before:
-            agents.note(log, f"[engine] {told(after)}")
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
                 say("upkeep: waiting for the agent")
                 return state
+            if before:
+                agents.note(log, f"[engine] {told(after)}")
             state = perform(slug, after, actions, at, start)
         if state["phase"] not in ACTIVE:
             agents.remove(tmp_dir(slug))  # the run that ended leaves no scratch files

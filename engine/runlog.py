@@ -3,8 +3,9 @@
 Run as a script, standard library and github.redact only: runlog.py FORMAT LOG [--after SHELL] [-- COMMAND...]. It runs
 COMMAND with its stderr joined to its stdout (or reads its own stdin without one), turns each line into log text,
 flushes it at once and exits with the command's exit code. With `--after` it then runs that shell text, with `$?` the
-command's exit code and its output in the log too, redacted: so what follows a run (its done file, the wake of the loop)
-never comes before the run's output. FORMAT is `claude` for Claude Code's `--output-format stream-json --verbose`,
+command's exit code, its errors redacted into the log too and what it prints dropped (the engine's own lines in the log
+say as much, and the next agent's section is not to hold them): so what follows a run (its done file, the wake of the
+loop) never comes before the run's output. FORMAT is `claude` for Claude Code's `--output-format stream-json --verbose`,
 whose events become the assistant's text, each tool call with its input, each tool result in full, and the final result
 with its cost and turns; or `plain` for a harness that prints its own steps, whose lines go through as they are. A line
 that isn't JSON passes through, an event of a type this doesn't know is printed compactly, and nothing is written that
@@ -178,10 +179,10 @@ def main(args: List[str]) -> int:
         code = code if code >= 0 else 128 - code  # the signal's, as the shell says it
         if after:  # only now, with all of the command's output in the log: its `$?` is the command's exit code
             follow = subprocess.Popen(
-                ["/bin/sh", "-c", f"(exit {code}); {after}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                ["/bin/sh", "-c", f"(exit {code}); {after}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
             )  # fmt: skip
-            assert follow.stdout is not None
-            render((raw.decode("utf-8", "replace") for raw in follow.stdout), out, "plain")  # redacted as well
+            assert follow.stderr is not None
+            render((raw.decode("utf-8", "replace") for raw in follow.stderr), out, "plain")  # redacted as well
             code = follow.wait()
             code = code if code >= 0 else 128 - code
     return code

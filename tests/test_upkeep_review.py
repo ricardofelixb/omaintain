@@ -276,6 +276,17 @@ class Loop(Remote):
         self.assertNotIn("under review", state["reason"])
         self.assertNotIn("=====", state["reason"])
 
+    def test_nothing_is_logged_as_started_while_the_agent_slot_is_taken(self):
+        self.start()
+        self.agent_ends()
+        slot = mock.MagicMock()
+        slot.__enter__.return_value = False
+        with mock.patch.object(review, "agent_slot", return_value=slot):
+            state = self.advance()
+        self.assertEqual(state["phase"], "implementing")
+        self.assertNotIn("under review", Path(state["log"]).read_text())
+        self.assertEqual(self.advance()["phase"], "reviewing")  # the next tick has the slot
+
     def test_a_later_verdicts_findings_replace_the_earlier_ones_in_the_prompt_and_the_state(self):
         self.start()
         self.to_findings()

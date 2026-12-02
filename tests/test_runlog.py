@@ -135,7 +135,7 @@ class Command(unittest.TestCase):
             self.assertEqual(Path(f"{seen}.code").read_text(), "0\n")
             self.assertGreater(len(text), 16_000_000)
 
-    def test_what_runs_after_a_run_has_its_output_redacted_too(self):
+    def test_what_runs_after_a_run_has_its_errors_redacted_into_the_log_and_its_prints_left_out(self):
         token = "ghp_" + "b" * 36
         with tempfile.TemporaryDirectory() as folder:
             after = f'echo "wake said {token}" >&2; echo "and {token}"; exit 5'
@@ -143,7 +143,9 @@ class Command(unittest.TestCase):
             self.assertEqual(code, 5)  # the wake's own exit code
             self.assertNotIn(token, text)
             self.assertEqual(text.splitlines()[:2], ["===== a =====", "ok"])
-            self.assertEqual(len(text.splitlines()), 4)
+            self.assertEqual(len(text.splitlines()), 3)
+            self.assertIn("wake said", text)
+            self.assertNotIn("and ghp", text)
 
     def test_a_command_runs_in_the_login_shell_with_what_it_defines(self):
         with tempfile.TemporaryDirectory() as folder:
