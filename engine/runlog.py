@@ -1,9 +1,11 @@
 """The log of an agent's run: its session as readable text, appended to the run's log file as it happens.
 
-Run as a script, standard library and github.redact only: runlog.py FORMAT LOG [-- COMMAND...]. It runs COMMAND with its
-stderr joined to its stdout (or reads its own stdin without one), turns each line into log text, flushes it at once and
-exits with the command's exit code. FORMAT is `claude` for Claude Code's `--output-format stream-json --verbose`, whose
-events become the assistant's text, each tool call with its input, each tool result in full, and the final result with
+Run as a script, standard library and github.redact only: runlog.py FORMAT LOG [--after SHELL] [-- COMMAND...]. It runs
+COMMAND with its stderr joined to its stdout (or reads its own stdin without one), turns each line into log text,
+flushes it at once and exits with the command's exit code. With `--after`, it instead becomes that shell text, once all
+the command's output is in the log, with `$?` the command's exit code: so what follows a run (its done file, the wake of
+the loop) never comes before the run's output. FORMAT is `claude` for Claude Code's `--output-format stream-json
+--verbose`, whose events become the assistant's text, each tool call with its input, each tool result in full, and the final result with
 its cost and turns; or `plain` for a harness that prints its own steps, whose lines go through as they are. A line that
 isn't JSON passes through, an event of a type this doesn't know is printed compactly, and nothing is written that
 github.redact would change."""
@@ -158,8 +160,11 @@ def render(lines: Iterable[str], out: TextIO, format_: str = "claude") -> None:
 
 
 def main(args: List[str]) -> int:
+    after = ""
+    if len(args) > 3 and args[2] == "--after":
+        after, args = args[3], args[:2] + args[4:]
     if len(args) < 2 or args[0] not in FORMATS or (len(args) > 2 and args[2] != "--"):
-        print("usage: runlog.py claude|plain LOG [-- COMMAND...]", file=sys.stderr)
+        print("usage: runlog.py claude|plain LOG [--after SHELL] [-- COMMAND...]", file=sys.stderr)
         return 2
     format_, path, command = args[0], args[1], args[3:]
     with open(path, "a", encoding="utf-8", errors="replace") as out:
@@ -170,7 +175,10 @@ def main(args: List[str]) -> int:
         assert child.stdout is not None
         render((raw.decode("utf-8", "replace") for raw in child.stdout), out, format_)
         code = child.wait()
-    return code if code >= 0 else 128 - code  # the signal's, as the shell says it
+    code = code if code >= 0 else 128 - code  # the signal's, as the shell says it
+    if after:  # only now, with all of the command's output in the log: its `$?` is the command's exit code
+        os.execv("/bin/sh", ["sh", "-c", f"(exit {code}); {after}"])
+    return code
 
 
 if __name__ == "__main__":

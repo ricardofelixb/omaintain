@@ -373,9 +373,9 @@ def clone(slug: str, branch: str) -> Tuple[str, str, str, List[str]]:
     return branch, default, base, names
 
 
-def wrap(cmd: str, done: str, slug: str) -> str:
-    """The run's command, then its exit code into the done file, then the repo's next step, on this machine."""
-    return f"(\n{cmd}\n); echo $? > {shlex.quote(done)}; exec {shlex.quote(agents.ENTRY)} --here upkeep step {shlex.quote(slug)}"
+def ending(done: str, slug: str) -> str:
+    """What follows a run: its exit code into the done file, then the repo's next step, on this machine."""
+    return f"echo $? > {shlex.quote(done)}; exec {shlex.quote(agents.ENTRY)} --here upkeep step {shlex.quote(slug)}"
 
 
 def spawn(*args: Any, **kwargs: Any) -> Any:
@@ -438,8 +438,8 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     own = {"OMAINTAIN_SUMMARY": named(slug, ".summary.md"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
     env = {k: v for k, v in {**os.environ, **identity(path), **own}.items() if k != "CI"}
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{slug.replace('/', '-')}-{time.time_ns()}")
-    cmd = wrap(agents.command(preset, prompt_path, facts, extra), done, slug)
-    found = agents.start(cmd, path, log, env, spawn=start, unit=unit, heading=agents.heading(what, preset), render=agents.renderer(preset))
+    cmd = agents.command(preset, prompt_path, facts, extra)
+    found = agents.start(cmd, path, log, env, spawn=start, unit=unit, heading=agents.heading(what, preset), render=agents.renderer(preset), after=ending(done, slug))
     review.remember_agent({**found, "done": done, "reserved": slug})  # the run keeps the agent slot between launches
     count = "ci_launches" if role == "ci" else "launches"
     state.update(run={**found, "done": done, "log": log, "agent": agents.label(preset)}, log=log, **{count: state.get(count, 0) + 1})

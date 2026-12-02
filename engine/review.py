@@ -267,9 +267,14 @@ def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_pat
     return told
 
 
+def ending(done: str, slug: str, engine: str = ENTRY) -> str:
+    """What follows a run: its exit code into the done file, then the loop's next step."""
+    return f"echo $? > {shlex.quote(done)}; exec {shlex.quote(engine)} step {shlex.quote(slug)}"
+
+
 def wrap(cmd: str, done: str, slug: str, engine: str = ENTRY) -> str:
-    """The run's command, then its exit code into the done file, then the loop's next step."""
-    return f"(\n{cmd}\n); echo $? > {shlex.quote(done)}; exec {shlex.quote(engine)} step {shlex.quote(slug)}"
+    """The run's command, then what follows it."""
+    return f"(\n{cmd}\n); {ending(done, slug, engine)}"
 
 
 def summary() -> Dict[str, Any]:
@@ -496,8 +501,8 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
     head = agents.heading(f"{role} round {round_}", preset)
     found = agents.start(
-        wrap(cmd, done, slug), where, log, environment(state), spawn=spawn, unit=unit,
-        tmp=agents.tmp_dir(slug), heading=head, render=agents.renderer(preset),
+        cmd, where, log, environment(state), spawn=spawn, unit=unit,
+        tmp=agents.tmp_dir(slug), heading=head, render=agents.renderer(preset), after=ending(done, slug),
     )  # fmt: skip
     remember_agent({**found, "done": done})
     return {**state["run"], **found, "done": done, "log": log, "agent": agents.label(preset)}

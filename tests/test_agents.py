@@ -364,6 +364,11 @@ class Choice(SyncCase):
         self.assertEqual(args[0][-3:-1], [os.environ["SHELL"], "-lc"])  # under the layer that writes the log (runlog.py)
         return args[0][-1]
 
+    def after_run(self):
+        """What the run layer (runlog.py) was told to do once the one agent started has ended."""
+        ((args, _),) = self.spawned
+        return args[0][args[0].index("--after") + 1]
+
     # -- the choice
 
     def test_set_agent_saves_an_installed_preset_and_a_run_starts_it(self):
@@ -375,7 +380,8 @@ class Choice(SyncCase):
         self.assertEqual(self.run_forks(), [])
         prompt = self.agent_dir() / "me-app.prompt.md"
         ran = agents.clearing(f'pi -p "$(cat {prompt})"', agents.tmp_dir("me/app"))
-        self.assertEqual(self.command_run(), review.wrap(ran, str(self.agent_dir() / "me-app.done"), "me/app"))
+        self.assertEqual(self.command_run(), ran)
+        self.assertEqual(self.after_run(), review.ending(str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertIn("me/app: started pi (default model, default effort) on the conflicts, writing to " + str(self.agent_dir() / "me-app.log"), self.said)
 
     def test_set_agent_refuses_a_preset_that_is_not_installed_or_unknown(self):

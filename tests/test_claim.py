@@ -187,8 +187,8 @@ class Claim(ClaimCase):
         prompt = self.agent_dir() / "me-app.prompt.md"
         self.assertEqual(kwargs["cwd"], str(checkout))
         ran = f"claude -p --dangerously-skip-permissions --output-format stream-json --verbose < {prompt}"
-        woken = review.wrap(agents.clearing(ran, agents.tmp_dir("me/app")), str(self.agent_dir() / "me-app.done"), "me/app")
-        self.assertEqual(args[0][-2:], ["-lc", woken])  # no loop to wake: its exit sweeps when no run is to come
+        self.assertEqual(args[0][-2:], ["-lc", agents.clearing(ran, agents.tmp_dir("me/app"))])  # no loop to wake: its exit sweeps when no run is to come
+        self.assertEqual(args[0][args[0].index("--after") + 1], review.ending(str(self.agent_dir() / "me-app.done"), "me/app"))
         self.assertNotIn("CI", kwargs["env"])
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout), claim)
         self.assertEqual(self.git("branch", "--show-current", cwd=checkout), "sync/upstream")
@@ -675,8 +675,9 @@ class ReviewClaim(ClaimCase):
         self.assertEqual((self.loop()["claim"], self.loop()["phase"], self.loop()["round"]), (claim, "resolving", 1))
         self.assertIn(agents.NO_READY, (self.agent_dir() / "me-app.prompt.md").read_text())
         ((args, _),) = self.spawned
-        self.assertTrue(args[0][-1].endswith(f"exec {review.ENTRY} step me/app"), args[0][-1])
-        self.assertIn(str(self.agent_dir() / "me-app.resolver-1.done"), args[0][-1])
+        after = args[0][args[0].index("--after") + 1]
+        self.assertTrue(after.endswith(f"exec {review.ENTRY} step me/app"), after)
+        self.assertIn(str(self.agent_dir() / "me-app.resolver-1.done"), after)
 
     def test_clean_first_time_readies_the_draft_and_it_merges_once_checks_pass(self):
         head = self.reviewing()

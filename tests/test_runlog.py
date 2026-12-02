@@ -109,7 +109,7 @@ class Command(unittest.TestCase):
             self.assertEqual(ran.returncode, 0)
             self.assertIn("[tool] Bash $ ls -la", log.read_text())
 
-    def started(self, cmd, shell_script, folder, render="plain"):
+    def started(self, cmd, shell_script, folder, render="plain", after=""):
         """`cmd` started as the engine starts an agent, through a fake login shell; the log, once it has ended, and the code."""
         shell, log = Path(folder, "shell"), os.path.join(folder, "run.log")
         shell.write_text(shell_script)
@@ -123,8 +123,17 @@ class Command(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "INVOCATION_ID"}
         with mock.patch.dict(os.environ, {"SHELL": str(shell)}):
             os.environ.pop("INVOCATION_ID", None)
-            agents.start(cmd, folder, log, env, spawn=spawn, heading="===== a =====", render=render)
+            agents.start(cmd, folder, log, env, spawn=spawn, heading="===== a =====", render=render, after=after)
         return Path(log).read_text() if children[0].wait() == 0 else (children[0].returncode, Path(log).read_text())
+
+    def test_what_follows_a_run_comes_after_all_of_its_output_is_in_the_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            seen, log = os.path.join(folder, "seen"), os.path.join(folder, "run.log")
+            after = f'echo "$?" > {seen}.code; wc -c < {log} > {seen}'
+            text = self.started("head -c 16000000 /dev/zero | tr '\\0' x; echo", '#!/bin/sh\neval "$2"\n', folder, after=after)
+            self.assertEqual(int(Path(seen).read_text()), len(text.encode()))  # the 16 MB line was all there at that time
+            self.assertEqual(Path(f"{seen}.code").read_text(), "0\n")
+            self.assertGreater(len(text), 16_000_000)
 
     def test_a_command_runs_in_the_login_shell_with_what_it_defines(self):
         with tempfile.TemporaryDirectory() as folder:

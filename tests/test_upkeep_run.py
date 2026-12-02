@@ -288,8 +288,9 @@ class Run(Remote):
         self.assertEqual(state["run"]["pid"], os.getpid())
         self.assertIn(f"upkeep {SLUG}: started on .", self.said)
         # the agent's exit wakes this run's step, on this machine
-        self.assertIn("--here upkeep step", argv[-1])
-        self.assertIn(f"me/app", argv[-1])
+        after = argv[argv.index("--after") + 1]
+        self.assertIn("--here upkeep step", after)
+        self.assertIn("me/app", after)
 
     def test_the_custom_agent_gets_its_placeholders(self):
         config.set_upkeep_agent({"custom": "my-agent {fork} {branch} {model} {effort} {upstream} {pr} {files} {checkout} {prompt}", "model": "m1", "effort": "high"})

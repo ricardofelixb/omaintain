@@ -828,6 +828,7 @@ def user_session() -> bool:
 def start(
     cmd: str, where: str, log: str, env: Dict[str, str], spawn: Callable[..., Any] = subprocess.Popen, unit: str = "",
     tmp: str = "", contained: bool = False, limit: int = 0, tag: str = "", heading: str = "", render: str = "plain",
+    after: str = "",
 ) -> Dict[str, Any]:  # fmt: skip
     """Run the command in the login shell in `where`, detached, its output in the log (for the user alone). Under
     systemd as a unit of its own, named `unit` when given; a `contained` run instead whenever, and only when, the user
@@ -835,10 +836,11 @@ def start(
     its environment. One in a unit with a `limit` has that unit killed after that many seconds. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
     {"unit": name} or {"pid": pid}, and, with a heading (its output then rendered as `render` says), "from", the log's size when the run began. A run with a `heading` adds a section
-    to the log, which a run before it may have written: the log is kept, and the heading is its first line."""
-    argv = [login_shell(), "-lc", cmd]
+    to the log, which a run before it may have written: the log is kept, and the heading is its first line. `after` is
+shell text that runs once the command has ended, with `$?` its exit code: with a heading, once its output is all in the log."""
+    argv = [login_shell(), "-lc", cmd if heading or not after else f"(\n{cmd}\n); {after}"]
     if heading:  # everything the login shell writes goes through runlog.py, redacted, into the log (see there)
-        argv = [sys.executable, "-I", RUNLOG, render, log, "--", *argv]
+        argv = [sys.executable, "-I", RUNLOG, render, log, *(["--after", after] if after else []), "--", *argv]
     limited = [f"--property=RuntimeMaxSec={limit}", "--property=KillSignal=SIGKILL"] if limit else []  # not SIGTERM
     if tag:
         env = {**env, tag.split("=", 1)[0]: tag.split("=", 1)[1]}

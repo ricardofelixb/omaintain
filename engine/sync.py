@@ -480,8 +480,8 @@ class Job:
                     tmp, done = agents.tmp_dir(slug), agents.named(slug, ".done")
                     # no loop wakes at this run's exit: its command clears the temp folder, and the wake sweeps the rest
                     # when no run is to come
-                    cmd = review.wrap(agents.clearing(agents.command(preset, prompt_path, facts), tmp), done, slug)
-                    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp, heading=agents.heading("resolver", preset), render=agents.renderer(preset))
+                    cmd = agents.clearing(agents.command(preset, prompt_path, facts), tmp)
+                    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=tmp, heading=agents.heading("resolver", preset), render=agents.renderer(preset), after=review.ending(done, slug))
                     review.remember_agent({**found, "done": done})
                 else:
                     loop["run"] = review.launch(slug, loop, preset, agents.command(preset, prompt_path, facts), where, spawn)
