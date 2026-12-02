@@ -444,6 +444,16 @@ ShellRoot {
       forks.changeTarget = ""
       forks.changeCommand = []
       forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      var github = Object.assign({}, listed, {state: "no-login", message: "gh is not logged in"})
+      forks.applyUpkeep(JSON.stringify(github), "")
+      expect([forks.upkeepSettingsReady, forks.upkeepError], [true, "gh is not logged in"], "a listing error still shows the local settings")
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      forks.upkeepAskedAt = forks.upkeepEdits  // a status read now...
+      forks.upkeepEdits += 1  // ...and a save answered since, as a day added and saved
+      forks.applyUpkeep(stale, "")
+      expect(forks.upkeepSchedule.weekdays, ["monday", "thursday", "saturday"], "a status read before a finished save does not undo it")
+      forks.upkeepAskedAt = forks.upkeepEdits
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
       since = calls().length
       forks.showUpkeepSettings()
       forks.setUpkeepAgent("codex")

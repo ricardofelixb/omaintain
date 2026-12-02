@@ -30,8 +30,13 @@ Item {
     readonly property var upkeepSchedule: Model.upkeepScheduleOf(upkeep)
     readonly property var upkeepAgent: upkeep && upkeep.agent ? upkeep.agent : null
     // An error answer (an unreadable config) holds neither, and its message is what to show instead of defaults.
-    // A failed refresh keeps the old answer, but its error is what to show then, not settings that may be stale.
-    readonly property bool upkeepSettingsReady: upkeep !== null && !!upkeep.schedule && !!upkeep.agent && upkeepError === ""
+    // A refresh that failed keeps the old answer, but its error is what to show then, not settings that may be stale.
+    // An answer with a message of its own (GitHub logged out) still carries the local settings, which stay shown.
+    property bool upkeepRefreshFailed: false
+    readonly property bool upkeepSettingsReady: upkeep !== null && !!upkeep.schedule && !!upkeep.agent && !upkeepRefreshFailed
+    // Counts the schedule and agent saves, asked and answered: a status read before the latest one is out of date.
+    property int upkeepEdits: 0
+    property int upkeepAskedAt: 0
     property string upkeepScheduleNote: ""
     property bool upkeepScheduleFailed: false
     property string upkeepAgentNote: ""
@@ -175,6 +180,7 @@ Item {
         savedForks = [];
         upkeep = null;
         upkeepError = "";
+        upkeepRefreshFailed = false;
         upkeepNote = "";
         upkeepFailed = false;
         upkeepScheduleNote = "";
@@ -238,6 +244,7 @@ Item {
             return ;
         }
         upkeepQueued = false;
+        upkeepAskedAt = upkeepEdits;
         upkeepRunner = runner;
         upkeepListing = ({ exit: null, out: null, err: null });
         upkeepProcess.command = [helperPath(), "upkeep", "status", "--json"];
@@ -267,9 +274,15 @@ Item {
             const data = JSON.parse(String(raw));
             if (typeof data.state !== "string" || !Array.isArray(data.repos))
                 throw new Error("not a list of repos");
-            upkeep = data.schedule ? Object.assign({}, data, { schedule: Model.withQueuedSchedule(data.schedule, pendingChanges()) }) : data;
+            const current = upkeep !== null && upkeep.schedule && upkeep.agent ? upkeep : null;
+            const outdated = upkeepAskedAt !== upkeepEdits && current !== null;
+            const schedule = outdated ? current.schedule : data.schedule;
+            upkeep = Object.assign({}, data, outdated ? { schedule: schedule, agent: current.agent } : {},
+                                   schedule ? { schedule: Model.withQueuedSchedule(schedule, pendingChanges()) } : {});
+            upkeepRefreshFailed = false;
             upkeepError = data.state === "ok" ? "" : String(data.message || "");
         } catch (failure) {
+            upkeepRefreshFailed = true;
             upkeepError = String(err || "").trim() || "Could not read the list of repos.";
         }
     }
@@ -449,6 +462,8 @@ Item {
     function change(command, target) {
         if (!ready)
             return ;
+        if (target === "upkeep-schedule" || target === "upkeep-agent")
+            upkeepEdits += 1;
         changeQueue = changeQueue.concat([{ command: command, target: target }]);
         nextChange();
     }
@@ -522,6 +537,7 @@ Item {
             upkeepNote = answer.note;
             upkeepFailed = answer.failed;
         } else if (target === "upkeep-schedule") {
+            upkeepEdits += 1;
             upkeepScheduleNote = answer.note;
             upkeepScheduleFailed = answer.failed;
             if (answer.failed)
@@ -529,6 +545,7 @@ Item {
             else if (answer.upkeepSchedule && upkeep !== null)
                 upkeep = Object.assign({}, upkeep, { schedule: Model.withQueuedSchedule(answer.upkeepSchedule, changeQueue) });
         } else if (target === "upkeep-agent") {
+            upkeepEdits += 1;
             upkeepAgentNote = answer.note;
             upkeepAgentFailed = answer.failed;
             if (answer.agent && upkeep !== null)
