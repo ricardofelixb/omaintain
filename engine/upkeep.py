@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Container, ContextManager, Dict, List, Optional, Sequence, Tuple
 
 from engine import agents, ci, config, github, review
 from engine.sync import NOBODY
@@ -492,23 +492,6 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
     }  # fmt: skip
 
 
-def swept(slug: str, at: datetime.datetime, warn: Callable[[str], object]) -> str:
-    """What a repo with no state waits on, as the words for it: an open upkeep PR, which a switch off and on may have left
-    behind with the state. It is kept as the repo's last run, a draft, so the row shows it. A read that failed leaves the
-    repo waiting."""
-    try:
-        code, out = github.gh(slug, "pr", "list", "--state", "open", "--json", "number,url,headRefName", "--limit", "1000", json_out=True)
-        if code:
-            raise ValueError(brief(out))
-        found = next((row for row in json.loads(out) if str(row["headRefName"]).startswith(BRANCH)), None)
-        if found:
-            save(slug, {**begin(None, at), "phase": "draft", "pr": {"number": int(found["number"]), "url": str(found["url"])}})
-    except (ValueError, KeyError, TypeError) as error:
-        warn(f"upkeep {slug}: gh pr list failed: {error}")
-        return "its open PRs, which it could not read"
-    return f"PR #{found['number']}" if found else ""
-
-
 def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], object]) -> str:
     """What a repo's last run left open, draft or ready, as the words for it ("PR #12"), else "". Its state is read from
     GitHub: a merged PR ends the wait for good, a closed one is read again for the owner may reopen it (it is a draft
@@ -561,22 +544,21 @@ def tend(
             return warnings
         at = clock()
         after = slot(at, held["schedule"])
+        holding: Dict[str, str] = {}
         for slug in [only] if only else sorted(set(on) | set(held["repos"])):  # a repo switched off may have a loop to end
             state = load(slug)
             if state and (state.get("phase") == "checks" or (state.get("phase") in ACTIVE and review.finished(state.get("run") or {})[0])):
                 advance(slug, said, clock, start=start)  # its agent ended and its wake was lost, or its checks are due a look
-        if not only:
-            sweep(at)
-        holding: Dict[str, str] = {}  # read before the loop below, which stops at the first repo it starts
-        for slug in [only] if only else on:
             state = load(slug)
             if not (state and state.get("phase") in LIVE):
-                holding[slug] = waits(slug, state, warn)
+                holding[slug] = waits(slug, state, warn)  # read before the loop below, which stops at the first repo it starts
+        if not only:  # a repo switched off keeps its state while its PR is open, so it is not forgotten when it is switched on
+            sweep(at, {slug.replace("/", "-") for slug, label in holding.items() if label and slug not in on})
         for slug in [only] if only else on:
             state = load(slug)
             if state and state.get("phase") in LIVE:
                 continue
-            label = holding.get(slug) or ("" if state else swept(slug, at, warn))
+            label = holding.get(slug)
             if label:  # one open PR per repo: the next run waits for the user to merge or close it
                 if force:
                     say(f"upkeep {slug}: waiting on {label}")
@@ -808,8 +790,9 @@ def leftovers() -> List[str]:
     return sorted(key for key in owned() if key not in on)
 
 
-def sweep(at: Optional[datetime.datetime] = None) -> None:
-    """Remove what upkeep left behind and nothing waits for: all the files of a repo switched off with no loop going, a
+def sweep(at: Optional[datetime.datetime] = None, keep: Container[str] = ()) -> None:
+    """Remove what upkeep left behind and nothing waits for: all the files of a repo switched off with no loop going (its
+    state stays when it is one of the `keep` that wait on an open PR), a
     clone kept for the user once it is older than agents.KEPT, and the logs, verdicts and done files that old. A loop
     that is going on is left to its steps."""
     at = at or now()
@@ -825,7 +808,8 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
             where = lambda name: os.path.join(upkeep_dir(), name)  # noqa: E731
             if key not in on:
                 for name in names:
-                    agents.remove(where(name))
+                    if not (key in keep and name == f"{key}.json"):
+                        agents.remove(where(name))
                 continue
             try:
                 waited = at - datetime.datetime.fromisoformat((state or {}).get("at", ""))
