@@ -720,8 +720,24 @@ class ReviewClaim(ClaimCase):
     def test_an_agent_that_never_pushes_starts_no_reviewer(self):
         self.claimed_run()
         self.said.clear()
-        self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent stopped without pushing"])
-        self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "no-push"))
+        self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent failed or never started"])
+        self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "failed"))
+
+    def test_a_first_resolver_that_answers_without_a_push_goes_to_the_reviewer(self):
+        reply = self.agent_dir() / "me-app.reply.md"
+        reply.parent.mkdir(parents=True, exist_ok=True)
+        reply.write_text("an earlier loop's answer\n")
+        self.claimed_run()
+        told = (self.agent_dir() / "me-app.prompt.md").read_text()
+        self.assertIn(f"Reply file: {reply}", told)  # the first launch names it, as later rounds do
+        self.assertIn(review.FIRST, told)
+        self.assertFalse(reply.exists())
+        reply.write_text("The claim already holds the right merge: upstream's change is in it.\n")
+        (self.agent_dir() / "me-app.resolver-1.done").write_text("0\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("reviewing", 1, 2))
+        self.assertIn("upstream's change is in it", (self.agent_dir() / "me-app.review.prompt.md").read_text())
 
     def test_an_agent_that_ends_well_without_a_push_is_started_again_and_told_so(self):
         self.claimed_run()

@@ -120,10 +120,10 @@ class Step(unittest.TestCase):
 
     def test_an_agent_that_fails_without_a_push_needs_the_user(self):
         state = self.claimed()
-        for code in (1, None):  # it crashed, or never started
-            done, actions = review.step(state, seen(head=CLAIM, code=code), T0 + HOUR)
-            self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
-        self.assertEqual(review.words(done), "the agent stopped without pushing")
+        for code, head in ((1, CLAIM), (None, CLAIM), (1, PUSH1), (None, PUSH1)):  # it crashed, or never started
+            done, actions = review.step(state, seen(head=head, code=code), T0 + HOUR)  # a push before a crash too
+            self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "failed", ["comment"]))
+        self.assertEqual(review.words(done), "the agent failed or never started")
 
     def answered(self):
         """A loop in round 2: the reviewer had findings on the first push."""
@@ -148,10 +148,9 @@ class Step(unittest.TestCase):
 
     def test_a_resolver_that_answers_findings_broken_needs_the_user(self):
         state = self.answered()
-        for said in (seen(head=PUSH1, code=1), seen(head=PUSH1, code=None)):
+        for said in (seen(head=PUSH1, code=1), seen(head=PUSH1, code=None), seen(head=PUSH2, code=1, reply="1. fixed")):
             done, actions = review.step(state, said, T0 + 3 * HOUR)
-            self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
-        self.assertEqual(review.words(done), "the agent stopped without pushing")
+            self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "failed", ["comment"]))
 
     def test_a_resolver_that_ends_well_with_neither_a_push_nor_a_reply_starts_again(self):
         state = self.answered()
