@@ -326,8 +326,13 @@ class Run(Remote):
         self.assertIn("upkeep: waiting for the agent", self.said)
         self.finish()
         upkeep.advance(SLUG, self.say, clock=lambda: T0)
+        self.tend(T0 + datetime.timedelta(minutes=90))  # the reviewer runs on the slot
+        self.assertEqual(len(self.starts), 2)
+        self.assertIsNone(upkeep.load("me/beta"))
+        self.review_ends()
+        upkeep.advance(SLUG, self.say, clock=lambda: T0)
         self.tend(T0 + datetime.timedelta(minutes=120))
-        self.assertEqual((len(self.starts), upkeep.load("me/beta")["phase"], upkeep.load("me/zeta")), (2, "implementing", None))
+        self.assertEqual((len(self.starts), upkeep.load("me/beta")["phase"], upkeep.load("me/zeta")), (3, "implementing", None))
 
     def test_a_repo_serviced_since_the_slot_is_not_due_and_one_switched_off_never_is(self):
         self.tend()

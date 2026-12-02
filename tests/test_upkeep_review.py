@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import config, github, review, upkeep
+from engine import config, review, upkeep
 from support import ROOT
 from test_upkeep_run import SAYS, SLUG, T0, Remote, implementing, seen
 
@@ -25,7 +25,7 @@ LIMIT = "still going after 20 rounds"
 
 
 def reviewing(**more):
-    return implementing(phase="reviewing", launches=2, verdict="/x.verdict.md", **more)
+    return implementing(**{"phase": "reviewing", "launches": 2, "verdict": "/x.verdict.md", **more})
 
 
 def verdict(text):
