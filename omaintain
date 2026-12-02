@@ -18,7 +18,7 @@ checks pass.
                                                    every week on that weekday, at that hour
   omaintain set-agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
   omaintain models --json <id>      the models and effort levels an installed harness offers
-  omaintain instructions show|edit|reset|put [--review | --upkeep-review]
+  omaintain instructions show|edit|reset|put [--review | --upkeep | --upkeep-review]
                                                    put: the instructions become what stdin holds
   omaintain set-conventions <on|off>
                                                    whether the agent of a conflict also follows the omaintain-forks
@@ -128,6 +128,7 @@ def parser() -> argparse.ArgumentParser:
                               help="with put: send the runner the copy of its instructions that edit opened")
     whose = instructions.add_mutually_exclusive_group()
     whose.add_argument("--review", action="store_true", help="the reviewer's instructions, not the conflict's")
+    whose.add_argument("--upkeep", action="store_true", help="upkeep's agent's instructions")
     whose.add_argument("--upkeep-review", action="store_true", help="upkeep's reviewer's instructions")
     commands.add_parser("set-conventions", allow_abbrev=False, help="recommended fork conventions, on or off").add_argument("value")
     reviewing = commands.add_parser("set-review", allow_abbrev=False, help="the second agent that reviews the merge")
@@ -474,7 +475,7 @@ def upkeep_status() -> int:
     try:
         held = config.upkeep()
         answer = {
-            **answer, "schedule": held["schedule"], "agent": agents.summary(agents.installed(), held["agent"]),
+            **answer, "schedule": held["schedule"], "agent": agents.summary(agents.installed(), held["agent"], agents.UPKEEP),
             "review": upkeep.review_summary(held),
         }  # fmt: skip
         answer["repos"] = [{**repo, "run": upkeep.status_of(repo["slug"])} for repo in answer.get("repos", [])]
@@ -598,8 +599,9 @@ def instructions(action: str, review_: agents.Which = False) -> int:
 
 
 def whose(args: argparse.Namespace) -> agents.Which:
-    """Whose instructions `instructions` is about: the conflict agent's, the fork reviewer's or upkeep's reviewer's."""
-    return agents.UPKEEP_REVIEW if args.upkeep_review else args.review
+    """Whose instructions `instructions` is about: the conflict agent's, the fork reviewer's, or upkeep's agent's or
+    reviewer's."""
+    return agents.UPKEEP if args.upkeep else agents.UPKEEP_REVIEW if args.upkeep_review else args.review
 
 
 def whole(text: Optional[str]) -> Optional[int]:

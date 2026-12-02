@@ -472,7 +472,7 @@ class Loop(Remote):
 
     def test_the_users_upkeep_instructions_replace_the_shipped_ones_for_the_agent(self):
         agents.put_instructions("Keep it tiny.\n", agents.UPKEEP)
-        self.start()
+        self.tend()  # the agent's launch
         told = self.prompt()
         self.assertTrue(told.startswith("Keep it tiny."))
         self.assertNotIn((ROOT / "prompts" / "upkeep.md").read_text().strip()[:200], told)

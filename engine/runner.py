@@ -140,18 +140,26 @@ def selection() -> str:
     return choice()[1]
 
 
+# For each of agents.WHICH: its key in panel.json, its `instructions` flag, and its key in what hand_over sends.
+EDITING_KEYS = {False: "editing", True: "editingReview", agents.UPKEEP: "editingUpkeep", agents.UPKEEP_REVIEW: "editingUpkeepReview"}
+FLAGS = {False: "", True: "--review", agents.UPKEEP: "--upkeep", agents.UPKEEP_REVIEW: "--upkeep-review"}
+HANDED = {False: "instructions", True: "review", agents.UPKEEP: "upkeep", agents.UPKEEP_REVIEW: "upkeepReview"}
+TOOK = {False: "instructions", True: "review instructions", agents.UPKEEP: "upkeep instructions",
+        agents.UPKEEP_REVIEW: "upkeep review instructions"}
+
+
 def editing_key(review: agents.Which = False) -> str:
-    return "editingUpkeepReview" if review == agents.UPKEEP_REVIEW else "editingReview" if review else "editing"
+    return EDITING_KEYS[review]
 
 
 def instructions_flags(review: agents.Which = False) -> List[str]:
     """The `instructions` flags that name whose instructions these are."""
-    return ["--upkeep-review"] if review == agents.UPKEEP_REVIEW else ["--review"] if review else []
+    return [FLAGS[review]] if FLAGS[review] else []
 
 
 def instructions_of(args: List[str]) -> agents.Which:
     """Whose instructions an `instructions` command line is about."""
-    return agents.UPKEEP_REVIEW if "--upkeep-review" in args else "--review" in args
+    return next((which for which in agents.WHICH if FLAGS[which] in args), False)
 
 
 def editing(review: agents.Which = False) -> str:
@@ -177,18 +185,17 @@ def session() -> Iterator[None]:
         lock.__exit__(None, None, None)
 
 
-def save(target: str, opened: str = "", review: agents.Which = False) -> None:
+def save(target: str, opened: str = "", review: agents.Which = False, closed: bool = False) -> None:
     """The runner and the copy of its instructions open for editing. Without a copy this is a new choice of a runner:
-    one opened before belongs to none, and what an editor still saves to it stays in it and goes nowhere. With
-    `review` the copy opened is the reviewer's instructions (fork's or upkeep's); the others' copies stay open."""
+    one opened before belongs to none, and what an editor still saves to it stays in it and goes nowhere. `review`
+    says whose copy is `opened`, or with `closed` whose copy closes; the others' copies stay open."""
     with session():
-        held = {"runner": target, "selection": selection() if opened else secrets.token_hex(8)}
-        if opened:
-            for which in agents.WHICH:
-                other = editing(which) if which != review else ""
-                if other:
-                    held[editing_key(which)] = other
-            held[editing_key(review)] = opened
+        kept = bool(opened) or closed
+        held = {"runner": target, "selection": selection() if kept else secrets.token_hex(8)}
+        for which in agents.WHICH if kept else ():
+            other = editing(which) if which != review else opened
+            if other:
+                held[editing_key(which)] = other
         os.makedirs(config.config_dir(), exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".panel-", dir=config.config_dir())
         with os.fdopen(fd, "w") as f:
@@ -290,10 +297,7 @@ def hand_over(target: str) -> str:
         held = None
     except (OSError, ValueError) as error:
         raise Error(f"{config.path()} can't be read ({error})") from None
-    payload = json.dumps({
-        "config": held, "instructions": agents.own_instructions() or None, "review": agents.own_instructions(review=True) or None,
-        "upkeepReview": agents.own_instructions(agents.UPKEEP_REVIEW) or None,
-    }).encode()
+    payload = json.dumps({"config": held, **{HANDED[which]: agents.own_instructions(which) or None for which in agents.WHICH}}).encode()
     answer = remote(target, f"{ENTRY} runner receive", "receive the config", payload).splitlines()
     return answer[-1] if answer else ""
 
@@ -303,8 +307,7 @@ def receive(raw: bytes) -> str:
     Says what it took: `config`, `instructions`, both, `nothing`, or `kept` when it has a config of its own."""
     try:
         payload = json.loads(raw)
-        held, text, review = payload.get("config"), payload.get("instructions"), payload.get("review")
-        upkeep_review = payload.get("upkeepReview")
+        held, texts = payload.get("config"), {which: payload.get(HANDED[which]) for which in agents.WHICH}
     except (ValueError, AttributeError):
         raise Error("the config sent is not JSON") from None
     with config.transaction():
@@ -317,15 +320,10 @@ def receive(raw: bytes) -> str:
         if held is not None:
             config.save(held)
             took.append("config")
-        if isinstance(text, str) and text.strip() and not agents.own_instructions():
-            agents.put_instructions(text)  # even with no config sent: the user's instructions come before any fork
-            took.append("instructions")
-        if isinstance(review, str) and review.strip() and not agents.own_instructions(review=True):
-            agents.put_instructions(review, review=True)
-            took.append("review instructions")
-        if isinstance(upkeep_review, str) and upkeep_review.strip() and not agents.own_instructions(agents.UPKEEP_REVIEW):
-            agents.put_instructions(upkeep_review, agents.UPKEEP_REVIEW)
-            took.append("upkeep review instructions")
+        for which, text in texts.items():  # even with no config sent: the user's instructions come before any fork
+            if isinstance(text, str) and text.strip() and not agents.own_instructions(which):
+                agents.put_instructions(text, which)
+                took.append(TOOK[which])
     return " and ".join(took) or "nothing"
 
 
@@ -486,14 +484,15 @@ def send_edited(target: str, args: List[str]) -> int:
 
 
 def reset_instructions(chosen: Tuple[str, str], args: List[str]) -> int:
-    """`instructions reset` with a remote runner, for the choice of it the caller read: the copy open for editing is
-    closed with it, so that Edit shows the shipped instructions next and an edit or a save under way can't bring the
-    old text back. Refused when a machine was chosen since, this one again too, as what is open now came after."""
+    """`instructions reset` with a remote runner, for the choice of it the caller read: the copy of these
+    instructions open for editing is closed with it, so that Edit shows the shipped instructions next and an edit or a
+    save under way can't bring the old text back; the other roles' copies stay open. Refused when a machine was chosen
+    since, this one again too, as what is open now came after."""
     target = chosen[0]
     with session():
         if choice() != chosen:
             raise Error(f"a machine was chosen before {target}'s instructions were reset: reset them again")
         code = forward(target, args)
         if not code:
-            save(target)
+            save(target, review=instructions_of(args), closed=True)
         return code

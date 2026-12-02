@@ -110,7 +110,7 @@ def shipped(name: str) -> str:
 
 def prompt(pass_: str, folder: str) -> str:
     """The unattended rules, then the pass with the folder put in."""
-    return f"{shipped('upkeep.md')}\n\n{PASSES[pass_].replace('{}', folder, 1)}\n"
+    return f"{agents.instructions(agents.UPKEEP).rstrip()}\n\n{PASSES[pass_].replace('{}', folder, 1)}\n"
 
 
 def with_findings(first: str, findings: str) -> str:

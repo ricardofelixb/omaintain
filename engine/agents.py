@@ -553,15 +553,17 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None, ext
     return "".join(f"{key}={word}; " for key, word in bindings.items()) + text
 
 
-# Whose instructions: False the conflict agent's, True the fork reviewer's, UPKEEP_REVIEW upkeep's reviewer's.
-UPKEEP_REVIEW = "upkeep-review"
+# Whose instructions: False the conflict agent's, True the fork reviewer's, UPKEEP upkeep's agent's, UPKEEP_REVIEW
+# upkeep's reviewer's.
+UPKEEP, UPKEEP_REVIEW = "upkeep", "upkeep-review"
 Which = Union[bool, str]
-WHICH: Tuple[Which, ...] = (False, True, UPKEEP_REVIEW)
+WHICH: Tuple[Which, ...] = (False, True, UPKEEP, UPKEEP_REVIEW)
+FILES: Dict[Which, str] = {False: "fork-conflicts.md", True: "review.md", UPKEEP: "upkeep.md", UPKEEP_REVIEW: "upkeep-review.md"}
 
 
 def instructions_name(review: Which = False) -> str:
-    """The file name of the instructions: the conflict's, or with `review` the reviewer's, shipped and the user's."""
-    return "upkeep-review.md" if review == UPKEEP_REVIEW else "review.md" if review else "fork-conflicts.md"
+    """The file name of these instructions, shipped and the user's."""
+    return FILES[review]
 
 
 def shipped_instructions(review: Which = False) -> str:
@@ -637,7 +639,7 @@ def reset_instructions(review: Which = False) -> None:
         pass
 
 
-def summary(found: List[Dict[str, str]], choice: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def summary(found: List[Dict[str, str]], choice: Optional[Dict[str, str]] = None, which: Which = False) -> Dict[str, Any]:
     """What status says of the agent: the choice a run makes (the first installed preset when the user made none),
     the installed presets, and whose instructions are in use. `choice` is the one to describe, upkeep's, not the
     forks'."""
@@ -648,7 +650,7 @@ def summary(found: List[Dict[str, str]], choice: Optional[Dict[str, str]] = None
     if not choice and found:
         choice = {"preset": found[0]["id"]}
     try:
-        whose = instructions_in_use()[0]
+        whose = instructions_in_use(which)[0]
     except (OSError, ValueError):
         whose = "user"  # there, but unreadable: a run says why
     return {
