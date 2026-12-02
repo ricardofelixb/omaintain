@@ -137,7 +137,7 @@ class Phase(Ci):
         for gone in (upkeep.clone_path(SLUG), upkeep.tmp_dir(SLUG), upkeep.named(SLUG, ".summary.md"), upkeep.trusted_config(SLUG)):
             self.assertFalse(os.path.lexists(gone), gone)
         names = os.listdir(upkeep.upkeep_dir())
-        self.assertIn("me-app.json", names)
+        self.assertIn("me.app.json", names)
         self.assertTrue([name for name in names if name.endswith(".log")])
 
     def test_the_timer_judges_a_loop_in_checks_before_it_starts_a_due_repo(self):
@@ -466,7 +466,7 @@ class Off(Ci):
         self.tend(T0 + datetime.timedelta(hours=2))
         self.assertIn(f"upkeep {SLUG}: upkeep was switched off", self.said)  # and with it over, the sweep removed its files
         self.assertEqual(self.calls("pr", "merge"), [])
-        self.assertEqual(os.listdir(upkeep.upkeep_dir()), ["me-app.json"])  # but the state of its open PR
+        self.assertEqual(os.listdir(upkeep.upkeep_dir()), ["me.app.json"])  # but the state of its open PR
 
     def test_switched_off_while_the_ci_agent_runs_leaves_it_running_and_its_exit_ends_the_loop_without_a_push(self):
         state = self.in_fixing()
@@ -490,7 +490,7 @@ class Off(Ci):
 class Sweep(Remote):
     OLD = 8 * 24 * 3600
 
-    def put(self, name, text="x", age=0, slug="me-app"):
+    def put(self, name, text="x", age=0, slug="me.app"):
         path = Path(upkeep.upkeep_dir()) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if text is None:
@@ -501,7 +501,7 @@ class Sweep(Remote):
         os.utime(path, (stamp, stamp))
         return path
 
-    def make(self, phase="merged", at=T0, clone=True, key="me-app"):
+    def make(self, phase="merged", at=T0, clone=True, key="me.app"):
         self.put(f"{key}.json", json.dumps({"phase": phase, "at": at.isoformat(), "pr": {"number": 12}, "reason": ""}))
         self.put(f"{key}.lock", "")
         self.put(f"{key}.summary.md", "s")
@@ -540,39 +540,57 @@ class Sweep(Remote):
         self.make(phase="needs-you", at=T0 - datetime.timedelta(days=8))
         upkeep.sweep(T0)
         names = self.names()
-        self.assertNotIn("me-app", names)
-        self.assertNotIn(".tmp-me-app", names)
-        self.assertIn("me-app.json", names)
-        self.assertIn("me-app.implement-20261203-030400.log", names)
+        self.assertNotIn("me.app", names)
+        self.assertNotIn(".tmp-me.app", names)
+        self.assertIn("me.app.json", names)
+        self.assertIn("me.app.implement-20261203-030400.log", names)
 
     def test_a_needs_you_clone_younger_than_7_days_stays(self):
         self.make(phase="needs-you", at=T0 - datetime.timedelta(days=6))
         upkeep.sweep(T0)
-        self.assertIn("me-app", self.names())
+        self.assertIn("me.app", self.names())
 
     def test_logs_verdicts_and_done_files_past_kept_go_and_younger_ones_stay(self):
         self.make()
-        for name in ("me-app.implement-20261203-030400.log", "me-app.implement-20261203-030400.done", "me-app.verdict-20261203-031000.md"):
+        for name in ("me.app.implement-20261203-030400.log", "me.app.implement-20261203-030400.done", "me.app.verdict-20261203-031000.md"):
             os.utime(Path(upkeep.upkeep_dir()) / name, (time.time() - agents.KEPT - 60,) * 2)
-        self.put("me-app.review-20261203-040000.log", "recent", age=3600)
+        self.put("me.app.review-20261203-040000.log", "recent", age=3600)
         upkeep.sweep(T0)
         names = self.names()
-        self.assertNotIn("me-app.implement-20261203-030400.log", names)
-        self.assertNotIn("me-app.implement-20261203-030400.done", names)
-        self.assertNotIn("me-app.verdict-20261203-031000.md", names)
-        self.assertIn("me-app.review-20261203-040000.log", names)
-        self.assertIn("me-app.json", names)
+        self.assertNotIn("me.app.implement-20261203-030400.log", names)
+        self.assertNotIn("me.app.implement-20261203-030400.done", names)
+        self.assertNotIn("me.app.verdict-20261203-031000.md", names)
+        self.assertIn("me.app.review-20261203-040000.log", names)
+        self.assertIn("me.app.json", names)
 
     def test_a_repo_whose_name_has_hyphens_is_matched_by_its_files(self):
         config.set_upkeep_enabled("me/my-app", True)
         config.set_upkeep_enabled(SLUG, False)
-        self.make(key="me-my-app", phase="needs-you", at=T0 - datetime.timedelta(days=8))
-        self.make(key="me-app")
+        self.make(key="me.my-app", phase="needs-you", at=T0 - datetime.timedelta(days=8))
+        self.make(key="me.app")
         upkeep.sweep(T0)  # me/app is off: all its files go; me/my-app is on: only its old clone
         names = self.names()
-        self.assertFalse([name for name in names if name.startswith("me-app")], names)
-        self.assertIn("me-my-app.json", names)
-        self.assertNotIn("me-my-app", names)
+        self.assertFalse([name for name in names if name.startswith("me.app")], names)
+        self.assertIn("me.my-app.json", names)
+        self.assertNotIn("me.my-app", names)
+
+    def test_two_repos_whose_owner_and_name_join_alike_keep_apart(self):
+        mine, theirs = "my-org/app", "my/org-app"  # both were my-org-app
+        self.assertEqual(len({path(slug) for slug in (mine, theirs) for path in (upkeep.clone_path, upkeep.tmp_dir, upkeep.trusted_config)}), 6)
+        upkeep.save(mine, {"phase": "draft", "pr": {"number": 7}})
+        self.assertIsNone(upkeep.load(theirs))
+        config.set_upkeep_enabled(mine, True)
+        config.set_upkeep_enabled(SLUG, False)
+        self.make(key="my.org-app")  # the files of a repo switched off
+        upkeep.sweep(T0)
+        self.assertEqual(self.names(), ["my-org.app.json"])
+
+    def test_the_clone_of_a_repo_named_like_another_repos_file_is_its_own(self):
+        config.set_upkeep_enabled("me/app.json", True)
+        config.set_upkeep_enabled(SLUG, False)
+        self.put("me.app.json/.git/HEAD", "ref")  # the clone of me/app.json, not the state of me/app
+        upkeep.sweep(T0)
+        self.assertIn("me.app.json", self.names())
 
     def test_an_unknown_file_in_the_folder_is_left_alone(self):
         self.put("notes.txt")

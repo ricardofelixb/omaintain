@@ -217,8 +217,8 @@ class Loop(Remote):
         self.assertTrue(told.startswith((ROOT / "prompts" / "upkeep-review.md").read_text().rstrip()))
         for part in (f"git diff {state['base']}..HEAD", upkeep.PASSES["simplify"].replace("{}", "."), SAYS, state["verdict"]):
             self.assertIn(part, told)
-        self.assertRegex(state["verdict"], r"/upkeep/me-app\.verdict-\d{8}-\d{6}\.md\Z")
-        self.assertRegex(state["log"], r"/upkeep/me-app\.run-\d{8}-\d{6}\.log\Z")
+        self.assertRegex(state["verdict"], r"/upkeep/me\.app\.verdict-\d{8}-\d{6}\.md\Z")
+        self.assertRegex(state["log"], r"/upkeep/me\.app\.run-\d{8}-\d{6}\.log\Z")
         self.assertEqual(state["run"]["log"], state["log"])
         # the change under review is committed: the diff has it and the tree is clean
         self.assertEqual(self.git(clone, "status", "--porcelain"), "")
