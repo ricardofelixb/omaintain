@@ -8,7 +8,6 @@ temp folder. The fork agents' own folder is not touched by their sweep."""
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import json
 import os
@@ -164,8 +163,13 @@ def status_of(slug: str) -> Optional[Dict[str, Any]]:
 # -- the engine's side
 
 
-def git(where: str, *args: str, raw: bool = False) -> Tuple[int, str]:
-    return github.run("git", *github.GIT_AUTH, "-C", where, *args, json_out=raw, raw=raw)
+# The agent can write anywhere in its clone, .git included: the engine's own git commands, which hold the user's
+# credentials, don't run the hooks or the file monitor it may have planted.
+SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+
+
+def git(where: str, *args: str, raw: bool = False, env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+    return github.run("git", *SAFE, *github.GIT_AUTH, "-C", where, *args, json_out=raw, raw=raw, env=env)
 
 
 def must(where: str, *args: str, raw: bool = False) -> str:
@@ -326,7 +330,7 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     title = (first.strip() or f"Simplify {folder}")[:TITLE_MAX]
     if must(where, "status", "--porcelain").strip():  # an agent that committed itself leaves nothing here
         must(where, "add", "-A")
-        github.run("git", "-C", where, "commit", "-q", "-m", title, *(["-m", rest.strip()] if rest.strip() else []), env=identity(where))
+        git(where, "commit", "-q", "-m", title, *(["-m", rest.strip()] if rest.strip() else []), env=identity(where))
         if must(where, "status", "--porcelain").strip():
             raise agents.Error("git commit failed: the changes are still uncommitted")
     must(where, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")  # plain: never forced

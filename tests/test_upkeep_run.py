@@ -508,6 +508,17 @@ class After(Remote):
             self.assertEqual(self.advance()["phase"], "implementing")
         self.assertEqual(self.gh_calls, [])
 
+    def test_a_hook_the_agent_planted_in_its_clone_is_not_run(self):
+        self.start()
+        self.finish()
+        marker = self.base / "ran"
+        for name in ("pre-commit", "pre-push", "commit-msg"):
+            hook = Path(upkeep.clone_path(SLUG)) / ".git/hooks" / name
+            hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+            hook.chmod(0o755)
+        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertFalse(marker.exists())
+
     def test_the_fork_sweep_leaves_upkeeps_files(self):
         self.start()
         self.finish(edit=False)
