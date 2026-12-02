@@ -18,4 +18,7 @@ You are in a fresh checkout of the repo, on a new branch, to improve one part of
   why. Its first line is the PR's title, at most 72 characters.
 
 ## Your task
-
+- A reviewer reads your change after you stop. If a "Review findings" section follows your task, it holds what the
+  reviewer found in the change you left in this checkout: fix each finding there, or, where a finding is wrong, change
+  nothing for it and say in the summary why it is wrong. Keep the summary's first line as the PR's title and its lines
+  describing the whole change.

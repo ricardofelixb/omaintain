@@ -320,8 +320,9 @@ def active_path() -> str:
 
 
 @contextlib.contextmanager
-def agent_slot() -> Iterator[bool]:
-    """Serialize the check, launch and registration across runs and review wakes on this machine."""
+def agent_slot(owner: Optional[str] = None) -> Iterator[bool]:
+    """Serialize the check, launch and registration across runs and review wakes on this machine. An upkeep run whose
+    state is still active keeps the slot between its launches: free only to that run, `owner`."""
     with lock(".runner") as mine:
         if not mine:
             yield False
@@ -331,7 +332,17 @@ def agent_slot() -> Iterator[bool]:
                 active = json.load(f)
         except FileNotFoundError:
             active = {}
-        yield not active or finished(active)[0]
+        yield not active or (finished(active)[0] and reserved(active) in (None, owner))
+
+
+def reserved(active: Dict[str, Any]) -> Optional[str]:
+    """The upkeep repo that keeps the slot after its agent ended: its run is still active. None when it ended, or its
+    state is gone, so a reservation is never left behind."""
+    from engine import upkeep  # upkeep imports this module
+
+    slug = active.get("reserved")
+    state = upkeep.load(slug) if isinstance(slug, str) and slug else None
+    return slug if state and state.get("phase") in upkeep.ACTIVE else None
 
 
 def remember_agent(run_: Dict[str, Any]) -> None:

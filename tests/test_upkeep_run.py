@@ -156,10 +156,15 @@ class Step(unittest.TestCase):
         self.assertEqual((state["phase"], actions, state["pr"]), ("nothing", [], None))
         self.assertEqual(state["reason"], "nothing to change in engine")
 
-    def test_a_change_is_published_as_a_draft_when_merge_is_off_and_open_when_on(self):
-        state, actions = upkeep.step(implementing(), seen(), self.LATER)
+    def test_a_change_goes_to_review_and_is_not_published(self):
+        state, actions = upkeep.step(implementing(launches=1), seen(), self.LATER)
+        self.assertEqual((state["phase"], actions), ("reviewing", [{"do": "review"}]))
+
+    def test_a_clean_verdict_publishes_a_draft_when_merge_is_off_and_open_when_on(self):
+        clean = seen(verdict="VERDICT: clean\n")
+        state, actions = upkeep.step(implementing(phase="reviewing", launches=2), clean, self.LATER)
         self.assertEqual((state["phase"], actions), ("draft", [{"do": "publish", "draft": True}]))
-        state, actions = upkeep.step(implementing(), seen(merge=True), self.LATER)
+        state, actions = upkeep.step(implementing(phase="reviewing", launches=2), {**clean, "merge": True}, self.LATER)
         self.assertEqual((state["phase"], actions), ("open", [{"do": "publish", "draft": False}]))
 
     def test_the_given_state_is_left_as_it_is(self):
@@ -205,6 +210,9 @@ class Remote(unittest.TestCase):
             patch = mock.patch.object(target, name, stand_in)
             patch.start()
             self.addCleanup(patch.stop)
+        patch = mock.patch.object(upkeep, "spawn", self.spawn)  # the reviewer and the fixer start through advance
+        patch.start()
+        self.addCleanup(patch.stop)
         config.set_upkeep_enabled(SLUG, True)
         config.set_upkeep_agent({"custom": "sh {prompt}", "model": "m1", "effort": "high"})
 
@@ -235,6 +243,14 @@ class Remote(unittest.TestCase):
                 (Path(upkeep.clone_path(slug)) / name).write_text("y = 2\n")
         if summary is not None:
             Path(upkeep.named(slug, ".summary.md")).write_text(summary)
+        Path(state["run"]["log"]).write_text(log)
+        Path(state["run"]["done"]).write_text(f"{code}\n")
+
+    def review_ends(self, verdict="VERDICT: clean\n", code=0, log="done\n", slug=SLUG):
+        """What the reviewer leaves: its verdict file (none when `verdict` is None), a log and its exit code."""
+        state = upkeep.load(slug)
+        if verdict is not None:
+            Path(state["verdict"]).write_text(verdict)
         Path(state["run"]["log"]).write_text(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
 
@@ -310,8 +326,13 @@ class Run(Remote):
         self.assertIn("upkeep: waiting for the agent", self.said)
         self.finish()
         upkeep.advance(SLUG, self.say, clock=lambda: T0)
+        self.tend(T0 + datetime.timedelta(minutes=90))  # the reviewer runs on the slot
+        self.assertEqual(len(self.starts), 2)
+        self.assertIsNone(upkeep.load("me/beta"))
+        self.review_ends()
+        upkeep.advance(SLUG, self.say, clock=lambda: T0)
         self.tend(T0 + datetime.timedelta(minutes=120))
-        self.assertEqual((len(self.starts), upkeep.load("me/beta")["phase"], upkeep.load("me/zeta")), (2, "implementing", None))
+        self.assertEqual((len(self.starts), upkeep.load("me/beta")["phase"], upkeep.load("me/zeta")), (3, "implementing", None))
 
     def test_a_repo_serviced_since_the_slot_is_not_due_and_one_switched_off_never_is(self):
         self.tend()
@@ -344,8 +365,8 @@ class Run(Remote):
         self.tend()
         self.finish()
         self.tend(T0 + datetime.timedelta(hours=1))  # the agent ended, its wake was lost: this tick steps it
-        self.assertEqual(upkeep.load(SLUG)["phase"], "draft")
-        self.assertEqual(len(self.starts), 1)
+        self.assertEqual(upkeep.load(SLUG)["phase"], "reviewing")
+        self.assertEqual(len(self.starts), 2)  # the agent's, then the reviewer's
 
     def test_a_failed_start_still_counts_as_the_turn_and_keeps_the_rotation(self):
         self.tend()
@@ -389,10 +410,18 @@ class After(Remote):
     def advance(self, at=T0 + datetime.timedelta(minutes=30)):
         return upkeep.advance(SLUG, self.say, clock=lambda: at)
 
+    def reviewed(self, at=T0 + datetime.timedelta(minutes=30)):
+        """The step after the agent and, when it started the reviewer, the step after a reviewer that finds it clean."""
+        state = self.advance(at)
+        if state and state["phase"] == "reviewing":
+            self.review_ends()
+            state = self.advance(at)
+        return state
+
     def test_the_agent_changed_files_so_the_engine_commits_pushes_and_opens_a_draft_pr_with_the_summary(self):
         self.start()
         self.finish()
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual((state["phase"], state["pr"]), ("draft", {"number": 12, "url": f"https://github.com/{SLUG}/pull/12"}))
         branch = state["branch"]
         self.assertEqual(self.remote_branches(), ["main", branch])
@@ -415,7 +444,7 @@ class After(Remote):
         config.set_upkeep_merge(SLUG, True)
         self.start()
         self.finish(summary="Merge two helpers\n\nThey were copies.\n")
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "open")
         self.assertNotIn("--draft", self.gh_calls[0][1])
         self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "Merge two helpers")
@@ -424,12 +453,12 @@ class After(Remote):
     def test_a_long_first_line_is_cut_to_72_characters_and_no_summary_names_the_folder(self):
         self.start()
         self.finish(summary="x" * 100 + "\nmore")
-        self.assertEqual(len(self.git(self.remote, "log", "-1", "--format=%s", self.advance()["branch"])), 72)
+        self.assertEqual(len(self.git(self.remote, "log", "-1", "--format=%s", self.reviewed()["branch"])), 72)
 
     def test_no_summary_gives_the_subject_simplify_folder(self):
         self.start()
         self.finish(summary=None)
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Simplify .")
         self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "Simplify .")
 
@@ -439,21 +468,21 @@ class After(Remote):
         (Path(clone) / "engine/a.py").write_text("z = 3\n")
         self.git(clone, "commit", "-q", "-a", "-m", "agent made this")
         self.finish(edit=False)
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "draft")
         self.assertEqual(self.git(self.remote, "diff", "--name-only", f"main..{state['branch']}").split(), ["engine/a.py"])
 
     def test_nothing_changed_means_no_branch_no_pr_and_the_folder_in_the_state(self):
         self.start()
         self.finish(edit=False)
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual((state["phase"], state["reason"], state["pr"]), ("nothing", "nothing to change in .", None))
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
     def test_the_agent_crashed_so_nothing_is_pushed_and_the_repo_needs_you_with_that_log_line(self):
         self.start()
         self.finish(code=1, log="thinking\nusage limit reached\n")  # its edits are not committed either
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "needs-you")
         self.assertIn("usage limit reached", state["reason"])
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
@@ -464,7 +493,7 @@ class After(Remote):
         hook.chmod(0o755)
         self.start()
         self.finish()
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "needs-you")
         self.assertIn("git push failed", state["reason"])
         self.assertIn("protected: no bots here", state["reason"])
@@ -474,7 +503,7 @@ class After(Remote):
         self.gh_answer = (1, "GraphQL: Resource not accessible by personal access token")
         self.start()
         self.finish()
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "needs-you")
         self.assertIn("gh pr create failed", state["reason"])
         self.assertIn("Resource not accessible", state["reason"])
@@ -484,14 +513,14 @@ class After(Remote):
         self.gh_answer = (1, "bad credentials ghp_" + "a" * 30)
         self.start()
         self.finish()
-        self.assertNotIn("ghp_", self.advance()["reason"])
+        self.assertNotIn("ghp_", self.reviewed()["reason"])
 
     def test_only_an_upkeep_branch_is_ever_pushed(self):
         self.start()
         self.finish()
         state = upkeep.load(SLUG)
         upkeep.save(SLUG, {**state, "branch": "main"})
-        after = self.advance()
+        after = self.reviewed()
         self.assertEqual(after["phase"], "needs-you")
         self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", "main"), "first")
 
@@ -517,7 +546,7 @@ class After(Remote):
             hook = Path(upkeep.clone_path(SLUG)) / ".git/hooks" / name
             hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
             hook.chmod(0o755)
-        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertEqual(self.reviewed()["phase"], "draft")
         self.assertFalse(marker.exists())
 
     def test_a_filter_the_agent_planted_in_its_git_config_is_not_run(self):
@@ -527,7 +556,7 @@ class After(Remote):
         clone = upkeep.clone_path(SLUG)
         self.git(clone, "config", "filter.planted.clean", f"touch {marker}; cat")
         (Path(clone) / ".gitattributes").write_text("*.py filter=planted\n")
-        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertEqual(self.reviewed()["phase"], "draft")
         self.assertFalse(marker.exists())
 
     def test_a_link_the_agent_planted_for_the_config_copy_overwrites_nothing(self):
@@ -537,7 +566,7 @@ class After(Remote):
         victim.write_text("mine\n")
         link = Path(upkeep.clone_path(SLUG)) / ".git/config.trusted"
         link.symlink_to(victim)
-        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertEqual(self.reviewed()["phase"], "draft")
         self.assertEqual(victim.read_text(), "mine\n")
 
     def test_a_git_folder_that_is_a_link_needs_you(self):
@@ -546,7 +575,7 @@ class After(Remote):
         clone = Path(upkeep.clone_path(SLUG))
         (clone / ".git").rename(self.base / "moved-git")
         (clone / ".git").symlink_to(self.base / "moved-git")
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "needs-you")
         self.assertIn("not a plain folder", state["reason"])
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
@@ -561,7 +590,7 @@ class After(Remote):
         self.git(common, "config", "filter.planted.clean", f"touch {marker}; cat")
         (clone / ".gitattributes").write_text("*.py filter=planted\n")
         (clone / ".git/commondir").write_text(f"{common}\n")
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "needs-you")
         self.assertIn("another common git folder", state["reason"])
         self.assertFalse(marker.exists())
@@ -573,7 +602,7 @@ class After(Remote):
         self.start()
         self.finish()
         self.git(upkeep.clone_path(SLUG), "config", "remote.origin.pushurl", f"file://{other}")
-        state = self.advance()
+        state = self.reviewed()
         self.assertEqual(state["phase"], "draft")
         self.assertEqual(self.remote_branches(), ["main", state["branch"]])
         self.assertEqual(self.git(other, "for-each-ref", "--format=%(refname)"), "")
@@ -581,12 +610,12 @@ class After(Remote):
     def test_a_second_run_in_the_same_minute_gets_its_own_branch(self):
         self.start()
         self.finish()
-        first = self.advance()["branch"]
+        first = self.reviewed()["branch"]
         self.tend(T0 + datetime.timedelta(seconds=20), only=SLUG, force=True)
         second = upkeep.load(SLUG)["branch"]
         self.assertEqual(second, first + "-2")
         self.finish(summary="Second change")
-        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertEqual(self.reviewed()["phase"], "draft")
         self.assertEqual(self.remote_branches(), ["main", first, second])
 
     def test_the_fork_sweep_leaves_upkeeps_files(self):
@@ -621,8 +650,8 @@ class Status(Remote):
             self.assertEqual(self.main("--here", "upkeep", "status", "--json"), 0)
         repos = {repo["slug"]: repo for repo in json.loads(self.out.getvalue())["repos"]}
         state = upkeep.load(SLUG)
-        self.assertEqual(repos[SLUG]["run"], {key: state[key] for key in ("phase", "folder", "pr", "reason", "log", "at")})
-        self.assertEqual(repos[SLUG]["run"]["phase"], "draft")
+        self.assertEqual(repos[SLUG]["run"], {key: state[key] for key in ("phase", "folder", "pr", "reason", "log", "at", "findings")})
+        self.assertEqual(repos[SLUG]["run"]["phase"], "reviewing")
         self.assertIsNone(repos["me/other"]["run"])
 
     def test_the_plain_status_with_no_agent_still_lists_the_repos(self):
