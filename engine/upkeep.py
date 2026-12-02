@@ -157,6 +157,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         return go(state, "reviewing", "review")
     else:
         found, findings = review.verdict(seen.get("verdict"))
+        if found == "clean" and seen.get("head") != state.get("reviewed"):
+            return go(state, "reviewing", "review")  # the reviewer moved HEAD: what would be pushed was not reviewed
         if found == "clean":
             draft = not seen.get("merge")
             state.update(phase="draft" if draft else "open", reason="", findings="")
@@ -336,7 +338,7 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     env = {k: v for k, v in {**os.environ, **identity(path), **own}.items() if k != "CI"}
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{slug.replace('/', '-')}-{time.time_ns()}")
     found = agents.start(wrap(agents.command(preset, prompt_path, facts, extra), done, slug), path, log, env, spawn=start, unit=unit)
-    review.remember_agent({**found, "done": done})
+    review.remember_agent({**found, "done": done, "reserved": slug})  # the run keeps the agent slot between launches
     state.update(run={**found, "done": done, "log": log, "agent": agents.label(preset)}, log=log, launches=state.get("launches", 0) + 1)
 
 
@@ -378,7 +380,7 @@ def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, star
     verdict_path = named(slug, f".verdict-{at:%Y%m%d-%H%M%S}.md")
     agents.remove(verdict_path)  # one from this second's earlier reviewer is not this one's
     state["verdict"] = verdict_path
-    head = must(clone_path(slug), "rev-parse", "HEAD").strip()
+    head = state["reviewed"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
     summary = github.redact(review.read(named(slug, ".summary.md")) or "")
     start_agent(slug, state, at, start, "review", review_prompt(state, summary, head), {"verdict": verdict_path, "sha": head})
 
@@ -389,7 +391,7 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
     return {
         "pass": "simplify", "folder": (state or {}).get("folder", ""), "started": stamped, "serviced": stamped,
         "phase": "implementing", "branch": "", "base": "", "default": "", "pr": None, "reason": "", "log": "", "at": stamped,
-        "run": None, "launches": 0, "findings": "", "verdict": "",
+        "run": None, "launches": 0, "findings": "", "verdict": "", "reviewed": "",
     }  # fmt: skip
 
 
@@ -424,7 +426,7 @@ def tend(
                     continue
             if not (force or due(state, after)):
                 continue
-            with review.agent_slot() as free:
+            with review.agent_slot(slug) as free:
                 if not free:
                     say("upkeep: waiting for the agent")
                     break
@@ -459,6 +461,7 @@ def look(slug: str, state: Dict[str, Any]) -> Dict[str, Any]:
             seen["changed"] = bool(must(clone_path(slug), "status", "--porcelain").strip()) or must(clone_path(slug), "rev-parse", "HEAD") != state["base"]
             if state.get("phase") == "reviewing":
                 seen["verdict"] = review.read(state.get("verdict") or "")
+                seen["head"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
         except agents.Error as error:
             seen["error"] = str(error)
     return seen
@@ -520,7 +523,7 @@ def advance(
         merge = config.upkeep()["repos"].get(slug, {}).get("merge") is True
         after, actions = step(state, {**seen, "merge": merge}, at)
         starts = any(action["do"] in ("review", "fix") for action in actions)
-        with review.agent_slot() if starts else contextlib.nullcontext(True) as free:
+        with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
                 say("upkeep: waiting for the agent")
                 return state

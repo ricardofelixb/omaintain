@@ -22,14 +22,15 @@ LATER = T0 + datetime.timedelta(minutes=30)
 FINDING = "1. engine/a.py: the helper's default changed from 3 to 4; restore it."
 MORE = "1. engine/new.py: the file grows the code; fold it into engine/a.py."
 LIMIT = "still going after 20 rounds"
+HEAD = "c" * 40
 
 
 def reviewing(**more):
-    return implementing(**{"phase": "reviewing", "launches": 2, "verdict": "/x.verdict.md", **more})
+    return implementing(**{"phase": "reviewing", "launches": 2, "verdict": "/x.verdict.md", "reviewed": HEAD, **more})
 
 
-def verdict(text):
-    return seen(verdict=text)
+def verdict(text, head=None):
+    return seen(verdict=text, head=head or HEAD)
 
 
 class Step(unittest.TestCase):
@@ -53,6 +54,12 @@ class Step(unittest.TestCase):
         for changed in (True, False):
             state, actions = upkeep.step(implementing(phase="fixing", launches=3), seen(changed=changed), LATER)
             self.assertEqual((state["phase"], actions), ("reviewing", [{"do": "review"}]), changed)
+
+    def test_a_clean_verdict_for_a_head_the_reviewer_moved_is_reviewed_again_not_published(self):
+        state, actions = upkeep.step(reviewing(launches=5), verdict("VERDICT: clean", head="d" * 40), LATER)
+        self.assertEqual((state["phase"], actions), ("reviewing", [{"do": "review"}]))
+        state, actions = upkeep.step(reviewing(launches=20, findings=FINDING), verdict("VERDICT: clean", head="d" * 40), LATER)
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], LIMIT))  # counted like any start
 
     def test_a_reviewer_that_exits_0_without_a_verdict_line_runs_again(self):
         for text in (None, "", "I looked at it and it is fine.\n"):
@@ -361,6 +368,55 @@ class Loop(Remote):
             state = self.advance()
         self.assertEqual((state, upkeep.load(SLUG), self.starts), (held, held, []))
         self.assertEqual(self.advance()["phase"], "reviewing")  # the slot is free again
+
+    def test_a_reviewer_that_commits_gets_that_commit_reviewed_before_it_is_pushed(self):
+        self.start()
+        self.agent_ends()
+        self.advance()
+        clone = upkeep.clone_path(SLUG)
+        (Path(clone) / "engine/extra.py").write_text("oops\n")
+        self.git(clone, "add", "-A")
+        self.git(clone, "commit", "-q", "-m", "reviewer's own")
+        self.review_ends("VERDICT: clean\n")
+        state = self.advance()
+        self.assertEqual((state["phase"], state["launches"], self.gh_calls, self.remote_branches()), ("reviewing", 3, [], ["main"]))
+        self.assertEqual(state["reviewed"], self.git(clone, "rev-parse", "HEAD"))
+        self.assertIn("engine/extra.py", self.git(clone, "diff", "--name-only", f"{state['base']}..HEAD"))
+        self.review_ends("VERDICT: clean\n")
+        state = self.advance()
+        self.assertEqual(state["phase"], "draft")
+        self.assertIn("engine/extra.py", self.git(self.remote, "ls-tree", "-r", "--name-only", state["branch"]))
+
+    def test_the_run_keeps_the_agent_slot_between_launches_and_gives_it_up_when_it_ends(self):
+        self.start()
+        self.agent_ends()  # the agent's done file exists, nothing has started the reviewer yet
+        with review.agent_slot() as free:
+            self.assertFalse(free)  # a fork's agent waits behind the loop
+        with review.agent_slot("other/repo") as free:
+            self.assertFalse(free)
+        with review.agent_slot(SLUG) as free:
+            self.assertTrue(free)
+        self.advance()
+        self.review_ends("VERDICT: clean\n")
+        with review.agent_slot() as free:
+            self.assertFalse(free)
+        self.assertEqual(self.advance()["phase"], "draft")
+        with review.agent_slot() as free:
+            self.assertTrue(free)
+
+    def test_a_reservation_of_a_run_that_needs_you_or_has_no_state_is_ignored(self):
+        self.start()
+        self.agent_ends()
+        self.advance()
+        self.review_ends("VERDICT: clean\n", code=1)
+        self.assertEqual(self.advance()["phase"], "needs-you")
+        with review.agent_slot() as free:
+            self.assertTrue(free)
+        self.tend(T0 + datetime.timedelta(days=7), only=SLUG, force=True)
+        self.agent_ends()
+        os.remove(upkeep.named(SLUG, ".json"))
+        with review.agent_slot() as free:
+            self.assertTrue(free)
 
     def test_a_reviewer_that_edits_the_tree_does_not_get_it_pushed(self):
         self.start()
