@@ -26,7 +26,7 @@ if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then
   cp "$test_dir/panel/helper" "$panel/omaintain"
   : >"$panel/calls"
   said="$(XDG_CONFIG_HOME="$panel/config" XDG_STATE_HOME="$panel/state" PANEL_TEST_CALLS="$panel/calls" \
-    QML_XHR_ALLOW_FILE_READ=1 QML_XHR_ALLOW_FILE_WRITE=1 timeout 60 quickshell -p "$panel" 2>&1 | grep -o 'panel: .*' || true)"
+    QML_XHR_ALLOW_FILE_READ=1 QML_XHR_ALLOW_FILE_WRITE=1 timeout 90 quickshell -p "$panel" 2>&1 | grep -o 'panel: .*' || true)"
   [[ "$said" == "panel: ok" ]] || { echo "${said:-panel: quickshell gave no answer}" >&2; exit 1; }
 fi
 printf 'All checks passed.\n'

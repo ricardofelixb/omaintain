@@ -16,6 +16,17 @@ Item {
     property string login: ""
     property var savedForks: []
     readonly property var forks: Model.withSwitches(savedForks, switches)
+    // The user's own repos upkeep can look after: the last `upkeep status --json` answer (null until the Upkeep
+    // tab was shown), with the switches still on their way as flipped. Fork and repo slugs never meet, so both
+    // lists share the switches.
+    property var upkeep: null
+    property bool upkeepWanted: false
+    property bool upkeepQueued: false
+    property string upkeepRunner: ""
+    property string upkeepError: ""
+    property string upkeepNote: ""
+    property bool upkeepFailed: false
+    readonly property var upkeepRepos: upkeep && Array.isArray(upkeep.repos) ? Model.withSwitches(upkeep.repos, switches) : []
     property string error: ""
     property string syncingSlug: ""
     property string reviewActionNote: ""
@@ -84,6 +95,8 @@ Item {
     property string listedRunner: ""
     property bool listedBeforeDismissal: false
     property string switchedRunner: ""
+    property bool switchedUpkeep: false
+    property var upkeepListing: ({ exit: null, out: null, err: null })
     // A switch flips at once and is saved behind it: the ones still to save, in order, the one being saved, and the
     // value each flipped fork shows until its last switch is saved.
     property var switchQueue: []
@@ -112,7 +125,7 @@ Item {
     property string machineNote: ""
     property bool machineFailed: false
     readonly property string runnerName: Model.runnerName(machines, runner)
-    readonly property int badgeCount: remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)
+    readonly property int badgeCount: (remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)) + Model.upkeepNeeds(upkeep).length
     property bool detailedQueued: false
     readonly property int enabledCount: remote ? Model.enabledCount(forks) : enabledSlugs.length
 
@@ -149,6 +162,10 @@ Item {
         remoteBadge = 0;
         skillsDue = true;
         savedForks = [];
+        upkeep = null;
+        upkeepError = "";
+        upkeepNote = "";
+        upkeepFailed = false;
         status = "";
         message = "";
         error = "";
@@ -187,6 +204,53 @@ Item {
         listedBeforeDismissal = false;
         listProcess.command = [helperPath(), detailed ? "status" : "forks", "--json"];
         listProcess.running = true;
+        if (detailed && upkeepWanted)
+            loadUpkeep();
+    }
+
+    // The Upkeep tab lists the repos when it is first shown and on each refresh after, not live.
+    function showUpkeep() {
+        if (!ready)
+            return ;
+        upkeepWanted = true;
+        if (upkeep === null)
+            loadUpkeep();
+    }
+
+    function loadUpkeep() {
+        if (upkeepProcess.running) {
+            upkeepQueued = true;
+            return ;
+        }
+        upkeepQueued = false;
+        upkeepRunner = runner;
+        upkeepListing = ({ exit: null, out: null, err: null });
+        upkeepProcess.command = [helperPath(), "upkeep", "status", "--json"];
+        upkeepProcess.running = true;
+    }
+
+    function upkeepListed(part, value) {
+        upkeepListing[part] = value;
+        if (upkeepListing.exit === null || upkeepListing.out === null || upkeepListing.err === null)
+            return ;
+        const answer = upkeepListing;
+        upkeepListing = ({ exit: null, out: null, err: null });
+        if (upkeepRunner === runner)
+            applyUpkeep(answer.out, answer.err);
+        if (upkeepQueued)
+            Qt.callLater(function() { root.loadUpkeep() });
+    }
+
+    function applyUpkeep(raw, err) {
+        try {
+            const data = JSON.parse(String(raw));
+            if (typeof data.state !== "string" || !Array.isArray(data.repos))
+                throw new Error("not a list of repos");
+            upkeep = data;
+            upkeepError = data.state === "ok" ? "" : String(data.message || "");
+        } catch (failure) {
+            upkeepError = String(err || "").trim() || "Could not read the list of repos.";
+        }
     }
 
     // Exit and the two streams arrive in no fixed order: the listing is applied once all three are in, so that an
@@ -256,8 +320,45 @@ Item {
         const flipped = Object.assign({}, switches);
         flipped[slug] = on;
         switches = flipped;
-        switchQueue = switchQueue.concat([{ slug: slug, on: on }]);
+        switchQueue = switchQueue.concat([{ slug: slug, on: on, upkeep: false }]);
         nextSwitch();
+    }
+
+    // A repo's upkeep goes on and off through the queue the fork switches use, so the switches stay in click order.
+    function setUpkeep(slug, on) {
+        if (!ready)
+            return ;
+        upkeepNote = "";
+        upkeepFailed = false;
+        const flipped = Object.assign({}, switches);
+        flipped[slug] = on;
+        switches = flipped;
+        switchQueue = switchQueue.concat([{ slug: slug, on: on, upkeep: true }]);
+        nextSwitch();
+    }
+
+    // "Merge when checks pass" flips at once and is saved behind it; the listing read after it has what the engine kept.
+    function setUpkeepMerge(slug, on) {
+        if (upkeep === null)
+            return ;
+        upkeep = Object.assign({}, upkeep, { repos: upkeep.repos.map(function(repo) {
+            return repo.slug === slug ? Object.assign({}, repo, { merge: on }) : repo;
+        }) });
+        change(["upkeep", "merge", slug, on ? "on" : "off"], "upkeep");
+    }
+
+    // The run outlives the shell, as a fork's does. It waits while the repo's agent is at work.
+    function canRunUpkeep(slug) {
+        const repo = Model.forkOf(upkeepRepos, slug);
+        return ready && syncingSlug === "" && !syncProcess.running && !settingPending && !settingFailed
+            && !(slug in switches) && !(changing && changeTarget === "upkeep")
+            && !changeQueue.some(function(c) { return c.target === "upkeep" })
+            && repo.enabled === true && !Model.upkeepActive(repo);
+    }
+
+    function runUpkeep(slug) {
+        if (canRunUpkeep(slug))
+            startSyncCommand(slug, ["upkeep", "run", "--repo", slug, "--now"], "");
     }
 
     function nextSwitch() {
@@ -267,7 +368,9 @@ Item {
         switching = switchQueue[0];
         switchQueue = switchQueue.slice(1);
         switchedRunner = runner;
-        switchProcess.command = [helperPath(), switching.on ? "enable" : "disable", switching.slug];
+        switchedUpkeep = switching.upkeep;
+        switchProcess.command = switching.upkeep ? [helperPath(), "upkeep", switching.on ? "on" : "off", switching.slug]
+            : [helperPath(), switching.on ? "enable" : "disable", switching.slug];
         switchProcess.running = true;
     }
 
@@ -278,7 +381,15 @@ Item {
             if (exitCode === 0) {
                 const saved = {};
                 saved[done.slug] = done.on;
-                savedForks = Model.withSwitches(savedForks, saved);
+                if (done.upkeep) {
+                    if (upkeep !== null)
+                        upkeep = Object.assign({}, upkeep, { repos: Model.withSwitches(upkeep.repos, saved) });
+                } else {
+                    savedForks = Model.withSwitches(savedForks, saved);
+                }
+            } else if (done.upkeep) {
+                upkeepNote = words || "Could not change the switch.";
+                upkeepFailed = true;
             } else {
                 error = words || "Could not change the switch.";
             }
@@ -386,6 +497,9 @@ Item {
                 conventions = answer.conventions;
             agentNote = answer.note;
             agentFailed = answer.failed;
+        } else if (target === "upkeep") {
+            upkeepNote = answer.note;
+            upkeepFailed = answer.failed;
         } else if (target === "fork") {
             forkNote = answer.note;
             forkFailed = answer.failed;
@@ -972,6 +1086,23 @@ Item {
     }
 
     Process {
+        id: upkeepProcess
+
+        running: false
+        command: []
+        onExited: function(exitCode) { root.upkeepListed("exit", exitCode); }
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: root.upkeepListed("out", text)
+        }
+
+        stderr: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: root.upkeepListed("err", text)
+        }
+    }
+
+    Process {
         id: switchProcess
 
         running: false
@@ -982,7 +1113,7 @@ Item {
 
         stdout: StdioCollector {
             waitForEnd: true
-            onStreamFinished: if (text.trim() !== "" && root.switchedRunner === root.runner) root.apply(text, "")
+            onStreamFinished: if (text.trim() !== "" && !root.switchedUpkeep && root.switchedRunner === root.runner) root.apply(text, "")
         }
 
         stderr: StdioCollector {

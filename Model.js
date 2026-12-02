@@ -85,11 +85,11 @@ function forkOf(forks, slug) {
   return { slug: slug, enabled: false }
 }
 
-// A switched-on fork first, as the engine listed them otherwise.
-function ordered(forks) {
+// The rows that are on, and the rows that are off for the fold under them, each in the order they were listed.
+function split(rows) {
   var on = [], off = []
-  for (var i = 0; i < forks.length; i++) (forks[i].enabled ? on : off).push(forks[i])
-  return on.concat(off)
+  for (var i = 0; i < rows.length; i++) (rows[i].enabled ? on : off).push(rows[i])
+  return { on: on, off: off }
 }
 
 // Compare the fork to its upstream, not the local checkout to the fork.
@@ -641,4 +641,68 @@ function peerChoices(machines, runner, updates) {
     return { name: machine.name, target: String(machine.target), online: machine.online === true,
              os: machine.os === "macos" ? "macOS" : "Linux" }
   })
+}
+
+// What the hero says under the Upkeep tab.
+function upkeepSummary(state, repos) {
+  if (state !== "ok") return "your own repos on GitHub"
+  if (repos.length === 0) return "no repos of your own on GitHub"
+  var needs = upkeepNeeds({ repos: repos }).length
+  return enabledCount(repos) + " of " + plural(repos.length, "repo") + " switched on" + (needs ? " · " + needs + " need" + (needs === 1 ? "s" : "") + " you" : "")
+}
+
+var UPKEEP_ACTIVE = ["implementing", "reviewing", "fixing", "fixing-ci"]
+var UPKEEP_PHASES = { implementing: "implementing", reviewing: "reviewing", checks: "waiting for checks", fixing: "fixing", "fixing-ci": "fixing CI" }
+
+// A repo's agent is at work: Run now waits for it.
+function upkeepActive(repo) {
+  return !!repo && repo.enabled === true && !!repo.run && UPKEEP_ACTIVE.indexOf(repo.run.phase) >= 0
+}
+
+// "Monday 03:00": the next time upkeep runs on the schedule, today counting while its hour is still to come.
+function nextRunText(schedule, nowMs) {
+  var days = schedule && Array.isArray(schedule.weekdays) ? schedule.weekdays : []
+  var hour = schedule ? Number(schedule.hour) : NaN
+  if (days.length === 0 || !isFinite(hour)) return ""
+  var now = new Date(nowMs)
+  for (var ahead = 0; ahead <= 7; ahead++) {
+    var at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ahead, hour, 0)
+    if (at.getTime() <= nowMs) continue
+    var day = WEEKDAYS[(at.getDay() + 6) % 7]
+    if (days.indexOf(day) >= 0) return weekdayLabel(day) + " " + hourLabel(hour)
+  }
+  return ""
+}
+
+// The one line under an upkeep repo's name, from the state of its last loop; nothing for a repo that is off.
+function upkeepLine(repo, schedule, nowMs) {
+  if (!repo || !repo.enabled) return ""
+  var run = repo.run
+  if (!run) {
+    var next = nextRunText(schedule, nowMs === undefined ? Date.now() : nowMs)
+    return next ? "next run " + next : ""
+  }
+  var pr = run.pr && run.pr.number ? "PR #" + run.pr.number : ""
+  if (run.phase === "draft" || run.phase === "merged" || run.phase === "closed") return (pr ? pr + " · " : "") + run.phase
+  if (run.phase === "nothing") return "nothing worth changing in " + run.folder
+  if (run.phase === "needs-you") return run.reason || "upkeep needs you"
+  if (run.phase in UPKEEP_PHASES) return "working on " + run.folder + " · " + UPKEEP_PHASES[run.phase]
+  return ""
+}
+
+// The PR's page, built from the slug and the PR's number alone, else the repo's.
+function upkeepUrl(repo) {
+  var number = repo && repo.run && repo.run.pr ? repo.run.pr.number : 0
+  return forkUrl(repo.slug + (Number.isInteger(number) && number > 0 ? "/pull/" + number : ""))
+}
+
+// The needs-you rows of the upkeep repos that are on, as the fork rows are.
+function upkeepNeeds(upkeep) {
+  var repos = upkeep && Array.isArray(upkeep.repos) ? upkeep.repos : [], rows = []
+  for (var i = 0; i < repos.length; i++) {
+    var repo = repos[i]
+    if (!repo.enabled || !repo.run || repo.run.phase !== "needs-you") continue
+    rows.push({ slug: repo.slug, kind: "upkeep", text: repo.slug + ": " + (repo.run.reason || "upkeep needs you"), url: upkeepUrl(repo) })
+  }
+  return rows
 }
