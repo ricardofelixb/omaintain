@@ -493,6 +493,44 @@ its editor is done with it: delete the folders under `edit/` yourself when no ed
 waits for a save that is on its way to the runner, and a reset that a switch overtook is refused. The bar badge of a
 remote runner is read when the panel opens and once per run interval.
 
+## Upkeep
+
+Upkeep is the scheduled code upkeep that used to be run by hand as `/maintain`, now run by the same timer as the fork
+syncs. It covers your own repos, the ones you switch on in the panel's Upkeep tab. Forks are left out because they
+have the fork sync; a fork's code is upstream's, and a PR that rewrites it would only create conflicts. `upkeep repos`
+lists the active GitHub login's own non-archived repos that are not forks.
+
+On each scheduled day, a run takes each repo that is switched on, one folder at a time, in rotation:
+
+1. The agent works in a fresh clone on a new branch with the simplify prompt for that folder: it picks the one or two
+   spots most worth simplifying and cleans them and the code they connect to, with no behavior change. Nothing worth
+   changing means nothing changes. It edits files only; the engine commits and pushes.
+2. A reviewer, the same agent, reads the change. Its findings go back to the agent until the review is clean.
+3. The engine pushes the branch and opens the PR as a draft. With "Merge when checks pass" on for the repo it opens the
+   PR ready instead.
+4. A ready PR waits for its checks: green ones squash-merge it, failed ones start the agent again with the failed logs
+   until they pass.
+
+Only a process or git/GitHub failure needs you: the agent or reviewer exiting with an error, a git or GitHub step that
+fails, or either loop reaching its limit of 20 agent launches (not a setting). A review or CI failure alone does not:
+the agent gets the findings or the failed logs and tries again. The panel's Upkeep tab shows the repos that need you
+and the bar badge counts them.
+
+Upkeep has its own schedule and agent, apart from the fork settings. The gear on the Upkeep tab opens them: the day
+chips (Monday and Thursday by default, at least one stays chosen), the hour (03:00 by default, the runner's clock)
+and the agent with its model and effort (the first installed preset by default, a custom command allowed). Which
+machine runs it is the fork settings' Machines tab: one runner serves both.
+
+```sh
+omaintain upkeep repos --json                          # your own repos and whether each is on
+omaintain upkeep status --json                         # repos, schedule, agent and what needs you
+omaintain upkeep on owner/repo                         # or: off
+omaintain upkeep merge owner/repo on                   # or: off. Open PRs ready and merge them when checks pass
+omaintain upkeep schedule --weekdays monday,thursday --hour 3
+omaintain upkeep agent pi --model sonnet --effort high # or: --custom '<command>'; model/effort `default` clears
+omaintain upkeep run [--repo owner/repo [--now]]       # a run now; --now starts that repo even when not due
+```
+
 ## Development
 
 ```sh
