@@ -586,6 +586,18 @@ class Instructions(RunnerCase):
         self.assertEqual(self.main("instructions", "put", "--edited", "--upkeep-review"), 1)
         self.assertFalse((self.vps / ".config/omaintain/upkeep-review.md").exists())
 
+    def test_an_edit_caught_by_a_reset_does_not_open_the_old_text_again(self):
+        conflicts = self.edit_on("vps", self.vps, "theirs\n")
+        theirs_review = self.vps / ".config/omaintain/review.md"
+        theirs_review.write_text("old review\n")
+        reset = []
+        self.meanwhile("call", lambda: reset.append(self.main("instructions", "reset", "--review")), after=True)
+        self.assertEqual(self.main("instructions", "edit", "--review"), 1)  # it had fetched "old review"
+        self.assertEqual(reset, [0])
+        self.assertIn("choose Edit instructions again", self.err.getvalue())
+        self.assertFalse(theirs_review.exists())
+        self.assertEqual(self.panel(), {"runner": "vps", "editing": str(conflicts)})  # the other copy stays open
+
     def test_a_reset_caught_by_a_switch_away_and_back_leaves_the_new_instructions_alone(self):
         self.edit_on("vps", self.vps, "theirs\n")
         new = []
