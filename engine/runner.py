@@ -41,10 +41,11 @@ command -v git >/dev/null 2>&1 && echo git=yes
 command -v gh >/dev/null 2>&1 && echo gh=yes && gh auth status --hostname github.com >/dev/null 2>&1 && echo auth=yes
 systemctl --user show-environment >/dev/null 2>&1 && echo systemd=yes
 exit 0"""
-# Unpacked beside the installed copy, then that copy's own `schedule install` puts itself in place, as at home.
+# Unpacked beside the installed copy, in a folder of this push's own (another panel may be pushing too), then that
+# copy's own `schedule install` puts itself in place, as at home.
 COPY = (
-    f'i="$HOME/.local/share/{config.NAME}.incoming"; rm -rf "$i" && mkdir -p "$i" && tar -xf - -C "$i" && '
-    f'"$i/{config.NAME}" schedule install; s=$?; rm -rf "$i"; exit $s'
+    f'd="$HOME/.local/share"; mkdir -p "$d" && i="$(mktemp -d "$d/{config.NAME}.incoming.XXXXXX")" && tar -xf - -C "$i" && '
+    f'"$i/{config.NAME}" schedule install; s=$?; [ -z "$i" ] || rm -rf "$i"; exit $s'
 )
 COPIED = "installed this engine"  # what `schedule install` says when it put its copy in place
 LINGER = "loginctl enable-linger --no-ask-password >/dev/null 2>&1 || { id -un; exit 1; }"

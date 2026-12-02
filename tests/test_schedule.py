@@ -4,6 +4,7 @@ All forks sync at one slot, the latest weekday and hour of the schedule on this 
 # pyright: basic
 
 import datetime
+import errno
 import fcntl
 import io
 import json
@@ -226,6 +227,97 @@ class Schedule(SyncCase):
         self.assertTrue(os.access(self.copy / "omaintain", os.X_OK))
         self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
         self.assertEqual(sorted(p.name for p in (self.copy / "engine").glob("*.py")), sorted(p.name for p in (ROOT / "engine").glob("*.py")))
+
+    def test_overlapping_installs_of_the_copy_take_turns_and_leave_one_clean_copy(self):
+        results, errors = [], []
+        start = threading.Barrier(6)
+
+        def install():
+            start.wait()
+            try:
+                results.append(schedule.install_copy())
+            except Exception as error:  # noqa: BLE001 - the test reports whatever one of them raised
+                errors.append(repr(error))
+
+        threads = [threading.Thread(target=install) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(results.count(True), 1, results)
+        self.assertEqual(sorted(p.name for p in self.copy.parent.iterdir()), ["omaintain"])
+        self.assertTrue(os.access(self.copy / "omaintain", os.X_OK))
+        self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
+        self.assertTrue(os.access(self.copy, os.R_OK | os.X_OK))
+        self.assertEqual(self.copy.stat().st_mode & 0o777, 0o755)
+
+    def seeded_copy(self):
+        self.copy.mkdir(parents=True)
+        (self.copy / "omaintain").write_text("#!/bin/sh\n")
+        (self.copy / "VERSION").write_text("0.0.1\n")
+
+    def test_an_older_installer_slipping_in_mid_swap_is_replaced_not_failed_on(self):
+        self.seeded_copy()
+        real, slipped = os.rename, []
+
+        def rename(src, dst, *args, **kwargs):
+            real(src, dst, *args, **kwargs)
+            if str(src) == str(self.copy) and not slipped:  # the older one lands its own copy right after ours moved aside
+                slipped.append(True)
+                (self.copy / "engine").mkdir(parents=True)
+                (self.copy / "VERSION").write_text("0.0.2\n")
+
+        with mock.patch.object(os, "rename", rename):
+            self.assertTrue(schedule.install_copy())
+        self.assertEqual(slipped, [True])
+        self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
+        self.assertEqual(sorted(p.name for p in self.copy.parent.iterdir()), ["omaintain"])
+
+    def test_an_older_installer_moving_the_engine_aside_first_does_not_fail_the_install(self):
+        self.seeded_copy()
+        real, moved = os.rename, []
+
+        def rename(src, dst, *args, **kwargs):
+            if str(src) == str(self.copy) and not moved:  # the older one moved it just before ours could
+                moved.append(real(src, f"{src}.older"))
+            return real(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", rename):
+            self.assertTrue(schedule.install_copy())
+        self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
+        self.assertEqual(sorted(p.name for p in self.copy.parent.iterdir()), ["omaintain", "omaintain.older"])
+
+    def test_a_swap_that_fails_leaves_the_engine_that_was_installed(self):
+        self.seeded_copy()
+        real = os.rename
+
+        def rename(src, dst, *args, **kwargs):
+            if ".old" not in str(src) and str(dst) == str(self.copy):
+                raise OSError(errno.EIO, "disk error")
+            return real(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", rename), self.assertRaises(schedule.Error) as raised:
+            schedule.install_copy()
+        self.assertIn("disk error", str(raised.exception))
+        self.assertEqual((self.copy / "VERSION").read_text(), "0.0.1\n")
+        self.assertEqual(sorted(p.name for p in self.copy.parent.iterdir()), ["omaintain"])
+
+    def test_a_swap_that_fails_and_cannot_put_the_engine_back_keeps_it(self):
+        self.seeded_copy()
+        real = os.rename
+
+        def rename(src, dst, *args, **kwargs):
+            if str(dst) == str(self.copy):
+                raise OSError(errno.EIO, "disk error")
+            return real(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "rename", rename), self.assertRaises(schedule.Error) as raised:
+            schedule.install_copy()
+        kept = [p for p in self.copy.parent.iterdir() if ".old" in p.name]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual((kept[0] / "VERSION").read_text(), "0.0.1\n")
+        self.assertIn(str(kept[0]), str(raised.exception))
 
     def test_switching_a_second_fork_on_leaves_the_schedule_as_it_is(self):
         self.main("enable", "me/app")

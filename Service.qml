@@ -26,6 +26,22 @@ Item {
     property string upkeepError: ""
     property string upkeepNote: ""
     property bool upkeepFailed: false
+    // Upkeep's own schedule and agent, as `upkeep status` says them, apart from the forks'; each has its notes.
+    readonly property var upkeepSchedule: Model.upkeepScheduleOf(upkeep)
+    readonly property var upkeepAgent: upkeep && upkeep.agent ? upkeep.agent : null
+    // An error answer (an unreadable config) holds neither, and its message is what to show instead of defaults.
+    // A refresh that failed keeps the old answer, but its error is what to show then, not settings that may be stale.
+    // An answer with a message of its own (GitHub logged out) still carries the local settings, which stay shown.
+    property bool upkeepRefreshFailed: false
+    readonly property bool upkeepSettingsReady: upkeep !== null && !!upkeep.schedule && !!upkeep.agent && !upkeepRefreshFailed
+    // Counts the schedule and agent saves, asked and answered: a status read before the latest one is out of date.
+    property int upkeepEdits: 0
+    property int upkeepAskedAt: 0
+    property string upkeepScheduleNote: ""
+    property bool upkeepScheduleFailed: false
+    property string upkeepAgentNote: ""
+    property bool upkeepAgentFailed: false
+    property bool upkeepRolesWanted: false  // the upkeep settings were shown: its agent's models are listed too
     readonly property var upkeepRepos: upkeep && Array.isArray(upkeep.repos) ? Model.withSwitches(upkeep.repos, switches) : []
     property string error: ""
     property string syncingSlug: ""
@@ -164,8 +180,13 @@ Item {
         savedForks = [];
         upkeep = null;
         upkeepError = "";
+        upkeepRefreshFailed = false;
         upkeepNote = "";
         upkeepFailed = false;
+        upkeepScheduleNote = "";
+        upkeepScheduleFailed = false;
+        upkeepAgentNote = "";
+        upkeepAgentFailed = false;
         status = "";
         message = "";
         error = "";
@@ -223,6 +244,7 @@ Item {
             return ;
         }
         upkeepQueued = false;
+        upkeepAskedAt = upkeepEdits;
         upkeepRunner = runner;
         upkeepListing = ({ exit: null, out: null, err: null });
         upkeepProcess.command = [helperPath(), "upkeep", "status", "--json"];
@@ -241,14 +263,26 @@ Item {
             Qt.callLater(function() { root.loadUpkeep() });
     }
 
+    // The changes not yet saved, the one running first: what an answer read before them must not flip back.
+    function pendingChanges() {
+        const running = changing ? [{ target: changeTarget, command: changeCommand }] : [];
+        return running.concat(changeQueue);
+    }
+
     function applyUpkeep(raw, err) {
         try {
             const data = JSON.parse(String(raw));
             if (typeof data.state !== "string" || !Array.isArray(data.repos))
                 throw new Error("not a list of repos");
-            upkeep = data;
+            const current = upkeep !== null && upkeep.schedule && upkeep.agent ? upkeep : null;
+            const outdated = upkeepAskedAt !== upkeepEdits && current !== null;
+            const schedule = outdated ? current.schedule : data.schedule;
+            upkeep = Object.assign({}, data, outdated ? { schedule: schedule, agent: current.agent } : {},
+                                   schedule ? { schedule: Model.withQueuedSchedule(schedule, pendingChanges()) } : {});
+            upkeepRefreshFailed = false;
             upkeepError = data.state === "ok" ? "" : String(data.message || "");
         } catch (failure) {
+            upkeepRefreshFailed = true;
             upkeepError = String(err || "").trim() || "Could not read the list of repos.";
         }
     }
@@ -428,6 +462,8 @@ Item {
     function change(command, target) {
         if (!ready)
             return ;
+        if (target === "upkeep-schedule" || target === "upkeep-agent")
+            upkeepEdits += 1;
         changeQueue = changeQueue.concat([{ command: command, target: target }]);
         nextChange();
     }
@@ -500,6 +536,20 @@ Item {
         } else if (target === "upkeep") {
             upkeepNote = answer.note;
             upkeepFailed = answer.failed;
+        } else if (target === "upkeep-schedule") {
+            upkeepEdits += 1;
+            upkeepScheduleNote = answer.note;
+            upkeepScheduleFailed = answer.failed;
+            if (answer.failed)
+                loadUpkeep();  // what the click showed was not saved: read what the engine kept
+            else if (answer.upkeepSchedule && upkeep !== null)
+                upkeep = Object.assign({}, upkeep, { schedule: Model.withQueuedSchedule(answer.upkeepSchedule, changeQueue) });
+        } else if (target === "upkeep-agent") {
+            upkeepEdits += 1;
+            upkeepAgentNote = answer.note;
+            upkeepAgentFailed = answer.failed;
+            if (answer.agent && upkeep !== null)
+                upkeep = Object.assign({}, upkeep, { agent: answer.agent });
         } else if (target === "fork") {
             forkNote = answer.note;
             forkFailed = answer.failed;
@@ -550,6 +600,49 @@ Item {
         change(["set-schedule", "--" + field, String(value)], "schedule");
     }
 
+    // The weekday chips and the hour flip at once and are saved behind it; a refused save is read back. The last day
+    // chosen can't be cleared, and a set already saved is not sent again.
+    function setUpkeepWeekdays(days) {
+        if (upkeep === null || days.length === 0 || days.join(",") === upkeepSchedule.weekdays.join(","))
+            return ;
+        upkeep = Object.assign({}, upkeep, { schedule: Object.assign({}, upkeepSchedule, { weekdays: days }) });
+        change(["upkeep", "schedule", "--weekdays", days.join(",")], "upkeep-schedule");
+    }
+
+    function setUpkeepHour(hour) {
+        if (upkeep === null || Number(hour) === upkeepSchedule.hour)
+            return ;
+        upkeep = Object.assign({}, upkeep, { schedule: Object.assign({}, upkeepSchedule, { hour: Number(hour) }) });
+        change(["upkeep", "schedule", "--hour", String(hour)], "upkeep-schedule");
+    }
+
+    function upkeepAgentSaveText(field) {
+        if (changing && changeTarget === "upkeep-agent" && changeRunner === runner) {
+            const active = Model.upkeepAgentSaveLabel(changeCommand, field);
+            if (active !== "")
+                return active;
+        }
+        for (const item of changeQueue) {
+            const queued = item.target === "upkeep-agent" ? Model.upkeepAgentSaveLabel(item.command, field) : "";
+            if (queued !== "")
+                return queued;
+        }
+        return "";
+    }
+
+    function setUpkeepAgent(id) {
+        change(["upkeep", "agent", id], "upkeep-agent");
+    }
+
+    function setUpkeepCustomAgent(command) {
+        change(["upkeep", "agent", "--custom", command], "upkeep-agent");
+    }
+
+    // Upkeep's model or effort, "default" for the harness's own.
+    function setUpkeepTuning(flag, value) {
+        change(["upkeep", "agent", flag, value === "" ? Model.DEFAULT : value], "upkeep-agent");
+    }
+
     function agentSaveText(forReview, field) {
         if (changing && changeTarget === "agent" && changeRunner === runner) {
             const active = Model.agentSaveLabel(changeCommand, forReview, field);
@@ -596,17 +689,28 @@ Item {
 
     onAgentChanged: if (agent !== null) listRoles()
     onReviewChanged: if (review !== null) listRoles()
+    onUpkeepAgentChanged: if (upkeepRolesWanted && upkeepAgent !== null) listRoles()
 
     function forgetListings() {
+        upkeepRolesWanted = false;
         listings = ({});
         listingQueue = [];
         listingRound++;
     }
 
+    // Upkeep's harness is listed once its settings are shown, not with the repos.
+    function showUpkeepSettings() {
+        upkeepRolesWanted = true;
+        listRoles();
+    }
+
     // Each role's harness is listed once, one listing at a time.
     function listRoles() {
         var copy = Object.assign({}, listings);
-        [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)].forEach(function(role) {
+        var roles = [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)];
+        if (upkeepRolesWanted)
+            roles.push(Model.tuningOf(upkeepAgent, null, false));
+        roles.forEach(function(role) {
             if (role && role.preset !== "" && copy[role.preset] === undefined) {
                 copy[role.preset] = "listing";
                 listingQueue = listingQueue.concat([role.preset]);

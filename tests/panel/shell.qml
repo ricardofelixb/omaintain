@@ -391,9 +391,95 @@ ShellRoot {
       expect(calls().slice(since)[0], "upkeep off me/app", "the switch queue sends the off too")
       expect(forks.error, "", "an upkeep switch's answer is not read as a fork listing")
     },
+    function() {  // the upkeep settings: day chips, the hour, the agent; each apart from the forks'
+      expect([Model.toggledWeekdays(["monday", "thursday"], "saturday"), Model.toggledWeekdays(["thursday", "saturday"], "monday"),
+              Model.toggledWeekdays(["monday", "thursday"], "monday"), Model.toggledWeekdays(["monday"], "monday"), Model.toggledWeekdays(["monday"], "sunday")],
+        [["monday", "thursday", "saturday"], ["monday", "thursday", "saturday"], ["thursday"], ["monday"], ["monday", "sunday"]],
+        "a chip adds or clears its day in week order, and the last one chosen stays")
+      forkSchedule = JSON.stringify(forks.syncSchedule)
+      forkAgent = JSON.stringify([forks.agent, forks.review])
+      since = calls().length
+      forks.loadUpkeep()
+    },
+    function() {
+      expect(forks.upkeepSchedule, {weekdays: ["monday", "thursday"], hour: 3}, "upkeep runs Monday and Thursday at 03:00 unless told otherwise")
+      expect(forks.upkeepAgent.chosen, {preset: "claude"}, "upkeep's agent is the one `upkeep status` says")
+      since = calls().length
+      forks.setUpkeepWeekdays(Model.toggledWeekdays(forks.upkeepSchedule.weekdays, "saturday"))
+      expect(forks.upkeepSchedule.weekdays, ["monday", "thursday", "saturday"], "a chip flips at once")
+      forks.setUpkeepWeekdays([])  // never saved
+      forks.setUpkeepWeekdays(forks.upkeepSchedule.weekdays)  // nothing changed
+      forks.setUpkeepHour(4)
+      expect(forks.upkeepSchedule.hour, 4, "the hour flips at once")
+      forks.note("upkeep-schedule", {failed: false, note: "Saved", upkeepSchedule: {weekdays: ["monday", "thursday", "saturday"], hour: 3}})
+      expect(forks.upkeepSchedule.hour, 4, "an answer to the days does not flip back the hour still to save")
+    },
+    function() {
+      expect(upkeepCalls(), ["upkeep schedule --weekdays monday,thursday,saturday", "upkeep schedule --hour 4"],
+        "the days then the hour go in click order, and the last day alone is not saved")
+      expect([forks.upkeepScheduleFailed, forks.upkeepScheduleNote], [true, "upkeep at hour 4 is not possible; choose 0 to 23"],
+        "a refused save shows the engine's reason")
+      expect(forks.upkeepSchedule, {weekdays: ["monday", "thursday", "saturday"], hour: 3}, "a refused hour is read back, the saved days stay")
+      expect(JSON.stringify(forks.syncSchedule), forkSchedule, "the fork schedule is unchanged")
+      var listed = forks.upkeep
+      forks.applyUpkeep(JSON.stringify({state: "error", login: "", message: "config unreadable", repos: []}), "")
+      expect([forks.upkeepSettingsReady, forks.upkeepError], [false, "config unreadable"], "an error answer has no settings to show")
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      expect(forks.upkeepSettingsReady, true, "a listing with a schedule and an agent has settings to show")
+      forks.applyUpkeep("", "vps: can't reach the runner")
+      expect([forks.upkeepSettingsReady, forks.upkeepError], [false, "vps: can't reach the runner"], "a failed refresh shows its error, not the settings it read before")
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      expect(forks.upkeepSettingsReady, true, "the next good answer shows the settings again")
+      var stale = JSON.stringify(Object.assign({}, listed, {schedule: {weekdays: ["monday", "thursday"], hour: 3}}))
+      forks.changeQueue = [{target: "upkeep-schedule", command: ["upkeep", "schedule", "--weekdays", "monday,thursday,saturday"]}]
+      forks.applyUpkeep(stale, "")
+      expect(forks.upkeepSchedule.weekdays, ["monday", "thursday", "saturday"], "a status read before a queued day change does not flip it back")
+      forks.changeQueue = []
+      forks.changing = true
+      forks.changeTarget = "upkeep-schedule"
+      forks.changeCommand = ["upkeep", "schedule", "--hour", "5"]
+      forks.applyUpkeep(stale, "")
+      expect(forks.upkeepSchedule.hour, 5, "nor one read before a change that is saving")
+      forks.changing = false
+      forks.changeTarget = ""
+      forks.changeCommand = []
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      var github = Object.assign({}, listed, {state: "no-login", message: "gh is not logged in"})
+      forks.applyUpkeep(JSON.stringify(github), "")
+      expect([forks.upkeepSettingsReady, forks.upkeepError], [true, "gh is not logged in"], "a listing error still shows the local settings")
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      forks.upkeepAskedAt = forks.upkeepEdits  // a status read now...
+      forks.upkeepEdits += 1  // ...and a save answered since, as a day added and saved
+      forks.applyUpkeep(stale, "")
+      expect(forks.upkeepSchedule.weekdays, ["monday", "thursday", "saturday"], "a status read before a finished save does not undo it")
+      forks.upkeepAskedAt = forks.upkeepEdits
+      forks.applyUpkeep(JSON.stringify(Object.assign({}, listed)), "")
+      since = calls().length
+      forks.showUpkeepSettings()
+      forks.setUpkeepAgent("codex")
+      forks.setUpkeepCustomAgent("my-upkeep")
+      expect(forks.upkeepAgentSaveText(""), "Saving agent…", "the agent row says it is saving")
+      forks.setUpkeepTuning("--model", "sonnet")
+      forks.setUpkeepTuning("--model", "too-long")
+      expect(forks.upkeepAgentSaveText("--model"), "Saving model…", "a model field says it is saving")
+    },
+    function() {
+      expect(upkeepCalls(), ["upkeep agent codex", "upkeep agent --custom my-upkeep", "upkeep agent --model sonnet", "upkeep agent --model too-long"],
+        "the agent, the custom command and the model are saved through `upkeep agent`, in click order")
+      expect([forks.upkeepAgentFailed, forks.upkeepAgentNote], [true, "model name is longer than 200 characters"],
+        "a refused model shows the engine's reason")
+      expect(forks.upkeepAgent.chosen, {custom: "my-upkeep", model: "sonnet"}, "the upkeep agent keeps what was saved")
+      expect(forks.upkeepAgentSaveText(""), "", "nothing is saving any more")
+      expect(forks.listings["codex"] !== undefined, true, "the models of the harness upkeep was switched to are listed")
+      expect(JSON.stringify([forks.agent, forks.review]), forkAgent, "the fork agent and the reviewer stay as they were")
+      expect(calls().slice(since).filter(function(line) { return line.startsWith("set-agent") || line.startsWith("set-review") || line.startsWith("set-schedule") }), [],
+        "no fork setting is asked for")
+    },
   ]
   property int step: 0
   property int since: 0
+  property string forkSchedule: ""
+  property string forkAgent: ""
   readonly property string reviewSlug: "owner/pending"
   property var shown: []  // each value the settings took since it was emptied
   property var shownForks: []
@@ -410,6 +496,9 @@ ShellRoot {
     request.open("GET", "file://" + Quickshell.env("PANEL_TEST_CALLS"), false)
     request.send()
     return request.responseText.split("\n").filter(function(line) { return line !== "" })
+  }
+  function upkeepCalls() {  // what the upkeep settings asked since `since`
+    return calls().slice(since).filter(function(line) { return line.startsWith("upkeep schedule") || line.startsWith("upkeep agent") })
   }
   function reset(suffix = "") {
     var request = new XMLHttpRequest()

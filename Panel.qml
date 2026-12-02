@@ -545,16 +545,17 @@ Panel {
     property var service: null
     property var owner: null
     property bool forReview: false
+    property bool forUpkeep: false  // the upkeep agent's, saved through `upkeep agent`
     property bool customPicked: false
     readonly property var choices: !service ? [] : forReview ? Model.reviewChoices(service.review, service.agent)
-      : Model.agentChoices(service.agent)
+      : Model.agentChoices(forUpkeep ? service.upkeepAgent : service.agent)
     readonly property string current: {
       for (var i = 0; i < choices.length; i++)
         if (choices[i].current) return choices[i].custom ? "custom" : choices[i].id
       return ""
     }
     readonly property string customText: !service ? "" : forReview ? Model.reviewCustom(service.review)
-      : Model.customCommand(service.agent)
+      : Model.customCommand(forUpkeep ? service.upkeepAgent : service.agent)
     spacing: Style.space(4)
 
     Dropdown {
@@ -571,6 +572,7 @@ Panel {
         harness.customPicked = value === "custom"
         if (value !== "custom" && value !== harness.current) {
           if (harness.forReview) harness.service.setReviewer(value)
+          else if (harness.forUpkeep) harness.service.setUpkeepAgent(value)
           else harness.service.setAgent(value)
         }
         harnessList.value = Qt.binding(function() { return harness.customPicked ? "custom" : harness.current })
@@ -588,6 +590,7 @@ Panel {
       onEditingFinished: {
         if (text.trim() === "" || text === harness.customText) return
         if (harness.forReview) harness.service.setCustomReviewer(text)
+        else if (harness.forUpkeep) harness.service.setUpkeepCustomAgent(text)
         else harness.service.setCustomAgent(text)
       }
     }
@@ -612,7 +615,9 @@ Panel {
     property var service: null
     property var owner: null
     property bool forReview: false
-    readonly property var role: tuning.service ? Model.tuningOf(tuning.service.agent, tuning.service.review, forReview) : null
+    property bool forUpkeep: false  // the upkeep agent's, saved through `upkeep agent`
+    readonly property var role: tuning.service ? Model.tuningOf(forUpkeep ? tuning.service.upkeepAgent : tuning.service.agent,
+      tuning.service.review, forReview) : null
     readonly property var held: role && role.preset !== "" ? tuning.service.listings[role.preset] : undefined
     readonly property var listing: typeof held === "object" && held !== null ? held : null
     readonly property string model: role ? role.model : ""
@@ -622,12 +627,15 @@ Panel {
     spacing: Style.space(6)
 
     function pick(flag, value, current) {
-      if (value !== (current || Model.DEFAULT)) tuning.service.setTuning(forReview, flag, value)
+      if (value === (current || Model.DEFAULT)) return
+      if (forUpkeep) tuning.service.setUpkeepTuning(flag, value)
+      else tuning.service.setTuning(forReview, flag, value)
     }
 
     function fieldLabel(label, flag) {
-      return tuning.service && tuning.service.agentSaveText(tuning.forReview, flag) !== ""
-        ? label + " · Saving…" : label
+      var saving = !tuning.service ? "" : forUpkeep ? tuning.service.upkeepAgentSaveText(flag)
+        : tuning.service.agentSaveText(tuning.forReview, flag)
+      return saving !== "" ? label + " · Saving…" : label
     }
 
     Text {
@@ -819,14 +827,17 @@ Panel {
     property string front: "forks"  // the tab of the front: "forks" | "upkeep"
     property bool offOpen: false  // the fold of the rows that are off
     property string tab: "sync"
-    readonly property bool roleTab: tab === "agent" || tab === "review"
+    // What the back shows: the fork settings' tab, or the one upkeep page.
+    readonly property string section: view.front === "forks" ? tab : "upkeep"
+    readonly property bool roleTab: section === "agent" || section === "review"
     readonly property bool rolesReady: forks.choosing === "" && forks.status === "ok"
       && forks.enabledCount > 0 && forks.agent !== null
-      && (tab !== "review" || forks.review !== null)
+      && (section !== "review" || forks.review !== null)
 
     function show() {
       backFlick.contentY = 0
       flipped = true
+      if (view.front === "upkeep") forks.showUpkeepSettings()
     }
 
     // A tab of the front, one strip open at a time across both; the Upkeep tab reads its repos when first shown.
@@ -1126,7 +1137,7 @@ Panel {
 
             PanelHero {
               width: parent.width
-              title: "Settings"
+              title: view.front === "upkeep" ? "Upkeep settings" : "Fork settings"
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconComponent: Component {
@@ -1143,7 +1154,7 @@ Panel {
               trailingControl: Component {
                 PanelActionButton {
                   iconText: "󰅖"
-                  tooltipText: "Back to the forks"
+                  tooltipText: view.front === "upkeep" ? "Back to the repos" : "Back to the forks"
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   onClicked: view.flipped = false
@@ -1153,6 +1164,7 @@ Panel {
 
             // The settings of all forks, in tabs.
             ButtonGroup {
+              visible: view.front === "forks"
               options: [
                 { value: "sync", label: "Sync" },
                 { value: "agent", label: "Agent" },
@@ -1176,12 +1188,12 @@ Panel {
               textFormat: Text.PlainText
               readonly property bool failed: view.roleTab && forks.choosing === ""
                 && (forks.unreachable || (!view.rolesReady && forks.error !== ""))
-              visible: text !== ""
+              visible: view.front === "forks" && text !== ""
               width: parent.width
               text: {
                 if (failed) return forks.unreachable ? "Can't reach " + forks.runnerName + "." : forks.error
-                if (view.roleTab && view.rolesReady) return forks.agentSaveText(view.tab === "review", "")
-                return Model.settingsPlaceholder(view.tab, forks.choosing, forks.runnerName, forks.status,
+                if (view.roleTab && view.rolesReady) return forks.agentSaveText(view.section === "review", "")
+                return Model.settingsPlaceholder(view.section, forks.choosing, forks.runnerName, forks.status,
                   forks.loading, forks.enabledCount, view.rolesReady, forks.message)
               }
               color: failed ? root.urgent : root.dim
@@ -1193,7 +1205,7 @@ Panel {
             // What the forks get is for all of them, so it can be chosen before the first is switched on.
             Column {
               id: switchesSide
-              visible: view.tab === "sync" && forks.status === "ok" && forks.settings !== null
+              visible: view.section === "sync" && forks.status === "ok" && forks.settings !== null
               width: parent.width
               spacing: Style.space(10)
 
@@ -1225,7 +1237,7 @@ Panel {
 
             Column {
               id: syncTab
-              visible: view.tab === "sync" && forks.status === "ok" && forks.enabledCount > 0
+              visible: view.section === "sync" && forks.status === "ok" && forks.enabledCount > 0
               width: parent.width
               spacing: Style.space(10)
 
@@ -1345,7 +1357,7 @@ Panel {
 
             Column {
               id: agentSection
-              visible: view.tab === "agent" && view.rolesReady
+              visible: view.section === "agent" && view.rolesReady
               width: parent.width
               spacing: Style.space(6)
 
@@ -1416,7 +1428,7 @@ Panel {
 
             Column {
               id: reviewTab
-              visible: view.tab === "review" && view.rolesReady
+              visible: view.section === "review" && view.rolesReady
               width: parent.width
               spacing: Style.space(6)
 
@@ -1485,7 +1497,7 @@ Panel {
 
             Column {
               id: machineSection
-              visible: view.tab === "machines"
+              visible: view.section === "machines"
               width: parent.width
               spacing: Style.space(6)
 
@@ -1687,6 +1699,114 @@ Panel {
                   width: othersSection.width
                   text: forks.otherNote
                   color: forks.otherFailed ? root.urgent : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+              }
+            }
+
+            Column {
+              id: upkeepSettings
+              visible: view.section === "upkeep"
+              width: parent.width
+              spacing: Style.space(10)
+
+              Text {
+                textFormat: Text.PlainText
+                visible: !forks.upkeepSettingsReady
+                width: upkeepSettings.width
+                text: forks.upkeepError !== "" ? forks.upkeepError : "Reading your repos…"
+                color: forks.upkeepError !== "" ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Column {
+                visible: forks.upkeepSettingsReady
+                width: upkeepSettings.width
+                spacing: Style.space(10)
+
+                PanelSectionHeader {
+                  width: upkeepSettings.width
+                  text: "Schedule"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Flow {
+                  width: upkeepSettings.width
+                  spacing: Style.space(6)
+
+                  Repeater {
+                    model: Model.WEEKDAYS
+
+                    Button {
+                      required property string modelData
+                      text: Model.weekdayLabel(modelData).slice(0, 3)
+                      selected: forks.upkeepSchedule.weekdays.indexOf(modelData) >= 0
+                      bordered: true
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      fontSize: Style.font.caption
+                      focusable: false
+                      onClicked: forks.setUpkeepWeekdays(Model.toggledWeekdays(forks.upkeepSchedule.weekdays, modelData))
+                    }
+                  }
+                }
+
+                Dropdown {
+                  id: upkeepHour
+                  width: upkeepSettings.width
+                  label: "Hour on the runner"
+                  fontFamily: root.fontFamily
+                  value: String(forks.upkeepSchedule.hour)
+                  options: Model.hourOptions()
+                  onChanged: function(value) {
+                    if (value !== String(forks.upkeepSchedule.hour)) forks.setUpkeepHour(value)
+                    upkeepHour.value = Qt.binding(function() { return String(forks.upkeepSchedule.hour) })
+                  }
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  visible: forks.upkeepScheduleNote !== ""
+                  width: upkeepSettings.width
+                  text: forks.upkeepScheduleNote
+                  color: forks.upkeepScheduleFailed ? root.urgent : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+
+                PanelSectionHeader {
+                  width: upkeepSettings.width
+                  text: "Agent"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                }
+
+                Harness {
+                  service: forks
+                  owner: root
+                  forUpkeep: true
+                  width: upkeepSettings.width
+                }
+
+                Tuning {
+                  service: forks
+                  owner: root
+                  forUpkeep: true
+                  width: upkeepSettings.width
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  visible: text !== ""
+                  width: upkeepSettings.width
+                  text: forks.upkeepAgentSaveText("") === "" ? forks.upkeepAgentNote : ""
+                  color: forks.upkeepAgentFailed ? root.urgent : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                   wrapMode: Text.WordWrap
