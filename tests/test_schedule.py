@@ -227,6 +227,30 @@ class Schedule(SyncCase):
         self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
         self.assertEqual(sorted(p.name for p in (self.copy / "engine").glob("*.py")), sorted(p.name for p in (ROOT / "engine").glob("*.py")))
 
+    def test_overlapping_installs_of_the_copy_take_turns_and_leave_one_clean_copy(self):
+        results, errors = [], []
+        start = threading.Barrier(6)
+
+        def install():
+            start.wait()
+            try:
+                results.append(schedule.install_copy())
+            except Exception as error:  # noqa: BLE001 - the test reports whatever one of them raised
+                errors.append(repr(error))
+
+        threads = [threading.Thread(target=install) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(results.count(True), 1, results)
+        self.assertEqual(sorted(p.name for p in self.copy.parent.iterdir()), ["omaintain"])
+        self.assertTrue(os.access(self.copy / "omaintain", os.X_OK))
+        self.assertEqual((self.copy / "VERSION").read_text(), (ROOT / "VERSION").read_text())
+        self.assertTrue(os.access(self.copy, os.R_OK | os.X_OK))
+        self.assertEqual(self.copy.stat().st_mode & 0o777, 0o755)
+
     def test_switching_a_second_fork_on_leaves_the_schedule_as_it_is(self):
         self.main("enable", "me/app")
         stamp = (self.units / TIMER).stat().st_mtime_ns
