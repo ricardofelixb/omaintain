@@ -233,7 +233,7 @@ def set_conventions(on: bool) -> None:
 
 def review() -> Dict[str, Any]:
     """The review of the agent's merge, for all forks: {"enabled", "agent"}, the default for each the config lacks or
-    holds wrong; "agent" {} is the resolver's. A "rounds" from when the loop had a cap is left unread."""
+    holds wrong; "agent" {} is the resolver's. A "rounds" from when the cap was a setting is left unread."""
     held = load().get("review")
     held = held if isinstance(held, dict) else {}
     return {"enabled": held.get("enabled") is not False, "agent": choice_of(held.get("agent"))}

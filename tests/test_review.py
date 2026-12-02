@@ -93,8 +93,8 @@ class Step(unittest.TestCase):
             state, actions = review.step(state, seen(head=state["reviewed"], verdict=f"VERDICT: findings\n{round_}. put back X"), T0 + round_)
             self.assertEqual((state["phase"], state["round"], todo(actions)), ("resolving", round_ + 1, ["start-resolver"]))
         self.assertEqual(review.LAUNCHES, 20)
-        state = self.resolved(state, PUSH1, T0 + 30)
-        done, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: findings\n20. put back Y"), T0 + 30)
+        state = self.resolved(state, PUSH2, T0 + 30)  # round 19 pushed PUSH1
+        done, actions = review.step(state, seen(head=PUSH2, verdict="VERDICT: findings\n20. put back Y"), T0 + 30)
         self.assertEqual((done["phase"], done["reason"], done["findings"], todo(actions)), ("needs-you", "limit", "20. put back Y", ["comment"]))
         self.assertEqual(review.words(done), "still going after 20 rounds")
         self.assertIn("20. put back Y", review.needs_text(done))

@@ -1,5 +1,5 @@
 """The review loop: after the resolver pushes its merge, a second agent reviews it; its findings go back to the
-resolver until the review is clean, however many rounds that takes, or something fails and needs the user. `step` is
+resolver until the review is clean, the resolver's 20 starts run out, or something fails and needs the user. `step` is
 the state machine, pure; `advance` gathers what it needs, under a lock per fork, and does what it says."""
 
 import contextlib
@@ -18,6 +18,7 @@ BRANCH = "sync/upstream"
 CLAIM_WAIT = 6 * 3600  # seconds a run has before it needs the user; sync.CLAIM_WAIT, which imports this module
 WAKE_WAIT = 600  # seconds an exit wake waits for the step that holds the loop's lock
 FINDINGS_MAX = 8000  # characters of findings kept
+LAUNCHES = 20  # resolver runs a loop gets, a run started again included, before it needs the user
 VERDICT = re.compile(r"^\W*VERDICT:\s*(clean|findings)\b", re.IGNORECASE)
 FINDINGS = "\n\n# Review findings (round "
 FIX = (
@@ -36,7 +37,8 @@ CONVENTIONS = (
 )
 WARNING = "the review of the agent's merge needs you: "
 REASONS = {
-    "cap": "the reviewer still had findings",  # a loop from when the rounds had a cap
+    "limit": f"still going after {LAUNCHES} rounds",
+    "cap": "the reviewer still had findings",  # a loop from when the rounds were a setting
     "no-verdict": "the reviewer gave no verdict",
     "failed": "the agent failed or never started",
     "no-push": "the agent stopped without pushing",  # a loop from when a run that ended well could stop it
@@ -128,8 +130,15 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         undo = [{"do": "draft-pr"}] if drafting else []
         return state, undo + [{"do": "comment", "text": needs_text(state), "key": "told"}]
 
+    def resolver() -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        launched = state.get("launches", state["round"])  # a loop saved before the count: its rounds
+        if launched >= LAUNCHES:
+            return needs_you("limit")
+        state.update(launches=launched + 1, run=run("resolver", now))
+        return state, [{"do": "start-resolver"}]
+
     if phase == "claimed":
-        state.update(phase="resolving", round=1, base=state["claim"], run=run("resolver", now))
+        state.update(phase="resolving", round=1, base=state["claim"], launches=1, run=run("resolver", now))
         return state, [{"do": "start-resolver"}]
     if phase == "needs-you" and (state.get("drafting") or state.get("told") is False):
         actions = [{"do": "draft-pr"}] if state.get("drafting") else []
@@ -156,8 +165,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         if seen.get("code") != 0:  # it crashed or never started, whatever it pushed first: a failure for the user
             return needs_you("failed")
         if head == state["base"] and not answered:
-            state.update(again=True, run=run("resolver", now))  # it ended well, with nothing to review: once more
-            return state, [{"do": "start-resolver"}]
+            state["again"] = True  # it ended well, with nothing to review: once more
+            return resolver()
         state.pop("again", None)
         state.update(phase="reviewing", reviewed=head, answer=reply[:FINDINGS_MAX], run=run("reviewer", now))
         return state, [{"do": "start-reviewer"}]
@@ -170,8 +179,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
     if kind is None:
         return needs_you("no-verdict")
     state["findings"] = findings
-    state.update(phase="resolving", round=state["round"] + 1, base=head, run=run("resolver", now))
-    return state, [{"do": "start-resolver"}]
+    state.update(phase="resolving", round=state["round"] + 1, base=head)
+    return resolver()
 
 
 def settled(state: Dict[str, Any], head: Optional[str], needs_you: Callable[..., Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
