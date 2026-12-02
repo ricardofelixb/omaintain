@@ -281,6 +281,13 @@ class TimedOut(ChecksCase):
             self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
         self.assertEqual(self.status_fork()["check"]["timedOut"], True)
 
+    def test_a_check_that_exits_124_itself_failed_but_did_not_time_out(self):
+        config.set_check_command("me/app", "exit 124")
+        self.open_sync_pr()
+        self.finish()
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
+        self.assertEqual((self.status_fork()["check"]["state"], self.status_fork()["check"]["timedOut"]), ("failed", False))
+
     def test_a_check_found_dead_without_an_exit_code_runs_again_however_late(self):
         gone = subprocess.Popen(["true"])
         gone.wait()  # the runner went down a minute in, and the engine looks hours later
