@@ -513,7 +513,7 @@ def upkeep_step(slug: str) -> int:
     try:
         upkeep.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
     except (OSError, ValueError, config.ConfigError) as error:
-        print(f"WARN {github.redact(slug)}: upkeep: {github.redact(str(error))}", flush=True)
+        print(f"WARN {github.redact(slug)}: upkeep: {github.redact(str(error))}", flush=True, file=sys.stderr)  # where the run's log takes it from
         return 1
     return 0
 
@@ -555,7 +555,7 @@ def step(slug: str) -> int:
         if not config.anything_on():
             sweep(wait=True)  # what a run that outlived its fork's switch left goes at its exit, and the timer with the last of it
     except (OSError, ValueError, config.ConfigError) as error:
-        print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True)
+        print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True, file=sys.stderr)  # where the run's log takes it from
         return 1
     return 0
 

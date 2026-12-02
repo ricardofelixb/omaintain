@@ -831,6 +831,14 @@ class Status(Remote):
             self.assertEqual(entry.main(["--here", "upkeep", "step", SLUG]), 0)
         self.assertEqual(upkeep.load(SLUG)["phase"], "nothing")
 
+    def test_the_step_commands_warning_goes_to_stderr_where_the_runs_log_takes_it_from(self):
+        entry, out, err = self.entry(), io.StringIO(), io.StringIO()
+        with mock.patch.object(upkeep, "advance", side_effect=config.ConfigError("upkeep settings are broken")), \
+                redirect_stdout(out), redirect_stderr(err):  # fmt: skip
+            self.assertEqual(entry.main(["--here", "upkeep", "step", SLUG]), 1)
+        self.assertIn("upkeep settings are broken", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

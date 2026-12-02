@@ -285,6 +285,9 @@ class Loop(Remote):
             state = self.advance()
         self.assertEqual(state["phase"], "implementing")
         self.assertNotIn("under review", Path(state["log"]).read_text())
+        with mock.patch.object(review, "agent_slot", return_value=slot):
+            self.advance()
+        self.assertEqual(Path(state["log"]).read_text().count("waiting for the agent"), 1)  # said once, with why
         self.assertEqual(self.advance()["phase"], "reviewing")  # the next tick has the slot
 
     def test_a_later_verdicts_findings_replace_the_earlier_ones_in_the_prompt_and_the_state(self):

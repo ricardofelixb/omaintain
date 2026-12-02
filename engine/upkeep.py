@@ -918,6 +918,8 @@ def advance(
         before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
+                if "waiting for the agent" not in review.tail(log, 200):  # said once, not at each tick
+                    agents.note(log, "[engine] waiting for the agent: the machine's one agent slot is taken")
                 say("upkeep: waiting for the agent")
                 return state
             if before:
