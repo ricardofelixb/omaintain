@@ -265,16 +265,26 @@ class TimedOut(ChecksCase):
         self.assertEqual((self.posted(head), len(self.children)), (["pending", "failure"], 1))
 
 
-    def test_a_check_is_stopped_at_its_deadline_whenever_the_engine_looks_next(self):
+    def test_a_check_at_its_deadline_ends_as_timed_out_without_the_engine(self):
         config.set_check_command("me/app", "sleep 3")  # it would pass, after the limit
         with mock.patch.object(checks, "LIMIT", 1):
             head, began = self.open_sync_pr(), time.monotonic()
             self.children[0].wait(10)  # no run looks at it meanwhile
             self.assertLess(time.monotonic() - began, 2.5)
+            # its record is whole before any run looks: failed, its log saying why, its checkout gone
+            self.assertEqual(self.held(head, ".done").read_text(), "124\n")
+            self.assertFalse(self.held(head, ".run").exists())
+            self.assertRegex(self.held(head, ".log").read_text(), r"\ntimed out after \d+ min: stopped\n$")
             self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
-        self.assertFalse(self.held(head, ".run").exists())
-        self.assertRegex(self.held(head, ".log").read_text(), r"\ntimed out after \d+ min: stopped\n$")
         self.assertEqual(self.status_fork()["check"]["timedOut"], True)
+
+    def test_a_check_found_dead_without_an_exit_code_runs_again_however_late(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()  # the runner went down a minute in, and the engine looks hours later
+        done, log = self.held("a" * 40, ".done"), self.held("a" * 40, ".log")
+        checks.save("me/app", {"pid": gone.pid, "sha": "a" * 40, "command": "true", "done": str(done), "log": str(log), "at": 0})
+        self.assertEqual(checks.state("me/app", "a" * 40, "true"), "")
+        self.assertFalse(done.exists())
 
     def test_what_a_check_started_outside_its_group_is_stopped_at_its_deadline_too(self):
         started = self.base / "started"
