@@ -200,7 +200,8 @@ ENDS = ("tool result", "tool", "thinking", "user", "session", "=====")  # what c
 
 def last_words(log: str) -> str:
     """What the harness itself said last in a run's log: in Claude Code's rendered events, its text and final result
-    after its last tool call, thought or tool result; in a plain harness's output, the last line."""
+    after its last tool call, thought or tool result, each block a marked line at the margin (runlog.py indents what is under
+    it, so a quoted mark is no block); in a plain harness's output, the last line."""
     blocks: List[List[str]] = []  # [kind, text]: a marked line with the lines under it
     for line in log.splitlines():
         found = MARK.match(line)
