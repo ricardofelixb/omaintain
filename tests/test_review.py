@@ -141,7 +141,7 @@ class Step(unittest.TestCase):
                      seen(head=PUSH1, reply="x" * review.FINDINGS_MAX + "\nBLOCKED: requires human decision")):  # fmt: skip
             done, actions = review.step(state, said, T0 + 3 * HOUR)
             self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
-        self.assertEqual(review.words(done), "the agent stopped without pushing")
+        self.assertEqual(review.words(done), "the agent stopped without pushing: BLOCKED: requires human decision")  # read past what the reviewer gets
 
     def test_a_run_that_overruns_needs_the_user_and_is_left_running(self):
         state = self.claimed()

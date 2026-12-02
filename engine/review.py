@@ -150,13 +150,13 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
     if not head:  # GitHub can't say: the next step looks again
         return state, [{"do": "none"}]
     if phase == "resolving":
-        reply = (seen.get("reply") or "").strip()[:FINDINGS_MAX]
-        said = blocked(seen.get("log") or "") or blocked(reply)
-        # a later round answers findings: an answer without a push, from a run that ended well, goes to the reviewer
-        answered = state["round"] > 1 and seen.get("code") == 0 and not said
+        reply = (seen.get("reply") or "").strip()
+        said = blocked(seen.get("log") or "") or blocked(reply)  # all of the reply: the reviewer gets less of it
+        # a later round answers findings: a reply without a push, from a run that ended well, goes to the reviewer
+        answered = state["round"] > 1 and seen.get("code") == 0 and bool(reply) and not said
         if head == state["base"] and not answered:
             return needs_you("no-push", said)
-        state.update(phase="reviewing", reviewed=head, answer=reply, run=run("reviewer", now))
+        state.update(phase="reviewing", reviewed=head, answer=reply[:FINDINGS_MAX], run=run("reviewer", now))
         return state, [{"do": "start-reviewer"}]
     if head != state["reviewed"]:
         return needs_you("moved")

@@ -158,7 +158,7 @@ clean verdict on the exact head reviewed lets the engine mark the PR ready, and 
 clean comment carries the claim and the head it approves, so no machine merges a later push, and a later claim's
 PR that you mark ready isn't held by it; the claimer puts such a PR back to
 draft. After the last round with findings, a reviewer with no verdict, an agent that stopped without pushing (in a
-later round, one that said `BLOCKED:` or failed), a push
+later round, one that said `BLOCKED:`, failed or wrote no reply), a push
 during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, and only once it is one
 are the findings commented on it and the fork needs you (kind
 `review`): finish by hand and mark the PR ready, or wait for upstream's next news. Each run's exit wakes the loop's next
