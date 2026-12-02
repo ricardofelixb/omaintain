@@ -1,0 +1,477 @@
+"""The CI phase of an upkeep PR: judged each timer run and at each CI agent's exit, failing checks fixed by the agent
+within MAX_LAUNCHES starts, a green PR squash-merged, and what the run left released or swept. The loop runs on a temp
+git repo as the remote, the same harness as test_upkeep_run, with ci.judge, gh and the agents stubbed."""
+
+# pyright: basic
+
+import datetime
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import agents, ci, config, review, schedule, upkeep
+from support import ROOT
+from test_upkeep_run import SLUG, T0, Remote
+
+LATER = T0 + datetime.timedelta(minutes=30)
+LIMIT = "still going after 20 rounds"
+LOG = "FAIL test_a\nAssertionError: 1 != 2\n"
+
+
+class Ci(Remote):
+    """A loop whose clean review opened a ready PR, with merge on; ci.judge, `gh pr view|checks|merge` and `gh run` stubbed."""
+
+    def setUp(self):
+        super().setUp()
+        config.set_upkeep_merge(SLUG, True)
+        self.verdict, self.failed, self.pr_state, self.pr_head, self.required = "pending", [], "OPEN", None, set()
+        self.checks = [{"name": "test", "link": f"https://github.com/{SLUG}/actions/runs/77/job/5", "bucket": "fail"}]
+        self.logs, self.merge_answer, self.judged, self.clock, self.after_merge = {"77": LOG}, (0, ""), [], LATER, None
+        for target, name, stand_in in (
+            (ci, "judge", self.judge),
+            (ci, "required_checks", lambda slug, base: self.required),
+        ):
+            patch = mock.patch.object(target, name, stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def judge(self, slug, sha, first_seen, required_only=False, **more):
+        self.judged.append((slug, sha, required_only))
+        return self.verdict, list(self.failed)
+
+    def head(self):
+        return self.pr_head or self.git(self.remote, "rev-parse", upkeep.load(SLUG)["branch"])
+
+    def gh(self, slug, *args, json_out=False):
+        key = args[:2]
+        if key == ("pr", "view"):
+            self.gh_calls.append((slug, args, None))
+            return 0, json.dumps({"state": self.pr_state, "headRefOid": self.head()})
+        if key == ("pr", "checks"):
+            self.gh_calls.append((slug, args, None))
+            return 1, json.dumps(self.checks)  # gh exits non-zero while a check fails
+        if key == ("run", "view"):
+            self.gh_calls.append((slug, args, None))
+            return 0, self.logs.get(args[2], "")
+        if key == ("pr", "merge"):
+            self.gh_calls.append((slug, args, None))
+            self.pr_head = self.after_merge or self.pr_head
+            return self.merge_answer
+        if key == ("run", "rerun"):
+            self.gh_calls.append((slug, args, None))
+            return 0, ""
+        return super().gh(slug, *args, json_out=json_out)
+
+    def calls(self, *key):
+        return [args for _, args, _ in self.gh_calls if args[: len(key)] == key]
+
+    def tick(self):
+        """One step of the repo at a clock an hour on from the last: the timer's judgment, or an agent's exit."""
+        self.clock += datetime.timedelta(hours=1)
+        return upkeep.advance(SLUG, self.say, clock=lambda: self.clock)
+
+    def agent_ends(self, text="y = 2\n", **kwargs):
+        """The agent ends having left `text` in engine/a.py, none to leave nothing."""
+        self.finish(edit=False, **kwargs)
+        if text is not None:
+            (Path(upkeep.clone_path(SLUG)) / "engine/a.py").write_text(text)
+
+    def in_checks(self):
+        """A run from its start to its ready PR, waiting for checks."""
+        self.tend()
+        self.starts.clear()
+        self.agent_ends()
+        self.assertEqual(self.tick()["phase"], "reviewing")
+        self.review_ends("VERDICT: clean\n")
+        return self.tick()
+
+    def in_fixing(self, failed=("test",)):
+        self.in_checks()
+        self.verdict, self.failed = "failed", list(failed)
+        state = self.tick()
+        self.assertEqual(state["phase"], "fixing-ci")
+        return state
+
+    def prompt(self, index=-1):
+        text = self.starts[index][0][-1]
+        return Path(text.split("__ofm_prompt_0=")[1].split("; ")[0].strip("'")).read_text()
+
+
+class Phase(Ci):
+    def test_a_clean_review_with_merge_on_opens_a_ready_pr_and_waits_for_its_checks(self):
+        state = self.in_checks()
+        self.assertEqual((state["phase"], state["pr"]["number"], state["ci_launches"], state["ci"]), ("checks", 12, 0, {"failed": []}))
+        self.assertNotIn("--draft", self.calls("pr", "create")[0])
+        self.assertEqual(self.judged, [])
+        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
+
+    def test_pending_checks_wait(self):
+        self.in_checks()
+        state = self.tick()
+        self.assertEqual((state["phase"], state["reason"], self.calls("pr", "merge"), self.starts), ("checks", "", [], []))
+        self.assertEqual(self.judged, [(SLUG, self.head(), False)])  # an agent's PR: every check counts
+
+    def test_passed_checks_squash_merge_the_judged_head_and_the_loop_is_over(self):
+        self.in_checks()
+        self.verdict = "passed"
+        state = self.tick()
+        self.assertEqual(self.calls("pr", "merge"), [("pr", "merge", "12", "--squash", "--delete-branch", "--match-head-commit", self.head())])
+        self.assertEqual((state["phase"], state["pr"]["number"], state["reason"]), ("merged", 12, ""))
+        self.assertIn(f"upkeep {SLUG}: PR #12 merged", self.said)
+
+    def test_a_merged_loop_releases_its_clone_scratch_and_config_but_keeps_its_logs(self):
+        self.in_checks()
+        self.verdict = "passed"
+        self.tick()
+        for gone in (upkeep.clone_path(SLUG), upkeep.tmp_dir(SLUG), upkeep.named(SLUG, ".summary.md"), upkeep.trusted_config(SLUG)):
+            self.assertFalse(os.path.lexists(gone), gone)
+        names = os.listdir(upkeep.upkeep_dir())
+        self.assertIn("me-app.json", names)
+        self.assertTrue([name for name in names if name.endswith(".log")])
+
+    def test_the_timer_judges_a_loop_in_checks_before_it_starts_a_due_repo(self):
+        self.in_checks()
+        config.set_upkeep_enabled("me/beta", True)
+        self.verdict, self.said = "passed", []
+        self.tend(T0 + datetime.timedelta(hours=2))
+        self.assertEqual(upkeep.load(SLUG)["phase"], "merged")
+        self.assertEqual(upkeep.load("me/beta")["phase"], "implementing")
+        merged, started = f"upkeep {SLUG}: PR #12 merged", "upkeep me/beta: started on ."
+        self.assertLess(self.said.index(merged), self.said.index(started))
+
+    def test_a_loop_in_checks_is_not_started_again_when_the_next_slot_comes(self):
+        self.in_checks()
+        self.tend(T0 + datetime.timedelta(days=7))
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("checks", []))
+
+    def ends_by_hand(self, gone):
+        self.in_checks()
+        self.pr_state = gone
+        state = self.tick()
+        self.assertEqual(state["phase"], gone.lower())
+        self.assertEqual((self.judged, self.calls("pr", "merge"), os.path.lexists(upkeep.clone_path(SLUG))), ([], [], False))
+
+    def test_a_pr_closed_by_someone_else_ends_the_loop_without_a_judgment_or_a_merge(self):
+        self.ends_by_hand("CLOSED")
+
+    def test_a_pr_merged_by_someone_else_ends_the_loop_without_a_judgment_or_a_merge(self):
+        self.ends_by_hand("MERGED")
+
+    def test_missing_checks_need_you_with_the_forks_words(self):
+        self.in_checks()
+        self.verdict = "missing"
+        self.required = {"ci"}
+        state = self.tick()
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "PR #12: its required checks didn't all run"))
+        self.assertEqual((self.calls("pr", "merge"), os.path.isdir(upkeep.clone_path(SLUG))), ([], True))
+        self.verdict, self.required = "missing", set()
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "checks"})
+        self.assertEqual(self.tick()["reason"], "PR #12: no checks ran, though it has workflows")
+
+    def test_a_merge_github_refuses_needs_you_with_its_message_and_leaves_the_pr_open(self):
+        self.in_checks()
+        self.verdict = "passed"
+        self.merge_answer = (1, "Pull request #12 is not mergeable: the base branch policy prohibits the merge.\n")
+        state = self.tick()
+        self.assertEqual(state["phase"], "needs-you")
+        self.assertIn("base branch policy prohibits the merge", state["reason"])
+        self.assertEqual((self.calls("pr", "close"), os.path.isdir(upkeep.clone_path(SLUG))), ([], True))
+
+    def test_a_merge_refused_because_the_head_moved_is_judged_again_next_run(self):
+        self.in_checks()
+        self.verdict, self.merge_answer, self.after_merge = "passed", (1, "head branch was modified"), "e" * 40
+        state = self.tick()
+        self.assertEqual((state["phase"], state["reason"]), ("checks", ""))
+        self.pr_head = self.after_merge = None
+        self.assertEqual(self.tick()["phase"], "merged")
+
+    def test_a_draft_ends_the_loop_when_it_opens_and_its_checks_are_never_judged(self):
+        config.set_upkeep_merge(SLUG, False)
+        self.tend()
+        self.agent_ends()
+        self.tick()
+        self.review_ends("VERDICT: clean\n")
+        state = self.tick()
+        self.assertEqual((state["phase"], os.path.lexists(upkeep.clone_path(SLUG)), self.judged), ("draft", False, []))
+
+    def test_a_github_read_that_fails_waits_for_the_next_run_with_the_reason(self):
+        self.in_checks()
+        with mock.patch.object(ci, "judge", side_effect=ci.Failed("reading the check runs of abc failed (exit 1): HTTP 502")):
+            state = self.tick()
+        self.assertEqual(state["phase"], "checks")
+        self.assertIn("HTTP 502", state["reason"])
+        self.assertTrue(any(line.startswith("WARN ") and "HTTP 502" in line for line in self.said))
+        self.assertEqual(self.tick()["reason"], "")
+
+
+class Fixing(Ci):
+    def test_failed_checks_start_the_agent_in_the_clone_with_the_check_names_and_their_log_and_count_one_launch(self):
+        state = self.in_fixing()
+        self.assertEqual((state["ci_launches"], state["launches"], state["ci"]["failed"]), (1, 2, ["test"]))
+        (argv, kwargs), = self.starts
+        self.assertEqual(kwargs["cwd"], upkeep.clone_path(SLUG))
+        told = self.prompt()
+        self.assertTrue(told.startswith((ROOT / "prompts" / "upkeep-ci.md").read_text().rstrip()))
+        self.assertIn("test", told)
+        self.assertIn(LOG.strip(), told)
+        self.assertEqual(self.calls("run", "view"), [("run", "view", "77", "--log-failed")])
+        self.assertRegex(state["log"], r"\.ci-\d{8}-\d{6}\.log\Z")
+        self.assertIn(f"upkeep {SLUG}: the CI agent fixes failed checks (test)", self.said)
+
+    def test_the_log_is_the_tail_of_each_failed_run_capped_in_all(self):
+        self.checks.append({"name": "lint", "link": f"https://github.com/{SLUG}/actions/runs/78/job/6", "bucket": "fail"})
+        self.logs = {"77": "a" * 30000 + "END77", "78": "b" * 30000 + "END78"}
+        state = self.in_fixing(("test", "lint"))
+        self.assertLessEqual(len(state["ci"]["log"]), review.FINDINGS_MAX)
+        self.assertIn("END77", state["ci"]["log"])
+        self.assertIn("END78", state["ci"]["log"])
+        self.assertEqual(len(self.calls("run", "view")), 2)
+
+    def test_the_agents_fix_is_committed_and_pushed_plainly_to_the_prs_branch_and_the_loop_waits_for_checks_again(self):
+        state = self.in_fixing()
+        before = self.git(self.remote, "rev-parse", state["branch"])
+        self.agent_ends("fixed = 1\n", summary="Fix test_a.")
+        state = self.tick()
+        self.assertEqual((state["phase"], state["ci_launches"], state["pr"]["number"]), ("checks", 1, 12))
+        after = self.git(self.remote, "rev-parse", state["branch"])
+        self.assertNotEqual(after, before)
+        self.assertEqual(self.git(self.remote, "rev-list", "--count", f"{before}..{after}"), "1")
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Fix test_a.")
+        self.assertEqual(self.git(self.remote, "show", f"{state['branch']}:engine/a.py"), "fixed = 1")
+        self.assertEqual(self.git(upkeep.clone_path(SLUG), "status", "--porcelain"), "")
+        self.assertEqual(self.remote_branches(), ["main", state["branch"]])
+        self.assertEqual(state["pushed"]["sha"], after)
+
+    def test_a_fix_with_no_summary_is_committed_with_the_failed_names(self):
+        self.in_fixing()
+        self.agent_ends("fixed = 1\n", summary=None)
+        state = self.tick()
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Fix failing checks: test")
+
+    def test_failed_then_fixed_then_failed_again_then_fixed_and_green_merges_after_two_launches(self):
+        self.in_fixing()
+        self.agent_ends("fixed = 1\n")
+        self.assertEqual(self.tick()["phase"], "checks")
+        self.logs["77"] = "second failure\n"
+        state = self.tick()  # failed again
+        self.assertEqual((state["phase"], state["ci_launches"]), ("fixing-ci", 2))
+        self.assertIn("second failure", self.prompt())
+        self.assertNotIn(LOG.strip(), self.prompt())
+        self.agent_ends("fixed = 2\n")
+        self.assertEqual(self.tick()["phase"], "checks")
+        self.verdict, self.failed = "passed", []
+        state = self.tick()
+        self.assertEqual((state["phase"], state["ci_launches"], len(self.calls("pr", "merge"))), ("merged", 2, 1))
+        self.assertEqual(self.git(self.remote, "show", f"{state['branch']}:engine/a.py"), "fixed = 2")
+
+    def test_the_21st_fix_start_is_refused_and_the_repo_needs_you_with_the_failed_checks_and_the_pr_open(self):
+        self.in_checks()
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "ci_launches": 20})
+        self.verdict, self.failed = "failed", ["test"]
+        state = self.tick()
+        self.assertEqual((state["phase"], state["reason"], state["ci_launches"], self.starts), ("needs-you", LIMIT, 20, []))
+        self.assertEqual(state["ci"]["failed"], ["test"])
+        self.assertIn(LOG.strip(), state["ci"]["log"])
+        self.assertEqual((self.calls("pr", "merge"), self.calls("pr", "close"), os.path.isdir(upkeep.clone_path(SLUG))), ([], [], True))
+        self.assertEqual(state["pr"]["number"], 12)
+        self.assertIn(f"WARN upkeep {SLUG}: needs you: {LIMIT}", self.said)
+
+    def test_the_20th_start_is_allowed_and_the_reviews_launches_are_counted_apart(self):
+        self.in_checks()
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "ci_launches": 19, "launches": 20})
+        self.verdict, self.failed = "failed", ["test"]
+        state = self.tick()
+        self.assertEqual((state["phase"], state["ci_launches"], state["launches"]), ("fixing-ci", 20, 20))
+
+    def test_a_fix_that_changed_nothing_reruns_the_failed_jobs_without_counting_a_launch(self):
+        self.in_fixing()
+        self.agent_ends(None, summary="The failure is a flaky network call.")
+        state = self.tick()
+        self.assertEqual(self.calls("run", "rerun"), [("run", "rerun", "77", "--failed")])
+        self.assertEqual((state["phase"], state["ci_launches"], len(self.starts)), ("checks", 1, 1))
+        self.assertEqual(self.remote_branches(), ["main", state["branch"]])
+        state = self.tick()  # a real failure goes back to the agent, and that start counts
+        self.assertEqual((state["phase"], state["ci_launches"], len(self.starts)), ("fixing-ci", 2, 2))
+
+    def test_a_crashed_ci_agent_needs_you_with_the_tail_of_its_log_and_pushes_nothing(self):
+        state = self.in_fixing()
+        before = self.git(self.remote, "rev-parse", state["branch"])
+        self.agent_ends("fixed = 1\n", code=1, log="working\nError: usage limit reached\n")
+        state = self.tick()
+        self.assertEqual(state["phase"], "needs-you")
+        self.assertIn("usage limit reached", state["reason"])
+        self.assertIn("1", state["reason"])
+        self.assertEqual((self.git(self.remote, "rev-parse", state["branch"]), self.calls("pr", "merge")), (before, []))
+        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
+
+    def test_a_ci_agent_still_running_changes_nothing_and_its_exit_is_what_steps_the_loop(self):
+        self.in_fixing()
+        held = upkeep.load(SLUG)
+        self.assertEqual(self.tick(), held)
+        self.assertEqual(len(self.starts), 1)
+
+    def test_the_ci_agent_holds_the_one_agent_slot_while_it_runs(self):
+        self.in_fixing()
+        config.set_upkeep_enabled("me/beta", True)
+        self.said = []
+        self.tend(T0 + datetime.timedelta(hours=5))
+        self.assertIsNone(upkeep.load("me/beta"))
+        self.assertIn("upkeep: waiting for the agent", self.said)
+
+    def test_the_ci_prompt_is_the_unattended_rules_with_no_round_vocabulary(self):
+        told = (ROOT / "prompts" / "upkeep-ci.md").read_text()
+        self.assertNotRegex(told, r"(?i)\brounds?\b")
+        for rule in ("nobody", "$omaintain_summary", "$tmpdir", "no commit", "no behavior change", "checks"):
+            self.assertIn(rule, told.lower())
+
+
+class Off(Ci):
+    def test_switched_off_while_waiting_for_checks_ends_the_loop_leaves_the_pr_and_releases_the_clone(self):
+        self.in_checks()
+        config.set_upkeep_enabled(SLUG, False)
+        self.verdict = "passed"
+        state = self.tick()
+        self.assertEqual(state["phase"], "nothing")
+        self.assertIn("switched off", state["reason"])
+        self.assertEqual((self.calls("pr", "merge"), self.calls("pr", "close"), self.judged), ([], [], []))
+        self.assertEqual(state["pr"]["number"], 12)
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))
+
+    def test_the_timer_ends_the_loop_of_a_repo_switched_off_too(self):
+        self.in_checks()
+        config.set_upkeep_enabled(SLUG, False)
+        self.tend(T0 + datetime.timedelta(hours=2))
+        self.assertEqual(upkeep.load(SLUG)["phase"], "nothing")
+
+    def test_switched_off_while_the_ci_agent_runs_leaves_it_running_and_its_exit_ends_the_loop_without_a_push(self):
+        state = self.in_fixing()
+        before = self.git(self.remote, "rev-parse", state["branch"])
+        config.set_upkeep_enabled(SLUG, False)
+        self.assertEqual(self.tick()["phase"], "fixing-ci")  # not killed
+        self.agent_ends("fixed = 1\n")
+        state = self.tick()
+        self.assertEqual((state["phase"], self.git(self.remote, "rev-parse", state["branch"])), ("nothing", before))
+        self.assertFalse(os.path.lexists(upkeep.clone_path(SLUG)))
+
+    def test_merge_switched_off_while_waiting_stops_the_loop_instead_of_merging(self):
+        self.in_checks()
+        config.set_upkeep_merge(SLUG, False)
+        self.verdict = "passed"
+        state = self.tick()
+        self.assertEqual((state["phase"], self.calls("pr", "merge")), ("nothing", []))
+        self.assertIn("merge", state["reason"])
+
+
+class Sweep(Remote):
+    OLD = 8 * 24 * 3600
+
+    def put(self, name, text="x", age=0, slug="me-app"):
+        path = Path(upkeep.upkeep_dir()) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if text is None:
+            path.mkdir()
+        else:
+            path.write_text(text)
+        stamp = T0.timestamp() - age
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def make(self, phase="merged", at=T0, clone=True, key="me-app"):
+        self.put(f"{key}.json", json.dumps({"phase": phase, "at": at.isoformat(), "pr": {"number": 12}, "reason": ""}))
+        self.put(f"{key}.lock", "")
+        self.put(f"{key}.summary.md", "s")
+        self.put(f"{key}.gitconfig", "c")
+        self.put(f"{key}.implement-20261203-030400.log", "log")
+        self.put(f"{key}.implement-20261203-030400.done", "0\n")
+        self.put(f"{key}.verdict-20261203-031000.md", "VERDICT: clean")
+        self.put(f".tmp-{key}/prompt.md", "p")
+        if clone:
+            self.put(f"{key}/.git/HEAD", "ref")
+
+    def names(self):
+        return sorted(os.listdir(upkeep.upkeep_dir()))
+
+    def test_everything_of_a_repo_switched_off_with_no_active_loop_goes(self):
+        self.make()
+        config.set_upkeep_enabled(SLUG, False)
+        upkeep.sweep(T0)
+        self.assertEqual(self.names(), [])
+
+    def test_the_files_of_a_repo_switched_on_stay_while_they_are_young(self):
+        self.make()
+        before = self.names()
+        upkeep.sweep(T0)
+        self.assertEqual(self.names(), before)
+
+    def test_an_active_loop_of_a_repo_switched_off_is_not_swept(self):
+        for phase in ("checks", "fixing-ci", "implementing"):
+            self.make(phase=phase)
+            config.set_upkeep_enabled(SLUG, False)
+            before = self.names()
+            upkeep.sweep(T0)
+            self.assertEqual(self.names(), before, phase)
+
+    def test_a_needs_you_clone_older_than_7_days_goes_and_its_logs_and_state_stay(self):
+        self.make(phase="needs-you", at=T0 - datetime.timedelta(days=8))
+        upkeep.sweep(T0)
+        names = self.names()
+        self.assertNotIn("me-app", names)
+        self.assertNotIn(".tmp-me-app", names)
+        self.assertIn("me-app.json", names)
+        self.assertIn("me-app.implement-20261203-030400.log", names)
+
+    def test_a_needs_you_clone_younger_than_7_days_stays(self):
+        self.make(phase="needs-you", at=T0 - datetime.timedelta(days=6))
+        upkeep.sweep(T0)
+        self.assertIn("me-app", self.names())
+
+    def test_logs_verdicts_and_done_files_past_kept_go_and_younger_ones_stay(self):
+        self.make()
+        for name in ("me-app.implement-20261203-030400.log", "me-app.implement-20261203-030400.done", "me-app.verdict-20261203-031000.md"):
+            os.utime(Path(upkeep.upkeep_dir()) / name, (T0.timestamp() - agents.KEPT - 60,) * 2)
+        self.put("me-app.review-20261203-040000.log", "recent", age=3600)
+        upkeep.sweep(T0)
+        names = self.names()
+        self.assertNotIn("me-app.implement-20261203-030400.log", names)
+        self.assertNotIn("me-app.implement-20261203-030400.done", names)
+        self.assertNotIn("me-app.verdict-20261203-031000.md", names)
+        self.assertIn("me-app.review-20261203-040000.log", names)
+        self.assertIn("me-app.json", names)
+
+    def test_a_repo_whose_name_has_hyphens_is_matched_by_its_files(self):
+        config.set_upkeep_enabled("me/my-app", True)
+        self.make(key="me-my-app", phase="needs-you", at=T0 - datetime.timedelta(days=8))
+        self.make(key="me-app")
+        upkeep.sweep(T0)  # me/app is off: all its files go; me/my-app is on: only its old clone
+        names = self.names()
+        self.assertFalse([name for name in names if name.startswith("me-app")], names)
+        self.assertIn("me-my-app.json", names)
+        self.assertNotIn("me-my-app", names)
+
+    def test_an_unknown_file_in_the_folder_is_left_alone(self):
+        self.put("notes.txt")
+        config.set_upkeep_enabled(SLUG, False)
+        upkeep.sweep(T0)
+        self.assertEqual(self.names(), ["notes.txt"])
+
+    def test_the_timer_stays_while_the_sweep_has_files_of_a_repo_switched_off_to_remove(self):
+        self.make()
+        config.set_upkeep_enabled(SLUG, False)
+        self.assertEqual(config.upkeep_slugs(), [])
+        self.assertTrue(schedule.wanted())
+        upkeep.sweep(T0)
+        self.assertFalse(schedule.wanted())
+
+    def test_the_timer_does_not_stay_for_the_files_of_a_repo_that_is_on_alone(self):
+        config.set_upkeep_enabled(SLUG, True)
+        self.make()
+        self.assertEqual(schedule.wanted(), [SLUG])
+
+
+if __name__ == "__main__":
+    unittest.main()
