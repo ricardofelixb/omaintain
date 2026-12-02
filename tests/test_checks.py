@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -90,7 +91,7 @@ class Merging(ChecksCase):
         self.assertEqual(self.run_forks(), [])
         self.assertEqual((self.said, len(self.children), self.merges()), (["me/app: sync PR #1 waits for its checks"], 1, []))
         fork = self.status_fork()
-        self.assertEqual((fork["pr"]["checks"], fork["check"]), ("pending", {"sha": head, "state": "running", "log": str(self.held(head, ".log"))}))
+        self.assertEqual((fork["pr"]["checks"], fork["check"]), ("pending", {"sha": head, "state": "running", "log": str(self.held(head, ".log")), "timedOut": False}))
         self.assertEqual(self.posted(head), ["pending"])
         self.finish()
         fork = self.status_fork()
@@ -225,6 +226,32 @@ class Merging(ChecksCase):
         self.assertEqual(self.run_forks(), [])
         config.set_fork("me/app", "localChecks", False)
         self.assertEqual(len(self.run_forks()), 1)
+
+
+class TimedOut(ChecksCase):
+    def test_a_check_over_its_time_limit_is_stopped_with_all_it_started_and_fails(self):
+        started = self.base / "started"
+        config.set_check_command("me/app", f"sleep 300 & echo $! > {started}; wait")
+        head = self.open_sync_pr()
+        self.addCleanup(subprocess.run, ["pkill", "-KILL", "-g", str(self.children[0].pid)], check=False)  # when it fails
+        for _ in range(200):
+            if started.exists() and started.read_text().strip():
+                break
+            time.sleep(0.05)
+        sleeper = int(started.read_text())
+        with mock.patch.object(checks, "LIMIT", 0):
+            self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])
+        self.children[0].wait(10)  # the check's shell, and the sleep it started in the background
+        for _ in range(100):
+            if not Path(f"/proc/{sleeper}").exists():
+                break
+            time.sleep(0.05)
+        self.assertFalse(Path(f"/proc/{sleeper}").exists())
+        self.assertFalse(self.held(head, ".run").exists())  # its checkout goes as when it ends
+        self.assertRegex(self.held(head, ".log").read_text(), r"\ntimed out after \d+ min: stopped\n$")
+        self.assertEqual((self.status_fork()["check"]["state"], self.status_fork()["check"]["timedOut"]), ("failed", True))
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: local checks"])  # not run again
+        self.assertEqual((self.posted(head), len(self.children)), (["pending", "failure"], 1))
 
 
 class Staleness(ChecksCase):
