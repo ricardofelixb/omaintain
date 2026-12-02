@@ -202,6 +202,7 @@ class Remote(unittest.TestCase):
         self.git(work, "commit", "-q", "-m", "first")
         self.git(work, "push", "-q", str(self.remote), "main")
         self.gh_calls, self.gh_answer, self.starts, self.said = [], (0, f"https://github.com/{SLUG}/pull/12"), [], []
+        self.viewed = (1, "gh: no network")  # what `gh pr view` says of the PR: a read that fails, until a test says otherwise
         for target, name, stand_in in (
             (github, "remote_url", lambda slug: f"file://{self.remote}"),
             (github, "gh", self.gh),
@@ -222,6 +223,8 @@ class Remote(unittest.TestCase):
         return done.stdout.strip()
 
     def gh(self, slug, *args, json_out=False):
+        if args[:2] == ("pr", "view"):
+            return self.viewed
         self.gh_calls.append((slug, args, Path(args[args.index("--body-file") + 1]).read_text() if "--body-file" in args else None))
         return self.gh_answer
 
@@ -611,12 +614,58 @@ class After(Remote):
         self.start()
         self.finish()
         first = self.reviewed()["branch"]
+        self.viewed = (0, '{"state": "CLOSED", "headRefOid": "abc"}')  # its draft PR is not open
         self.tend(T0 + datetime.timedelta(seconds=20), only=SLUG, force=True)
         second = upkeep.load(SLUG)["branch"]
         self.assertEqual(second, first + "-2")
         self.finish(summary="Second change")
         self.assertEqual(self.reviewed()["phase"], "draft")
         self.assertEqual(self.remote_branches(), ["main", first, second])
+
+    def drafted(self):
+        """A run that ended with its draft PR #12, then a Monday's slot (the next one) and its time."""
+        self.start()
+        self.finish()
+        self.assertEqual(self.reviewed()["phase"], "draft")
+        self.said.clear()
+        self.starts.clear()
+        return T0 + datetime.timedelta(days=4, hours=1)
+
+    def test_a_repo_with_an_open_draft_pr_is_skipped_at_its_slot_and_on_run_now(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts, self.said), ("draft", [], []))
+        self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts, self.said), ("draft", [], [f"upkeep {SLUG}: waiting on PR #12"]))
+
+    def next_slot_after(self, found):
+        monday = self.drafted()
+        self.viewed = (0, json.dumps({"state": found, "headRefOid": "abc"}))
+        self.assertEqual(self.tend(monday), [])
+        state = upkeep.load(SLUG)
+        self.assertEqual((state["phase"], state["folder"], len(self.starts)), ("implementing", "engine", 1))
+
+    def test_once_the_pr_is_merged_the_next_slot_starts_a_run_on_the_next_folder(self):
+        self.next_slot_after("MERGED")
+
+    def test_once_the_pr_is_closed_the_next_slot_starts_a_run_on_the_next_folder(self):
+        self.next_slot_after("CLOSED")
+
+    def test_a_read_that_fails_leaves_the_repo_waiting(self):
+        monday = self.drafted()
+        self.assertEqual(len(self.tend(monday)), 1)  # the failed read is warned of
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+        self.assertIn("PR #12", self.said[-1])
+        self.viewed = (0, "not json")
+        self.assertEqual(len(self.tend(monday, only=SLUG, force=True)), 1)
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
+
+    def test_a_pr_merged_before_its_slot_is_noted_and_the_slot_still_comes(self):
+        self.drafted()
+        self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        self.assertEqual(self.tend(T0 + datetime.timedelta(days=1)), [])  # not due: the phase moves on, no run
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("merged", []))
 
     def test_the_fork_sweep_leaves_upkeeps_files(self):
         self.start()

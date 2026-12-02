@@ -340,6 +340,7 @@ class Loop(Remote):
         self.review_ends()
         self.advance()
         self.assertEqual(upkeep.load(SLUG)["launches"], 2)
+        self.viewed = (0, '{"state": "CLOSED", "headRefOid": "abc"}')  # its draft PR is not open
         self.tend(T0 + datetime.timedelta(days=7), only=SLUG, force=True)
         self.assertEqual(upkeep.load(SLUG)["launches"], 1)
 
