@@ -612,7 +612,9 @@ def add_review_line(slug: str, pr: int, line: str) -> bool:
         return False
     path = agents.named(slug, ".body.md")
     agents.write_private(path, with_review_line(body, line))
-    return github.gh(slug, "pr", "edit", str(pr), "--body-file", path)[0] == 0
+    code = github.gh(slug, "pr", "edit", str(pr), "--body-file", path)[0]
+    agents.remove(path)  # the body is the PR's, not a file to leave behind
+    return code == 0
 
 
 def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say: Callable[[str], object],
