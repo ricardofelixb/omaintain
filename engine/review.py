@@ -25,6 +25,14 @@ FIX = (
     "reply file named below: for each finding, the commit that fixes it or why the merge is right as it is. The "
     "reviewer reads it with the merge again, also when you pushed nothing."
 )
+AGAIN_FIRST = (
+    "Your last run ended without pushing a merge to `sync/upstream`. Merge upstream, resolve the conflicts and push: "
+    "nobody else takes this over."
+)
+AGAIN = (
+    "Your last run ended with neither a push nor the reply file. Answer each finding below as said: a push that fixes "
+    "it, or the reply file saying why the merge is right as it is."
+)
 CONVENTIONS = (
     "The fork keeps a `docs/fork.md` inventory: every entry on the default branch must still be present after the "
     "merge and still true; a hook or fork-owned file that disappeared is a finding."
@@ -148,7 +156,11 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         # a later round answers findings: a reply without a push, from a run that ended well, goes to the reviewer
         answered = state["round"] > 1 and seen.get("code") == 0 and bool(reply)
         if head == state["base"] and not answered:
-            return needs_you("no-push")
+            if seen.get("code") != 0:  # it crashed or never started: a failure for the user
+                return needs_you("no-push")
+            state.update(again=True, run=run("resolver", now))  # it ended well, with nothing to review: once more
+            return state, [{"do": "start-resolver"}]
+        state.pop("again", None)
         state.update(phase="reviewing", reviewed=head, answer=reply[:FINDINGS_MAX], run=run("reviewer", now))
         return state, [{"do": "start-reviewer"}]
     if head != state["reviewed"]:
@@ -435,8 +447,11 @@ def start_resolver(slug: str, state: Dict[str, Any], spawn: Callable[..., Any]) 
     prompt_path = agents.named(slug, ".prompt.md")
     with contextlib.suppress(FileNotFoundError):
         os.unlink(reply_path)  # an earlier round's answer is not this one's
+    findings = state["findings"]
+    if state.get("again"):  # the last run ended well without what the loop needs: told so
+        findings = f"{AGAIN}\n\n{findings}" if findings else AGAIN_FIRST
     with open(prompt_path, encoding="utf-8") as f:
-        told = with_findings(f.read(), state["round"], state["findings"], reply_path)
+        told = with_findings(f.read(), state["round"], findings, reply_path)
     agents.write_private(prompt_path, told)
     preset = agents.chosen()
     if not preset:
@@ -529,7 +544,8 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
     pr = state["facts"].get("pr")
     for action in actions:
         if action["do"] == "start-resolver":
-            say(f"{slug}: review: findings, back to the resolver (round {state['round']})")
+            said = "nothing to review, the resolver again" if state.get("again") else "findings, back to the resolver"
+            say(f"{slug}: review: {said} (round {state['round']})")
             try:
                 state["run"] = start_resolver(slug, state, spawn)
             except (agents.Error, OSError, ValueError) as error:

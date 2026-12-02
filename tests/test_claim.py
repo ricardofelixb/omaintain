@@ -758,7 +758,7 @@ class ReviewClaim(ClaimCase):
 
     def stop_without_push(self):
         self.claimed_run()
-        Path(self.loop()["run"]["done"]).write_text("0\n")
+        Path(self.loop()["run"]["done"]).write_text("1\n")  # it failed: one that ends well starts again
         self.assertTrue(self.run_forks())
         self.assertEqual(self.loop()["phase"], "needs-you")
 

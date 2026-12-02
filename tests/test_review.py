@@ -176,7 +176,7 @@ class Step(unittest.TestCase):
 
     def test_needs_you_comments_once(self):
         state = self.claimed()
-        state, actions = review.step(state, seen(head=CLAIM), T0 + HOUR)
+        state, actions = review.step(state, seen(head=CLAIM, code=1), T0 + HOUR)
         self.assertEqual(todo(actions), ["comment"])
         for later in (seen(head=CLAIM), seen(head=PUSH1, verdict="VERDICT: clean")):
             again, actions = review.step(state, later, T0 + 2 * HOUR)
