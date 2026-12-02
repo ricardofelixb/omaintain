@@ -18,6 +18,7 @@ CONTEXT = f"{config.NAME}/local-checks"  # the commit status a result is posted 
 POSTED = {"running": "pending", "passed": "success", "failed": "failure"}
 LIMIT = 60 * 60  # seconds a check runs before it is stopped, and failed
 TIMED_OUT = 124  # the exit code a stopped check is left with, as timeout(1) has
+TAG = f"{config.NAME.upper()}_CHECK"  # in a check's environment, which all it starts inherits: what stop finds it by
 
 
 def folder(slug: str) -> str:
@@ -71,13 +72,14 @@ def start(slug: str, sha: str, command: str, url: str, env: Dict[str, str], spaw
     checked = f"git init -q . && {fetch} && git checkout -q --detach FETCH_HEAD && (\n{command}\n)"
     cmd = f"(\n{agents.clearing(checked, run)}\n); echo $? > {shlex.quote(done)}"
     unit = f"{config.NAME}-{slug.replace('/', '-')}-checks-{time.time_ns()}"
-    found = agents.start(cmd, where, log, env, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"))
-    save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time()})
+    found = agents.start(cmd, where, log, {**env, TAG: unit}, spawn=spawn, unit=unit, tmp=os.path.join(run, "tmp"))
+    save(slug, {**found, "sha": sha, "command": command, "done": done, "log": log, "at": time.time(), "tag": unit})
 
 
 def stop(slug: str, held: Dict[str, Any]) -> None:
     """A check that ran over the limit, stopped with everything it started: its unit, else the session it was started
-    in; then ended as one that failed, its log saying why, and its folder gone as when a check ends."""
+    in, and any process that left both but carries its tag; then ended as one that failed, its log saying why, and its
+    folder gone as when a check ends."""
     if held.get("unit"):
         for verb in (("kill", "--signal=SIGKILL"), ("stop",)):  # the unit's processes, whatever group each is in
             with contextlib.suppress(OSError):
@@ -85,11 +87,34 @@ def stop(slug: str, held: Dict[str, Any]) -> None:
     elif isinstance(held.get("pid"), int):
         with contextlib.suppress(OSError):
             os.killpg(held["pid"], signal.SIGKILL)  # it leads its own session: its group is all it started
+    if held.get("tag"):
+        kill_tagged(f"{TAG}={held['tag']}".encode())
     with contextlib.suppress(OSError), open(str(held.get("log") or os.devnull), "a") as log:
         log.write(f"\ntimed out after {LIMIT // 60} min: stopped\n")
     agents.write_private(str(held["done"]), f"{TIMED_OUT}\n")
     agents.remove(named(slug, held["sha"], ".run"))
     save(slug, {**held, "timedOut": True})
+
+
+def kill_tagged(tag: bytes, passes: int = 20) -> None:
+    """Kill every process of the user's whose environment holds `tag`, again until a pass finds none: one that forks
+    while a pass runs is found by the next."""
+    for _ in range(passes):
+        found = [pid for pid in os.listdir("/proc") if pid.isdigit() and tagged(pid, tag)]
+        for pid in found:
+            with contextlib.suppress(OSError):
+                os.kill(int(pid), signal.SIGKILL)
+        if not found:
+            return
+        time.sleep(0.05)
+
+
+def tagged(pid: str, tag: bytes) -> bool:
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            return tag in f.read().split(b"\0")
+    except OSError:  # gone, or another user's
+        return False
 
 
 def save(slug: str, held: Dict[str, Any]) -> None:
