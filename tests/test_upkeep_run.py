@@ -694,6 +694,7 @@ class After(Remote):
         found = upkeep.load(SLUG)  # kept as the last run, so the row shows the PR
         self.assertEqual((found["phase"], found["pr"]["number"]), ("draft", 12))
         self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
+        agents.remove(review.active_path())  # the first run's agent, whose done file the sweep took, is not one that is going
         self.tend(monday + datetime.timedelta(days=4))
         self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["folder"], len(self.starts)), ("implementing", ".", 1))
 
