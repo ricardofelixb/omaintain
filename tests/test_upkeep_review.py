@@ -418,6 +418,20 @@ class Loop(Remote):
         with review.agent_slot() as free:
             self.assertTrue(free)
 
+    def test_the_reviewer_and_the_fixer_keep_the_agent_the_run_started_with_when_the_setting_changes(self):
+        config.set_upkeep_agent({"custom": "my-agent {model} {effort} {prompt}", "model": "m1", "effort": "high"})
+        self.start()
+        config.set_upkeep_agent({"custom": "my-agent {model} {effort} {prompt}", "model": "m2", "effort": "low"})
+        self.agent_ends()
+        self.advance()
+        self.review_ends(f"VERDICT: findings\n{FINDING}\n")
+        self.advance()
+        self.assertEqual(len(self.starts), 2)  # the reviewer and the fixer: start() cleared the first agent's
+        for argv, _ in self.starts:
+            self.assertIn("__ofm_model_0=m1; ", argv[-1])
+            self.assertIn("__ofm_effort_0=high; ", argv[-1])
+            self.assertNotIn("m2", argv[-1])
+
     def test_a_reviewer_that_edits_the_tree_does_not_get_it_pushed(self):
         self.start()
         self.agent_ends()

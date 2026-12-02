@@ -312,9 +312,10 @@ def spawn(*args: Any, **kwargs: Any) -> Any:
     return subprocess.Popen(*args, **kwargs)
 
 
-def chosen() -> agents.Preset:
-    """Upkeep's agent, the reviewer's too. Raises agents.Error."""
-    preset = agents.chosen(config.upkeep()["agent"])
+def chosen(state: Dict[str, Any]) -> agents.Preset:
+    """The agent the run chose when it started, its reviewer's and fixer's too, whatever the setting is now. Raises
+    agents.Error."""
+    preset = agents.chosen(state["choice"])
     if not preset:
         raise agents.Error("no agent is installed")
     return preset
@@ -323,7 +324,7 @@ def chosen() -> agents.Preset:
 def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any], role: str, text: str, extra: Optional[Dict[str, str]] = None) -> None:
     """Write the prompt and start the agent of the run's `role` (implement, review or fix) in its clone, wrapped so that
     its exit wakes the repo's next step; `state` takes the run and one more launch. Raises agents.Error."""
-    preset, path, tmp = chosen(), clone_path(slug), tmp_dir(slug)
+    preset, path, tmp = chosen(state), clone_path(slug), tmp_dir(slug)
     log, done = named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")
     try:
         for stale in (done, tmp):
@@ -345,7 +346,8 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
 def launch(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any]) -> None:
     """Clone, pick the folder and start the first agent in the clone; `state` takes what is learned on the way, so that
     a failure leaves it as far as it got. Raises agents.Error."""
-    chosen()  # before the clone: no agent, no run
+    state["choice"] = config.upkeep()["agent"]
+    chosen(state)  # before the clone: no agent, no run
     state["branch"] = f"{BRANCH}{at:%Y%m%d-%H%M}"
     state["branch"], state["default"], state["base"], names = clone(slug, state["branch"])
     if not names:
@@ -391,7 +393,7 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
     return {
         "pass": "simplify", "folder": (state or {}).get("folder", ""), "started": stamped, "serviced": stamped,
         "phase": "implementing", "branch": "", "base": "", "default": "", "pr": None, "reason": "", "log": "", "at": stamped,
-        "run": None, "launches": 0, "findings": "", "verdict": "", "reviewed": "",
+        "run": None, "choice": {}, "launches": 0, "findings": "", "verdict": "", "reviewed": "",
     }  # fmt: skip
 
 
