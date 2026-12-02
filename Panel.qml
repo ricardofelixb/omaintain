@@ -1100,7 +1100,7 @@ Panel {
               width: parent.width
               text: view.front === "forks" ? Model.emptyText(forks.status, forks.loading)
                 : forks.upkeepError || (forks.upkeep === null ? "Reading your repos…"
-                  : root.upkeepState === "ok" ? "You have no repos of your own on GitHub yet." : forks.upkeep.message)
+                  : root.upkeepState === "ok" ? "There are no repos on GitHub you can push to yet." : forks.upkeep.message)
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.body

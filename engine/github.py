@@ -145,24 +145,26 @@ def fork_list(enabled: Sequence[str]) -> Dict[str, Any]:
 
 
 def repo_list(upkeep: Dict[str, Dict[str, bool]]) -> Dict[str, Any]:
-    """`upkeep repos --json`: the active login's own non-archived repos that are not forks, sorted, each with its
-    upkeep switches as the config holds them (`upkeep`, by slug)."""
+    """`upkeep repos --json`: the non-archived repos that are not forks and the active login can push to, its own and
+    those shared with it, sorted, each with its upkeep switches as the config holds them (`upkeep`, by slug)."""
     state, who, message = login()
     answer: Dict[str, Any] = {"state": state, "login": who, "message": message, "repos": []}
     if state != "ok":
         return answer
-    code, out = account("repo", "list", who, "--source", "--no-archived", "--limit", "1000", "--json", "nameWithOwner,isPrivate", json_out=True)
+    code, out = account("api", "--hostname", "github.com", "--paginate", "--slurp", "user/repos?affiliation=owner,collaborator,organization_member&per_page=100", json_out=True)
     try:
         if code:
             raise ValueError(out)
         found = [
             {
-                "slug": repo["nameWithOwner"],
-                "private": bool(repo.get("isPrivate")),
-                "enabled": upkeep.get(repo["nameWithOwner"], {}).get("enabled") is True,
-                "merge": upkeep.get(repo["nameWithOwner"], {}).get("merge") is True,
+                "slug": repo["full_name"],
+                "private": bool(repo.get("private")),
+                "enabled": upkeep.get(repo["full_name"], {}).get("enabled") is True,
+                "merge": upkeep.get(repo["full_name"], {}).get("merge") is True,
             }
-            for repo in json.loads(out)
+            for page in json.loads(out)
+            for repo in page
+            if not repo.get("fork") and not repo.get("archived") and (repo.get("permissions") or {}).get("push") is True
         ]
     except (ValueError, KeyError, TypeError, AttributeError):
         answer.update(state="error", message=redact(last(out))[:300] or "gh listed no repos.")

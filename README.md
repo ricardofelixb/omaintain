@@ -503,9 +503,9 @@ remote runner is read when the panel opens and once per run interval.
 ## Upkeep
 
 Upkeep is the scheduled code upkeep that used to be run by hand as `/maintain`, now run by the same timer as the fork
-syncs. It covers your own repos, the ones you switch on in the panel's Upkeep tab. Forks are left out because they
+syncs. It covers the repos you switch on in the panel's Upkeep tab. Forks are left out because they
 have the fork sync; a fork's code is upstream's, and a PR that rewrites it would only create conflicts. `upkeep repos`
-lists the active GitHub login's own non-archived repos that are not forks.
+lists the non-archived repos that are not forks and that the active GitHub login can push to, owned or shared.
 
 On each scheduled day, a run takes each repo that is switched on, one folder at a time, in rotation:
 
@@ -521,7 +521,7 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
 A repo has one open upkeep PR at a time: while the last one is open (a draft or a PR that needs you), its slots are skipped (and "Run now"
 says it waits on PR #N). Each timer run reads the PR from GitHub; once merged or closed, the next slot takes the next folder (a closed PR is read again, in case you reopen it). A repo switched off keeps its last run while its PR is open, so switching it on again does not open a second one.
 
-A run's whole story is one log, `upkeep/<owner>-<name>.run-<stamp>.log`, that the panel opens: the agent, each review round,
+A run's whole story is one log, `upkeep/<owner>.<name>/run-<stamp>.log`, that the panel opens: the agent, each review round,
 each fix round and each CI fix round append to it under a marker line, with the verdicts and the engine's decisions as `[engine]`
 lines (rendered and redacted as the fork logs are). It is removed after a week.
 
@@ -538,7 +538,7 @@ effort) and its instructions, shipped as `prompts/upkeep-review.md` until you ed
 no switch. A run keeps the agent and reviewer it started with. One runner serves both forks and upkeep.
 
 ```sh
-omaintain upkeep repos --json                          # your own repos and whether each is on
+omaintain upkeep repos --json                          # the repos you can push to and whether each is on
 omaintain upkeep status --json                         # repos, schedule, agent and what needs you
 omaintain upkeep on owner/repo                         # or: off
 omaintain upkeep merge owner/repo on                   # or: off. Open PRs ready and merge them when checks pass

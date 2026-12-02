@@ -245,7 +245,7 @@ class Remote(unittest.TestCase):
             for name in ("engine/a.py", "engine/new.py"):
                 (Path(upkeep.clone_path(slug)) / name).write_text("y = 2\n")
         if summary is not None:
-            Path(upkeep.named(slug, ".summary.md")).write_text(summary)
+            Path(upkeep.named(slug, "summary.md")).write_text(summary)
         with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
             out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
@@ -270,7 +270,7 @@ class Run(Remote):
         self.assertEqual((state["phase"], state["folder"], state["pass"]), ("implementing", ".", "simplify"))
         self.assertEqual((state["branch"], state["serviced"], state["started"]), ("omaintain/upkeep-20261203-0304", T0.isoformat(timespec="seconds"), T0.isoformat(timespec="seconds")))
         clone = Path(upkeep.clone_path(SLUG))
-        self.assertEqual(clone, self.base / "state/omaintain/upkeep/me-app")
+        self.assertEqual(clone, self.base / "state/omaintain/upkeep/me.app/clone")
         self.assertEqual(self.git(clone, "rev-parse", "--abbrev-ref", "HEAD"), state["branch"])
         self.assertEqual(self.git(clone, "rev-parse", "HEAD"), state["base"])
         self.assertEqual(self.git(clone, "config", "--get-all", "remote.origin.partialclonefilter"), "blob:none")
@@ -278,12 +278,12 @@ class Run(Remote):
         (argv, kwargs), = self.starts
         self.assertEqual(kwargs["cwd"], str(clone))
         self.assertIn("sh \"${__ofm_prompt_0}\"", argv[-1])
-        self.assertEqual(kwargs["env"]["OMAINTAIN_SUMMARY"], str(self.base / "state/omaintain/upkeep/me-app.summary.md"))
-        self.assertEqual(kwargs["env"]["TMPDIR"], str(self.base / "state/omaintain/upkeep/.tmp-me-app"))
+        self.assertEqual(kwargs["env"]["OMAINTAIN_SUMMARY"], str(self.base / "state/omaintain/upkeep/me.app/summary.md"))
+        self.assertEqual(kwargs["env"]["TMPDIR"], str(self.base / "state/omaintain/upkeep/me.app/tmp"))
         self.assertNotIn("CI", kwargs["env"])
         prompt = Path(argv[-1].split("__ofm_prompt_0=")[1].split("; ")[0].strip("'")).read_text()
         self.assertIn("Start from the folder `.`", prompt)
-        self.assertTrue(state["log"].startswith(str(self.base / "state/omaintain/upkeep/me-app.run-20261203-")))
+        self.assertTrue(state["log"].startswith(str(self.base / "state/omaintain/upkeep/me.app/run-20261203-")))
         self.assertTrue(state["log"].endswith(".log"))
         self.assertEqual(state["run"]["pid"], os.getpid())
         self.assertIn(f"upkeep {SLUG}: started on .", self.said)
@@ -688,7 +688,7 @@ class After(Remote):
         config.set_upkeep_enabled(SLUG, False)
         self.tend(monday)
         self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["folder"]), ("draft", "."))
-        self.assertEqual(os.listdir(upkeep.upkeep_dir()), [f"{SLUG.replace('/', '-')}.json"])  # and nothing else of it
+        self.assertEqual(os.listdir(upkeep.named(SLUG, "")), ["state.json"])  # and nothing else of it
         config.set_upkeep_enabled(SLUG, True)
         self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
         self.assertEqual((self.starts, self.said), ([], [f"upkeep {SLUG}: waiting on PR #12"]))
@@ -764,7 +764,7 @@ class After(Remote):
         self.finish()
         self.advance()  # in review, with its clone
         before = sorted(p.name for p in Path(upkeep.upkeep_dir()).iterdir())
-        self.assertIn("me-app", before)
+        self.assertIn("me.app", before)
         review.sweep()
         self.assertEqual(sorted(p.name for p in Path(upkeep.upkeep_dir()).iterdir()), before)
 

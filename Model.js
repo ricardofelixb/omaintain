@@ -688,8 +688,8 @@ function peerChoices(machines, runner, updates) {
 
 // What the hero says under the Upkeep tab.
 function upkeepSummary(state, repos) {
-  if (state !== "ok") return "your own repos on GitHub"
-  if (repos.length === 0) return "no repos of your own on GitHub"
+  if (state !== "ok") return "the repos you can push to on GitHub"
+  if (repos.length === 0) return "no repos on GitHub you can push to"
   var needs = upkeepNeeds({ repos: repos }).length
   return enabledCount(repos) + " of " + plural(repos.length, "repo") + " switched on" + (needs ? " · " + needs + " need" + (needs === 1 ? "s" : "") + " you" : "")
 }

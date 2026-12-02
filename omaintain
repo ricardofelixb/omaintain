@@ -139,7 +139,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
     commands.add_parser("retry", allow_abbrev=False, help="restart a stopped or dismissed review loop").add_argument("slug")
     commands.add_parser("dismiss", allow_abbrev=False, help="clear a stopped review until upstream moves").add_argument("slug")
-    upkeep = commands.add_parser("upkeep", allow_abbrev=False, help="upkeep of your own repos")
+    upkeep = commands.add_parser("upkeep", allow_abbrev=False, help="upkeep of the repos you can push to")
     steps = upkeep.add_subparsers(dest="step", required=True)
     for name in ("repos", "status"):
         steps.add_parser(name, allow_abbrev=False).add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -415,7 +415,7 @@ def reviewer_choice(
 
 
 def upkeep_answer() -> Dict[str, Any]:
-    """The account's own repos with their upkeep switches, as `upkeep repos --json`; an unreadable config is an error."""
+    """The repos the account can push to with their upkeep switches, as `upkeep repos --json`; an unreadable config is an error."""
     try:
         return github.repo_list(config.upkeep()["repos"])
     except config.ConfigError as error:
@@ -423,15 +423,16 @@ def upkeep_answer() -> Dict[str, Any]:
 
 
 def upkeep_switch(slug: str, on: bool) -> int:
-    """`upkeep on|off`: on only for one of the login's own non-archived non-fork repos; off for any the config holds, so
-    that one archived, made a fork's parent or gone since can still be cleared. The timer follows, as for a fork."""
+    """`upkeep on|off`: on only for a non-archived non-fork repo the login can push to; off for any the config holds, so
+    that one archived, made a fork's parent, gone or no longer shared since can still be cleared. The timer follows, as
+    for a fork."""
     answer = upkeep_answer()
     try:
         held = config.upkeep()["repos"]
         if answer["state"] != "ok":
             problem = answer["message"]
         elif slug not in {r["slug"] for r in answer["repos"]} and (on or slug not in held):
-            problem = f"{slug} is not one of the own non-archived non-fork repos of {answer['login']}"
+            problem = f"{slug} is not one of the non-archived non-fork repos {answer['login']} can push to"
         else:
             config.set_upkeep_enabled(slug, on)
             if not on:
@@ -524,7 +525,7 @@ def tend_upkeep(only: Optional[str] = None, force: bool = False) -> int:
 
 
 def manage_upkeep(args: argparse.Namespace) -> int:
-    """`upkeep`: the settings of the upkeep of your own repos, apart from the forks'."""
+    """`upkeep`: the settings of the upkeep of the repos you can push to, apart from the forks'."""
     if args.step in ("repos", "status") and not args.json:
         return show_upkeep(args.step == "status")
     if args.step == "repos":

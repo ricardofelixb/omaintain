@@ -1,5 +1,5 @@
-"""Upkeep of the user's own repos: on each scheduled day an agent simplifies the next folder in turn, in a fresh clone,
-and the engine commits what it changed. A reviewer, the same agent, reads the change; its findings go back to the agent
+"""Upkeep of the repos the user can push to: on each scheduled day an agent simplifies the next folder in turn, in a
+fresh clone, and the engine commits what it changed. A reviewer, the same agent, reads the change; its findings go back to the agent
 until the review is clean, then the engine pushes a branch and opens the PR. The loop stops for the user after
 MAX_LAUNCHES agent starts. The agent and the reviewer only edit files, and the reviewer not even that.
 
@@ -11,8 +11,8 @@ age leave behind.
 
 `step` is the state machine, pure: it decides from what the engine saw after the agent or the reviewer (its exit, its
 log, whether anything changed, the verdict). `advance` gathers that under a lock per repo and `perform` does what `step`
-says. The repo's files are under <state>/upkeep/, named <owner>-<name>: its state, its clone, one log and one verdict
-per agent start, its summary and its temp folder. The fork agents' own folder is not touched by their sweep."""
+says. The repo's files are in its own folder, <state>/upkeep/<owner>.<name>/: its state, its clone, one log and one
+verdict per agent start, its summary and its temp folder. The fork agents' own folder is not touched by their sweep."""
 
 from __future__ import annotations
 
@@ -234,23 +234,29 @@ def upkeep_dir() -> str:
     return os.path.join(config.state_dir(), "upkeep")
 
 
-def named(slug: str, suffix: str = "") -> str:
-    """The path of a file or folder of the repo, <owner>-<name> in the upkeep folder."""
-    return os.path.join(upkeep_dir(), slug.replace("/", "-") + suffix)
+def stem(slug: str) -> str:
+    """The name of the repo's folder in the upkeep folder, <owner>.<name>: GitHub allows no dot in an owner, so no two
+    repos share it, as `my-org/app` and `my/org-app` would share <owner>-<name>. A stem is its own stem."""
+    return slug.replace("/", ".")
+
+
+def named(slug: str, name: str) -> str:
+    """The path of the repo's file or folder `name`, in the repo's own folder: no name of one repo is another's."""
+    return os.path.join(upkeep_dir(), stem(slug), name)
 
 
 def clone_path(slug: str) -> str:
-    return named(slug)
+    return named(slug, "clone")
 
 
 def tmp_dir(slug: str) -> str:
-    return os.path.join(upkeep_dir(), agents.TMP + slug.replace("/", "-"))
+    return named(slug, "tmp")
 
 
 def load(slug: str) -> Optional[Dict[str, Any]]:
     """The repo's state, None when it has none or it can't be read."""
     try:
-        with open(named(slug, ".json")) as f:
+        with open(named(slug, "state.json")) as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None
@@ -258,11 +264,11 @@ def load(slug: str) -> Optional[Dict[str, Any]]:
 
 
 def save(slug: str, state: Dict[str, Any]) -> None:
-    agents.write_private(named(slug, ".json"), json.dumps(state, indent=2) + "\n")
+    agents.write_private(named(slug, "state.json"), json.dumps(state, indent=2) + "\n")
 
 
 def lock(slug: str, wait: float = 0) -> ContextManager[bool]:
-    return review.hold(named(slug, ".lock"), wait)
+    return review.hold(named(slug, "lock"), wait)
 
 
 def status_of(slug: str) -> Optional[Dict[str, Any]]:
@@ -320,7 +326,7 @@ def free_branch(where: str, branch: str) -> str:
 def trusted_config(slug: str) -> str:
     """Where the clone's config is kept as the engine set it: the agent can write the clone's own, and a filter, a push
     URL or an include there would make the engine's git commands run its code or push elsewhere."""
-    return named(slug, ".gitconfig")
+    return named(slug, "gitconfig")
 
 
 def restore_config(slug: str) -> None:
@@ -352,7 +358,7 @@ def clone(slug: str, branch: str) -> Tuple[str, str, str, List[str]]:
     name, the default branch, its tip, the source folders)."""
     path = clone_path(slug)
     try:
-        os.makedirs(upkeep_dir(), mode=0o700, exist_ok=True)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         agents.remove(path)
     except OSError as error:
         raise agents.Error(f"can't make {path}: {error}") from None
@@ -422,7 +428,7 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     preset, path, tmp = chosen(state, role == "review"), clone_path(slug), tmp_dir(slug)
     if role == "review":
         state["reviewer"] = review.who_of(preset)  # what the PR's line says, whatever is installed when it opens
-    log, done = state.get("log") or named(slug, f".run-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")  # one log per run
+    log, done = state.get("log") or named(slug, f"run-{at:%Y%m%d-%H%M%S}.log"), named(slug, f"{role}-{at:%Y%m%d-%H%M%S}.done")  # one log per run
     starts = state.setdefault("starts", {})
     starts[role] = starts.get(role, 0) + 1
     what = {"implement": "implement", "review": f"review round {starts[role]}", "fix": f"fix round {starts[role]}", "ci": f"CI fix round {starts[role]}"}[role]
@@ -435,9 +441,9 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     except OSError as error:
         raise agents.Error(f"can't prepare the run: {error}") from None
     facts = agents.Facts(slug, state["default"], "", "", [], state["branch"], None, path)
-    own = {"OMAINTAIN_SUMMARY": named(slug, ".summary.md"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
+    own = {"OMAINTAIN_SUMMARY": named(slug, "summary.md"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
     env = {k: v for k, v in {**os.environ, **identity(path), **own}.items() if k != "CI"}
-    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{slug.replace('/', '-')}-{time.time_ns()}")
+    unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{stem(slug)}-{time.time_ns()}")
     cmd = agents.command(preset, prompt_path, facts, extra)
     found = agents.start(cmd, path, log, env, spawn=start, unit=unit, heading=agents.heading(what, preset), render=agents.renderer(preset), after=ending(done, slug))
     review.remember_agent({**found, "done": done, "reserved": slug})  # the run keeps the agent slot between launches
@@ -454,7 +460,7 @@ def launch(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Calla
     if not names:
         raise agents.Error("no source files to upkeep")
     state["folder"] = pick(names, state["folder"])
-    agents.remove(named(slug, ".summary.md"))
+    agents.remove(named(slug, "summary.md"))
     start_agent(slug, state, at, start, "implement", prompt(state["pass"], state["folder"]))
 
 
@@ -464,7 +470,7 @@ def commit(slug: str, state: Dict[str, Any], fallback: str = "") -> None:
     where = clone_path(slug)
     if not must(where, "status", "--porcelain").strip():
         return
-    text = github.redact(review.read(named(slug, ".summary.md")) or "").strip()
+    text = github.redact(review.read(named(slug, "summary.md")) or "").strip()
     rest = text.partition("\n")[2].strip()
     must(where, "add", "-A")
     git(where, "commit", "-q", "-m", title_of(text, state["folder"], fallback), *(["-m", rest] if rest else []), env=identity(where))
@@ -480,11 +486,11 @@ def title_of(text: str, folder: str, fallback: str = "") -> str:
 def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any]) -> None:
     """Commit the change and start the reviewer, which reads it in the same clone and writes a verdict file of its own."""
     commit(slug, state)
-    verdict_path = named(slug, f".verdict-{at:%Y%m%d-%H%M%S}.md")
+    verdict_path = named(slug, f"verdict-{at:%Y%m%d-%H%M%S}.md")
     agents.remove(verdict_path)  # one from this second's earlier reviewer is not this one's
     state["verdict"] = verdict_path
     head = state["reviewed"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
-    summary = github.redact(review.read(named(slug, ".summary.md")) or "")
+    summary = github.redact(review.read(named(slug, "summary.md")) or "")
     start_agent(slug, state, at, start, "review", review_prompt(state, summary, head), {"verdict": verdict_path, "sha": head})
 
 
@@ -633,7 +639,7 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     branch, folder, where = state["branch"], state["folder"], clone_path(slug)
     if not branch.startswith(BRANCH):
         raise agents.Error(f"won't push {branch}: only {BRANCH}* branches are pushed")
-    text = github.redact(review.read(named(slug, ".summary.md")) or "").strip()
+    text = github.redact(review.read(named(slug, "summary.md")) or "").strip()
     title = title_of(text, folder)
     must(where, "push", "-q", github.remote_url(slug), f"HEAD:refs/heads/{branch}")  # plain: never forced, and to the repo's own URL
     tmp = tmp_dir(slug)
@@ -768,43 +774,48 @@ def merge(slug: str, state: Dict[str, Any], head: str) -> bool:
 def release(slug: str) -> None:
     """Let go of what a loop that is over used: its clone, scratch files, summary and kept git config. Its logs and
     verdicts stay for agents.KEPT."""
-    for path in (clone_path(slug), tmp_dir(slug), named(slug, ".summary.md"), trusted_config(slug)):
+    for path in (clone_path(slug), tmp_dir(slug), named(slug, "summary.md"), trusted_config(slug)):
         agents.remove(path)
 
 
-RUNFILE = r"\.(?:(?:implement|review|fix|ci)-\d{8}-\d{6}\.(?:log|done)|run-\d{8}-\d{6}\.log|verdict-\d{8}-\d{6}\.md)"  # the files of one agent start
-OWN = re.compile(rf"^(?P<key>[A-Za-z0-9_.-]+?)(?:\.json|\.lock|\.summary\.md|\.gitconfig|{RUNFILE})\Z")
-RUN = re.compile(RUNFILE + r"\Z")
+RUN = re.compile(r"(?:implement|review|fix|ci)-\d{8}-\d{6}\.(?:log|done)|run-\d{8}-\d{6}\.log|verdict-\d{8}-\d{6}\.md")  # the files of one agent start
+OWN = re.compile(rf"state\.json|lock|summary\.md|gitconfig|clone|tmp|{RUN.pattern}")
 
 
 def owned() -> Dict[str, List[str]]:
-    """The names in the upkeep folder by the repo they belong to (<owner>-<name>): its files, its clone and its temp
-    folder. Anything else in the folder is not upkeep's to remove."""
+    """Upkeep's names in each repo's folder, by its stem: its files, its clone and its temp folder. Anything else in the
+    upkeep folder is not upkeep's to remove."""
     found: Dict[str, List[str]] = {}
     try:
-        names = os.listdir(upkeep_dir())
+        stems = os.listdir(upkeep_dir())
     except OSError:
         return found
-    for name in names:
-        path = os.path.join(upkeep_dir(), name)
-        match = OWN.match(name)
-        if match:
-            found.setdefault(match["key"], []).append(name)
-        elif name.startswith(agents.TMP) and os.path.isdir(path):
-            found.setdefault(name[len(agents.TMP) :], []).append(name)
-        elif not name.startswith(".") and os.path.isdir(path) and os.path.isdir(os.path.join(path, ".git")):
-            found.setdefault(name, []).append(name)
+    for key in stems:
+        names = mine_in(key)
+        if names:
+            found[key] = names
     return found
 
 
+def mine_in(key: str) -> List[str]:
+    """Upkeep's names in the folder of the repo with this stem, none when it is no folder of upkeep's."""
+    folder = os.path.join(upkeep_dir(), key)
+    if key.startswith(".") or os.path.islink(folder) or not os.path.isdir(folder):
+        return []
+    try:
+        return [name for name in os.listdir(folder) if OWN.fullmatch(name)]
+    except OSError:
+        return []
+
+
 def switched_on() -> set:
-    return {slug.replace("/", "-") for slug in config.upkeep_slugs()}
+    return {stem(slug) for slug in config.upkeep_slugs()}
 
 
 def leftovers() -> List[str]:
     """The repos switched off that still have files here, which only a run removes: what the timer stays for."""
     on = switched_on()
-    return sorted(key for key, names in owned().items() if key not in on and not (names == [f"{key}.json"] and (load(key) or {}).get("phase") == "closed"))
+    return sorted(key for key, names in owned().items() if key not in on and not (names == ["state.json"] and (load(key) or {}).get("phase") == "closed"))
 
 
 def sweep(at: Optional[datetime.datetime] = None) -> None:
@@ -821,12 +832,14 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
         with lock(key) as mine:
             if not mine:
                 continue
-            where = lambda name: os.path.join(upkeep_dir(), name)  # noqa: E731
+            where = lambda name: named(key, name)  # noqa: E731
             if key not in on:
                 state = load(key) or {}
-                for name in names:
-                    if not (name == f"{key}.json" and (state.get("pr") or {}).get("number") and state.get("phase") != "merged"):
+                for name in mine_in(key):  # the lock just taken too
+                    if not (name == "state.json" and (state.get("pr") or {}).get("number") and state.get("phase") != "merged"):
                         agents.remove(where(name))
+                with contextlib.suppress(OSError):
+                    os.rmdir(os.path.join(upkeep_dir(), key))  # once nothing is left in it
                 continue
             try:
                 waited = at - datetime.datetime.fromisoformat((state or {}).get("at", ""))
@@ -836,7 +849,7 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
                 release(key)
             for name in names:
                 with contextlib.suppress(OSError):
-                    if RUN.search(name) and os.path.getmtime(where(name)) < old:
+                    if RUN.fullmatch(name) and os.path.getmtime(where(name)) < old:
                         agents.remove(where(name))
 
 
@@ -856,7 +869,7 @@ def perform(
             elif action["do"] == "fix":
                 start_agent(slug, state, at, start, "fix", with_findings(prompt(state["pass"], state["folder"]), state["findings"]))
             elif action["do"] == "ci-fix":
-                agents.remove(named(slug, ".summary.md"))  # the fix's own, not the change's
+                agents.remove(named(slug, "summary.md"))  # the fix's own, not the change's
                 catch_up(slug, state)
                 start_agent(slug, state, at, start, "ci", ci_prompt(state))
             elif action["do"] == "push":

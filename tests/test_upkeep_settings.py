@@ -22,9 +22,9 @@ TIMER = "omaintain.timer"
 INSTALLED = [{"id": "claude", "name": "Claude Code", "path": "/bin/claude"}, {"id": "pi", "name": "Pi", "path": "/bin/pi"}]
 
 
-def own(slug, private=False):
-    """One repo as `gh repo list --json nameWithOwner,isPrivate` prints it."""
-    return {"nameWithOwner": slug, "isPrivate": private}
+def repo(slug, private=False, fork=False, archived=False, push=True):
+    """One repo as `gh api user/repos` prints it, with the fields upkeep reads."""
+    return {"full_name": slug, "private": private, "fork": fork, "archived": archived, "permissions": {"pull": True, "push": push}}
 
 
 class Upkeep(unittest.TestCase):
@@ -33,7 +33,8 @@ class Upkeep(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.calls = []
-        self.repos = [own("me/zeta", private=True), own("me/app")]  # what gh lists with --source --no-archived
+        self.repos = [repo("me/zeta", private=True), repo("me/app"), repo("me/omarchy", fork=True), repo("me/old", archived=True),
+                      repo("them/shared"), repo("them/readonly", push=False)]  # what the user's own and shared repos list
         self.list_answer = None
         patch = mock.patch.dict(os.environ, {"HOME": str(self.base), "XDG_CONFIG_HOME": str(self.base / "config")})
         patch.start()
@@ -54,8 +55,8 @@ class Upkeep(unittest.TestCase):
         self.calls.append(args)
         if args[:2] == ("auth", "status"):
             return 0, json.dumps({"hosts": {"github.com": [HOST]}})
-        if args[:2] == ("repo", "list"):
-            return self.list_answer or (0, json.dumps(self.repos))
+        if args[0] == "api":
+            return self.list_answer or (0, json.dumps([self.repos[:3], self.repos[3:]]))  # --slurp: one array per page
         return 1, "unexpected"
 
     def main(self, *argv):
@@ -89,7 +90,7 @@ class Upkeep(unittest.TestCase):
         self.assertEqual((answer["state"], answer["login"]), ("ok", "me"))
         self.assertEqual(answer["schedule"], {"weekdays": ["monday", "thursday"], "hour": 3})
         self.assertEqual(answer["agent"]["chosen"], {"preset": "claude"})
-        self.assertEqual([r["slug"] for r in answer["repos"]], ["me/app", "me/zeta"])
+        self.assertEqual([r["slug"] for r in answer["repos"]], ["me/app", "me/zeta", "them/shared"])
 
     def test_weekdays_are_kept_in_week_order_without_repeats(self):
         self.assertEqual(self.main("upkeep", "schedule", "--weekdays", "friday,monday,friday", "--hour", "22"), 0)
@@ -117,7 +118,7 @@ class Upkeep(unittest.TestCase):
 
     # -- R2: the list
 
-    def test_the_repos_are_the_logins_own_non_archived_non_forks_sorted_with_their_switches(self):
+    def test_the_repos_are_the_non_archived_non_forks_the_login_can_push_to_owned_or_shared_sorted_with_their_switches(self):
         config.set_upkeep_enabled("me/app", True)
         self.assertEqual(self.main("upkeep", "repos", "--json"), 0)
         self.assertEqual(
@@ -127,14 +128,14 @@ class Upkeep(unittest.TestCase):
                 "repos": [
                     {"slug": "me/app", "private": False, "enabled": True, "merge": False},
                     {"slug": "me/zeta", "private": True, "enabled": False, "merge": False},
+                    {"slug": "them/shared", "private": False, "enabled": False, "merge": False},
                 ],
             },
         )  # fmt: skip
-        listed = next(c for c in self.calls if c[:2] == ("repo", "list"))
-        self.assertEqual(listed[2], "me")
-        self.assertIn("--source", listed)
-        self.assertIn("--no-archived", listed)
-        self.assertNotIn("--fork", listed)
+        listed = next(c for c in self.calls if c[0] == "api")
+        self.assertIn("user/repos?affiliation=owner,collaborator,organization_member&per_page=100", listed)
+        self.assertIn("--paginate", listed)
+        self.assertIn("--slurp", listed)
 
     def test_a_github_failure_is_an_error_with_a_redacted_message(self):
         token = "github_pat_" + "x9Y8z7W6" * 4
@@ -155,10 +156,14 @@ class Upkeep(unittest.TestCase):
         self.assertEqual((self.base / "config/systemd/user" / TIMER).exists(), True)
         self.assertIn(("enable", "--now", TIMER), self.systemctl)
 
-    def test_on_is_refused_for_a_fork_an_archived_repo_or_another_accounts_repo(self):
-        for slug in ("me/omarchy", "me/old", "them/app"):  # the listing holds none of them
+    def test_switching_on_a_repo_shared_with_the_login_holds_it_under_its_owner(self):
+        self.assertEqual(self.main("upkeep", "on", "them/shared"), 0, self.err.getvalue())
+        self.assertEqual(self.saved()["upkeep"]["repos"], {"them/shared": {"enabled": True, "merge": False}})
+
+    def test_on_is_refused_for_a_fork_an_archived_repo_a_read_only_one_or_one_not_listed(self):
+        for slug in ("me/omarchy", "me/old", "them/readonly", "them/app"):  # the listing holds none of them
             self.assertEqual(self.main("upkeep", "on", slug), 2, slug)
-            self.assertIn(f"{slug} is not one of the own non-archived non-fork repos of me", self.err.getvalue())
+            self.assertIn(f"{slug} is not one of the non-archived non-fork repos me can push to", self.err.getvalue())
         self.assertFalse(self.config_file().exists())
 
     def test_on_says_in_one_line_why_it_is_refused_when_github_cannot_be_read(self):

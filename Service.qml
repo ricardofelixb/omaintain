@@ -16,8 +16,8 @@ Item {
     property string login: ""
     property var savedForks: []
     readonly property var forks: Model.withSwitches(savedForks, switches)
-    // The user's own repos upkeep can look after: the last `upkeep status --json` answer (null until the Upkeep
-    // tab was shown), with the switches still on their way as flipped. Fork and repo slugs never meet, so both
+    // The repos upkeep can look after, those the user can push to: the last `upkeep status --json` answer (null until
+    // the Upkeep tab was shown), with the switches still on their way as flipped. Fork and repo slugs never meet, so both
     // lists share the switches.
     property var upkeep: null
     property bool upkeepWanted: false
