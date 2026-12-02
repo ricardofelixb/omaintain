@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import fcntl
 import os
 import shutil
@@ -100,6 +101,22 @@ def version_of(folder: str) -> Optional[str]:
         return None
 
 
+SWAP_TRIES = 5
+
+
+def restore_aside(target: str, asides: List[str]) -> str:
+    """After a swap that failed: the copy moved aside last goes back where it was, so the timer still has an engine to
+    run. The folders aside are deleted by the caller; one that can't go back is left out of that, and the words say where."""
+    if not asides or os.path.exists(target):
+        return ""
+    last = asides.pop()
+    try:
+        os.rename(last, target)
+    except OSError:
+        return f" (the engine it replaced is kept in {last})"
+    return ""
+
+
 def install_copy() -> bool:
     """Copy the engine, its entry script, `engine/`, `prompts/`, `skills/` and `VERSION`, to the install folder, unless that
     holds this very version already. True when it copied. Installers in this version take turns on the timer lock, and
@@ -112,12 +129,11 @@ def install_copy() -> bool:
     with timer_lock():
         if os.path.exists(entry) and version_of(target) == version_of(source):
             return False
-        staging = old = ""
+        staging, asides = "", []
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             staging = tempfile.mkdtemp(prefix=f"{os.path.basename(target)}.new.", dir=os.path.dirname(target))
             os.chmod(staging, 0o755)
-            old = f"{staging}.old"
             for name in COPIED:
                 if os.path.exists(os.path.join(source, name)):
                     shutil.copy2(os.path.join(source, name), staging)
@@ -125,14 +141,24 @@ def install_copy() -> bool:
                 if os.path.isdir(os.path.join(source, name)):
                     ignore = shutil.ignore_patterns("__pycache__")
                     shutil.copytree(os.path.join(source, name), os.path.join(staging, name), ignore=ignore)
-            if os.path.exists(target):
-                os.rename(target, old)
-            os.rename(staging, target)
-            staging = ""
+            # Moving the old copy aside and the new one in is two steps, and an installer of an older version, which
+            # takes no lock, can slip its own copy in between: then the target is there again, and it is moved aside too.
+            for attempt in range(SWAP_TRIES):
+                if os.path.exists(target):
+                    asides.append(f"{staging}.old{attempt}")
+                    os.rename(target, asides[-1])
+                try:
+                    os.rename(staging, target)
+                    staging = ""
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.ENOTEMPTY, errno.EEXIST) or attempt == SWAP_TRIES - 1:
+                        raise
         except OSError as error:
-            raise Error(f"can't install the engine to {target}: {error}") from None
+            kept = restore_aside(target, asides)
+            raise Error(f"can't install the engine to {target}: {error}{kept}") from None
         finally:
-            for leftover in (staging, old):
+            for leftover in [staging] + asides:
                 if leftover:
                     shutil.rmtree(leftover, ignore_errors=True)
     return True
