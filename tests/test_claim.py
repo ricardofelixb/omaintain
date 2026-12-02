@@ -723,6 +723,15 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent stopped without pushing"])
         self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "no-push"))
 
+    def test_an_agent_that_ends_well_without_a_push_is_started_again_and_told_so(self):
+        self.claimed_run()
+        (self.agent_dir() / "me-app.resolver-1.done").write_text("0\n")
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("resolving", 1, 2))
+        self.assertIn(review.AGAIN_FIRST, (self.agent_dir() / "me-app.prompt.md").read_text())
+        self.assertFalse((self.agent_dir() / "me-app.resolver-1.done").exists())  # the new run's, once it ends
+
     def loop_action(self, action):
         out = io.StringIO()
         with redirect_stdout(out):

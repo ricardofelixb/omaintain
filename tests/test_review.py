@@ -107,10 +107,18 @@ class Step(unittest.TestCase):
         self.assertEqual(review.verdict("VERDICT: cleanish"), (None, ""))
         self.assertEqual(len(review.verdict("VERDICT: findings\n" + "x" * 9000)[1]), 8000)
 
-    def test_an_agent_that_never_pushes_needs_the_user(self):
+    def test_a_first_resolver_that_ends_well_without_a_push_starts_again(self):
         state = self.claimed()
-        done, actions = review.step(state, seen(head=CLAIM, log="working\n"), T0 + HOUR)
-        self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
+        again, actions = review.step(state, seen(head=CLAIM, log="working\n"), T0 + HOUR)
+        self.assertEqual((again["phase"], again["round"], again["again"], todo(actions)), ("resolving", 1, True, ["start-resolver"]))
+        self.assertEqual(again["run"], {"role": "resolver", "started": T0 + HOUR})
+        self.assertNotIn("again", self.resolved(again, PUSH1))  # its push goes to the reviewer as any other
+
+    def test_an_agent_that_fails_without_a_push_needs_the_user(self):
+        state = self.claimed()
+        for code in (1, None):  # it crashed, or never started
+            done, actions = review.step(state, seen(head=CLAIM, code=code), T0 + HOUR)
+            self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
         self.assertEqual(review.words(done), "the agent stopped without pushing")
 
     def answered(self):
@@ -136,10 +144,17 @@ class Step(unittest.TestCase):
 
     def test_a_resolver_that_answers_findings_broken_needs_the_user(self):
         state = self.answered()
-        for said in (seen(head=PUSH1, code=1), seen(head=PUSH1, code=None), seen(head=PUSH1), seen(head=PUSH1, reply=" \n")):
+        for said in (seen(head=PUSH1, code=1), seen(head=PUSH1, code=None)):
             done, actions = review.step(state, said, T0 + 3 * HOUR)
             self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "no-push", ["comment"]))
         self.assertEqual(review.words(done), "the agent stopped without pushing")
+
+    def test_a_resolver_that_ends_well_with_neither_a_push_nor_a_reply_starts_again(self):
+        state = self.answered()
+        for said in (seen(head=PUSH1), seen(head=PUSH1, reply=" \n")):
+            again, actions = review.step(state, said, T0 + 3 * HOUR)
+            self.assertEqual((again["phase"], again["round"], again["again"], todo(actions)), ("resolving", 2, True, ["start-resolver"]))
+            self.assertEqual(again["findings"], state["findings"])
 
     def test_a_run_that_overruns_needs_the_user_and_is_left_running(self):
         state = self.claimed()
