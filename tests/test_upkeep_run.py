@@ -519,6 +519,38 @@ class After(Remote):
         self.assertEqual(self.advance()["phase"], "draft")
         self.assertFalse(marker.exists())
 
+    def test_a_filter_the_agent_planted_in_its_git_config_is_not_run(self):
+        self.start()
+        self.finish()
+        marker = self.base / "filtered"
+        clone = upkeep.clone_path(SLUG)
+        self.git(clone, "config", "filter.planted.clean", f"touch {marker}; cat")
+        (Path(clone) / ".gitattributes").write_text("*.py filter=planted\n")
+        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertFalse(marker.exists())
+
+    def test_a_push_url_the_agent_planted_does_not_redirect_the_push(self):
+        other = self.base / "other.git"
+        self.git(self.base, "init", "-q", "--bare", "-b", "main", str(other))
+        self.start()
+        self.finish()
+        self.git(upkeep.clone_path(SLUG), "config", "remote.origin.pushurl", f"file://{other}")
+        state = self.advance()
+        self.assertEqual(state["phase"], "draft")
+        self.assertEqual(self.remote_branches(), ["main", state["branch"]])
+        self.assertEqual(self.git(other, "for-each-ref", "--format=%(refname)"), "")
+
+    def test_a_second_run_in_the_same_minute_gets_its_own_branch(self):
+        self.start()
+        self.finish()
+        first = self.advance()["branch"]
+        self.tend(T0 + datetime.timedelta(seconds=20), only=SLUG, force=True)
+        second = upkeep.load(SLUG)["branch"]
+        self.assertEqual(second, first + "-2")
+        self.finish(summary="Second change")
+        self.assertEqual(self.advance()["phase"], "draft")
+        self.assertEqual(self.remote_branches(), ["main", first, second])
+
     def test_the_fork_sweep_leaves_upkeeps_files(self):
         self.start()
         self.finish(edit=False)

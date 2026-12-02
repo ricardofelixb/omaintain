@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
@@ -184,9 +185,32 @@ def identity(where: str) -> Dict[str, str]:
     return NOBODY if any(git(where, "var", name)[0] for name in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")) else {}
 
 
-def clone(slug: str, branch: str) -> Tuple[str, str, List[str]]:
-    """A fresh blobless clone of the default branch on the new branch, with the gh credential helper: (the default
-    branch, its tip, the source folders)."""
+def free_branch(where: str, branch: str) -> str:
+    """The branch name, with a number after it when a run of the same minute already pushed it: a second push would be
+    refused as not a fast-forward."""
+    taken = set(must(where, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/").split())
+    return next(name for name in (branch, *(f"{branch}-{n}" for n in range(2, 1000))) if f"origin/{name}" not in taken)
+
+
+def trusted_config(slug: str) -> str:
+    """Where the clone's config is kept as the engine set it: the agent can write the clone's own, and a filter, a push
+    URL or an include there would make the engine's git commands run its code or push elsewhere."""
+    return named(slug, ".gitconfig")
+
+
+def restore_config(slug: str) -> None:
+    """Put the config the engine set back in the clone, replacing whatever the agent made of it."""
+    config_path = os.path.join(clone_path(slug), ".git", "config")
+    try:
+        shutil.copyfile(trusted_config(slug), config_path + ".trusted")
+        os.replace(config_path + ".trusted", config_path)  # replaces a link too, rather than writing through it
+    except OSError as error:
+        raise agents.Error(f"can't restore the clone's git config: {error}") from None
+
+
+def clone(slug: str, branch: str) -> Tuple[str, str, str, List[str]]:
+    """A fresh blobless clone of the default branch on the new branch, with the gh credential helper: (the branch's
+    name, the default branch, its tip, the source folders)."""
     path = clone_path(slug)
     try:
         os.makedirs(upkeep_dir(), mode=0o700, exist_ok=True)
@@ -197,12 +221,17 @@ def clone(slug: str, branch: str) -> Tuple[str, str, List[str]]:
     if code:
         raise agents.Error(f"git clone failed (exit {code}): {brief(out, 5)}")
     default, base = must(path, "symbolic-ref", "--short", "HEAD"), must(path, "rev-parse", "HEAD")
+    branch = free_branch(path, branch)
     must(path, "checkout", "-q", "-b", branch)
     for helper in ("", "!gh auth git-credential"):  # the empty one resets the user's own helpers
         must(path, "config", "--local", "--add", "credential.helper", helper)
     must(path, "config", "--local", "commit.gpgsign", "false")
+    try:
+        shutil.copyfile(os.path.join(path, ".git", "config"), trusted_config(slug))
+    except OSError as error:
+        raise agents.Error(f"can't keep the clone's git config: {error}") from None
     names = folders(must(path, "ls-tree", "-r", "--name-only", "-z", "HEAD", raw=True).split("\0"))
-    return default, base, names
+    return branch, default, base, names
 
 
 def wrap(cmd: str, done: str, slug: str) -> str:
@@ -222,7 +251,7 @@ def launch(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Calla
     if not preset:
         raise agents.Error("no agent is installed")
     state["branch"] = f"{BRANCH}{at:%Y%m%d-%H%M}"
-    state["default"], state["base"], names = clone(slug, state["branch"])
+    state["branch"], state["default"], state["base"], names = clone(slug, state["branch"])
     if not names:
         raise agents.Error("no source files to upkeep")
     state["folder"] = pick(names, state["folder"])
@@ -314,6 +343,7 @@ def look(slug: str, state: Dict[str, Any]) -> Dict[str, Any]:
     seen: Dict[str, Any] = {"done": done, "code": code, "log": review.tail(run_.get("log", "")) if done else "", "changed": False, "error": ""}
     if done and code == 0:
         try:
+            restore_config(slug)
             seen["changed"] = bool(must(clone_path(slug), "status", "--porcelain").strip()) or must(clone_path(slug), "rev-parse", "HEAD") != state["base"]
         except agents.Error as error:
             seen["error"] = str(error)
@@ -333,7 +363,7 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
         git(where, "commit", "-q", "-m", title, *(["-m", rest.strip()] if rest.strip() else []), env=identity(where))
         if must(where, "status", "--porcelain").strip():
             raise agents.Error("git commit failed: the changes are still uncommitted")
-    must(where, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")  # plain: never forced
+    must(where, "push", "-q", github.remote_url(slug), f"HEAD:refs/heads/{branch}")  # plain: never forced, and to the repo's own URL
     tmp = tmp_dir(slug)
     os.makedirs(tmp, mode=0o700, exist_ok=True)
     body = os.path.join(tmp, "body.md")
