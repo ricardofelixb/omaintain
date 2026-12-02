@@ -305,6 +305,85 @@ ShellRoot {
       expect(asked.slice(-3).map(function(words) { return words.join(" ") }), ["set owner/own local-checks on",
         "set owner/own check-command make test", "set owner/own check-command none"], "a fork's own settings go to the engine by its slug")
     },
+    function() {
+      const row = function(slug, enabled) { return {slug: slug, enabled: enabled} }
+      expect(Model.split([row("a", false), row("b", true), row("c", false), row("d", true)]),
+        {on: [row("b", true), row("d", true)], off: [row("a", false), row("c", false)]}, "split puts the rows on first and the rest in the fold, each in order")
+      expect([Model.split([]), Model.split([row("a", true)])], [{on: [], off: []}, {on: [row("a", true)], off: []}], "split of nothing, and with no row off")
+      const schedule = {weekdays: ["monday", "thursday"], hour: 3}
+      const line = function(run, when, enabled) {
+        return Model.upkeepLine({slug: "me/app", enabled: enabled !== false, merge: false, run: run}, schedule, when.getTime())
+      }
+      const friday = new Date(2026, 11, 4, 10, 0), mondayEarly = new Date(2026, 11, 7, 2, 0), mondayLate = new Date(2026, 11, 7, 4, 0)
+      expect([line(null, friday), line(null, mondayEarly), line(null, mondayLate)],
+        ["next run Monday 03:00", "next run Monday 03:00", "next run Thursday 03:00"], "a repo that never ran says when upkeep runs next")
+      expect(line(null, friday, false), "", "a repo that is off says nothing")
+      expect(Model.upkeepLine({slug: "me/app", enabled: true, run: null}, {weekdays: [], hour: 3}, friday.getTime()), "",
+        "no line without a schedule to read")
+      expect(["implementing", "reviewing", "checks", "fixing", "fixing-ci"].map(function(phase) {
+        return line({phase: phase, folder: "src"}, friday)
+      }), ["working on src · implementing", "working on src · reviewing", "working on src · waiting for checks", "working on src · fixing",
+           "working on src · fixing CI"], "a loop at work says its folder and phase")
+      expect(["draft", "merged", "closed"].map(function(phase) { return line({phase: phase, folder: "src", pr: {number: 12}}, friday) }),
+        ["PR #12 · draft", "PR #12 · merged", "PR #12 · closed"], "a PR says its number and where it stands")
+      expect(line({phase: "nothing", folder: "src/ui"}, friday), "nothing worth changing in src/ui", "a pass that changed nothing")
+      expect([line({phase: "needs-you", reason: "PR #7: the checks keep failing"}, friday), line({phase: "needs-you", reason: ""}, friday)],
+        ["PR #7: the checks keep failing", "upkeep needs you"], "a repo that needs you says why")
+      expect([Model.upkeepUrl({slug: "me/app", run: {pr: {number: 12}}}), Model.upkeepUrl({slug: "me/app", run: {pr: {number: "12/../x"}}}),
+              Model.upkeepUrl({slug: "me/app", run: null})], ["https://github.com/me/app/pull/12", "https://github.com/me/app", "https://github.com/me/app"],
+        "the PR's link is built from the slug and its number, else the repo's")
+      expect(["implementing", "reviewing", "fixing", "fixing-ci", "checks", "draft", "needs-you"].map(function(phase) {
+        return Model.upkeepActive({enabled: true, run: {phase: phase}})
+      }), [true, true, true, true, false, false, false], "an agent runs in the first four phases, where Run now waits")
+      const repos = [{slug: "me/api", enabled: true, run: {phase: "needs-you", reason: "PR #7: the checks keep failing", pr: {number: 7}}},
+                     {slug: "me/off", enabled: false, run: {phase: "needs-you", reason: "old"}},
+                     {slug: "me/ok", enabled: true, run: {phase: "draft", pr: {number: 2}}}]
+      expect(Model.upkeepNeeds({repos: repos}), [{slug: "me/api", kind: "upkeep", text: "me/api: PR #7: the checks keep failing",
+        url: "https://github.com/me/api/pull/7"}], "only a repo that is on and needs you is a needs-you row")
+      expect([Model.upkeepNeeds(null), Model.upkeepNeeds({})], [[], []], "no rows before the first listing")
+      expect([Model.upkeepSummary("ok", repos), Model.upkeepSummary("ok", []), Model.upkeepSummary("", [])],
+        ["2 of 3 repos switched on · 1 needs you", "no repos of your own on GitHub", "your own repos on GitHub"],
+        "the hero counts the repos on and those that need you")
+      since = calls().length
+      forks.showUpkeep()
+    },
+    function() {
+      expect(calls().slice(since), ["upkeep status --json"], "the Upkeep tab lists the repos once when it is first shown")
+      expect([forks.upkeep.state, forks.upkeepRepos.map(function(repo) { return repo.slug })], ["ok", ["me/app", "me/api", "me/site"]],
+        "the listing is kept")
+      expect(forks.badgeCount, 1, "an upkeep repo that needs you is in the badge")
+      since = calls().length
+      forks.setUpkeep("me/app", true)
+      forks.setUpkeepMerge("me/app", true)
+      expect([forks.upkeepRepos[0].enabled, forks.upkeepRepos[0].merge], [true, true], "both flip at once")
+    },
+    function() {
+      const asked = calls().slice(since)
+      expect(asked.slice(0, 2), ["upkeep on me/app", "upkeep merge me/app on"], "the switch then the merge go in click order")
+      expect(asked.slice(2).sort(), ["status --json", "upkeep status --json"], "both listings are read after them")
+      expect([forks.upkeepFailed, forks.upkeepNote], [false, ""], "no failure")
+      expect([forks.upkeepRepos[0].enabled, forks.upkeepRepos[0].merge], [true, true], "the engine's listing agrees")
+      expect(Model.upkeepLine(forks.upkeepRepos[0], forks.upkeep.schedule, new Date(2026, 11, 4, 10, 0).getTime()), "next run Monday 03:00",
+        "the repo just switched on says when it runs")
+      expect(forks.canRunUpkeep("me/app"), true, "Run now is open for a repo on whose agent is not running")
+      forks.applyUpkeep('{"state":"ok","repos":[{"slug":"me/app","enabled":true,"merge":true,"run":{"phase":"fixing","folder":"src"}}]}', "")
+      expect(forks.canRunUpkeep("me/app"), false, "Run now waits while the repo's agent runs")
+      forks.applyUpkeep(String(JSON.stringify({state: "ok", repos: [{slug: "me/app", enabled: true, merge: true, run: null}]})), "")
+      since = calls().length
+      forks.runUpkeep("me/app")
+      forks.runUpkeep("me/app")  // not twice
+    },
+    function() {
+      expect(calls().slice(since).filter(function(line) { return line.startsWith("upkeep run") }), ["upkeep run --repo me/app --now"],
+        "Run now starts the repo's run once")
+      since = calls().length
+      forks.setUpkeep("me/app", false)
+      expect(forks.upkeepRepos[0].enabled, false, "switching off flips at once")
+    },
+    function() {
+      expect(calls().slice(since)[0], "upkeep off me/app", "the switch queue sends the off too")
+      expect(forks.error, "", "an upkeep switch's answer is not read as a fork listing")
+    },
   ]
   property int step: 0
   property int since: 0
