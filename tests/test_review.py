@@ -86,13 +86,34 @@ class Step(unittest.TestCase):
         state, actions = review.step(state, seen(head=PUSH2, verdict="VERDICT: clean"), T0 + 4 * HOUR)
         self.assertEqual((state["phase"], todo(actions)), ("clean", ["comment", "ready-pr"]))
 
-    def test_findings_go_back_to_the_resolver_however_many_rounds_it_takes(self):
+    def test_findings_go_back_to_the_resolver_for_20_launches_then_the_user_gets_the_last(self):
         state = self.claimed()
-        for round_ in range(1, 9):
+        for round_ in range(1, review.LAUNCHES):
             state = self.resolved(state, PUSH1 if round_ % 2 else PUSH2, T0 + round_)
-            state, actions = review.step(state, seen(head=state["reviewed"], verdict="VERDICT: findings\n1. put back X"), T0 + round_)
+            state, actions = review.step(state, seen(head=state["reviewed"], verdict=f"VERDICT: findings\n{round_}. put back X"), T0 + round_)
             self.assertEqual((state["phase"], state["round"], todo(actions)), ("resolving", round_ + 1, ["start-resolver"]))
+        self.assertEqual(review.LAUNCHES, 20)
+        state = self.resolved(state, PUSH1, T0 + 30)
+        done, actions = review.step(state, seen(head=PUSH1, verdict="VERDICT: findings\n20. put back Y"), T0 + 30)
+        self.assertEqual((done["phase"], done["reason"], done["findings"], todo(actions)), ("needs-you", "limit", "20. put back Y", ["comment"]))
+        self.assertEqual(review.words(done), "still going after 20 rounds")
+        self.assertIn("20. put back Y", review.needs_text(done))
         self.assertNotIn("rounds", state)
+
+    def test_every_launch_counts_toward_the_limit_a_relaunch_too(self):
+        state = self.claimed()
+        for launch in range(2, review.LAUNCHES + 1):  # each run ends well with neither a push nor a reply
+            state, actions = review.step(state, seen(head=CLAIM), T0 + launch)
+            self.assertEqual((state["phase"], state["launches"], todo(actions)), ("resolving", launch, ["start-resolver"]))
+        done, actions = review.step(state, seen(head=CLAIM), T0 + 30)
+        self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "limit", ["comment"]))
+
+    def test_a_loop_saved_before_the_limit_counts_its_rounds(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        state.pop("launches")
+        state["round"] = review.LAUNCHES
+        done, _ = review.step(state, seen(head=PUSH1, verdict="VERDICT: findings\n1. x"), T0 + 2 * HOUR)
+        self.assertEqual((done["phase"], done["reason"]), ("needs-you", "limit"))
 
     def test_a_reviewer_with_no_verdict_needs_the_user(self):
         state = self.resolved(self.claimed(), PUSH1)
