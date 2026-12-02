@@ -118,6 +118,22 @@ class Command(unittest.TestCase):
                 ran = subprocess.run([str(shell), "-lc", agents.logged("myagent", agents.preset("pi"), log)], check=False)
             self.assertEqual((ran.returncode, Path(log).read_text()), (0, "from the login shell\n"))
 
+    def test_what_the_login_shell_wrote_to_the_log_before_and_after_the_run_is_redacted_too(self):
+        token = "ghp_" + "a" * 36
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, "run.log")
+            log.write_text(f"===== x =====\nrc says {token}\n")
+            self.assertEqual(runlog.main(["plain", str(log), "--", "/bin/sh", "-c", "echo ok"]), 0)
+            self.assertEqual(log.read_text().count(token), 0)
+            self.assertTrue(log.read_text().startswith("===== x =====\nrc says "))
+            self.assertTrue(log.read_text().endswith("ok\n"))
+
+    def test_a_started_run_says_where_its_own_output_begins(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, "run.log")
+            found = agents.start("true", folder, log, dict(os.environ), spawn=mock.MagicMock(), heading="===== a =====")
+            self.assertEqual(found["from"], len("===== a =====\n"))
+
     def test_the_wrapped_command_a_run_gets_keeps_its_exit_code_and_its_prompt_redirect(self):
         claude, pi = agents.preset("claude"), agents.preset("pi")
         self.assertIn("--output-format stream-json --verbose", agents.command(claude, "/p"))

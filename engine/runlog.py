@@ -157,11 +157,24 @@ def render(lines: Iterable[str], out: TextIO, format_: str = "claude") -> None:
             out.flush()
 
 
+def scrub(path: str) -> None:
+    """What the login shell around the run wrote to the log itself, redacted too: nothing else writes while this waits."""
+    with open(path, "r+", encoding="utf-8", errors="replace") as log:
+        text = log.read()
+        clean = github.redact(text)
+        if clean != text:
+            log.seek(0)
+            log.write(clean)
+            log.truncate()
+
+
 def main(args: List[str]) -> int:
     if len(args) < 2 or args[0] not in FORMATS or (len(args) > 2 and args[2] != "--"):
         print("usage: runlog.py claude|plain LOG [-- COMMAND...]", file=sys.stderr)
         return 2
     format_, path, command = args[0], args[1], args[3:]
+    if os.path.exists(path):
+        scrub(path)
     with open(path, "a", encoding="utf-8", errors="replace") as out:
         if not command:
             render(sys.stdin, out, format_)
@@ -170,7 +183,8 @@ def main(args: List[str]) -> int:
         assert child.stdout is not None
         render((raw.decode("utf-8", "replace") for raw in child.stdout), out, format_)
         code = child.wait()
-        return code if code >= 0 else 128 - code  # the signal's, as the shell says it
+    scrub(path)
+    return code if code >= 0 else 128 - code  # the signal's, as the shell says it
 
 
 if __name__ == "__main__":

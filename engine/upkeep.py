@@ -601,7 +601,7 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
         return {"done": True, "stop": stop} if stop else read_checks(slug, state, at)
     done, code = review.finished(run_)
     seen: Dict[str, Any] = {
-        "done": done, "code": code, "log": review.tail(run_.get("log", "")) if done else "", "changed": False, "error": "", "verdict": None,
+        "done": done, "code": code, "log": review.tail(run_.get("log", ""), begins=run_.get("from", 0)) if done else "", "changed": False, "error": "", "verdict": None,
         "stop": stop,
     }  # fmt: skip
     if done and code == 0:

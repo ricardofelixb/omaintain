@@ -836,8 +836,8 @@ def start(
     has a systemd session: its unit's cgroup holds all it starts. Otherwise in a session of its own. `tag`, NAME=VALUE, is set in
     its environment. One in a unit with a `limit` has that unit killed after that many seconds. `tmp` is made its temp
     folder, empty, so that what its tools write there goes with the run. Returns how to tell it still runs:
-    {"unit": name} or {"pid": pid}. A run with a `heading` adds a section to the log, which a run before it may have
-    written: the log is kept, and the heading is its first line."""
+    {"unit": name} or {"pid": pid}, and, with a heading, "from", the log's size when the run began. A run with a `heading` adds a section
+    to the log, which a run before it may have written: the log is kept, and the heading is its first line."""
     argv = [login_shell(), "-lc", cmd]
     limited = [f"--property=RuntimeMaxSec={limit}", "--property=KillSignal=SIGKILL"] if limit else []  # not SIGTERM
     if tag:
@@ -847,6 +847,7 @@ def start(
         if heading:
             sep = "\n" if os.path.getsize(log) else ""
             note(log, sep + heading)
+        begun = {"from": os.path.getsize(log)} if heading else {}  # where the run's own output starts
         if tmp:
             remove(tmp)
             os.makedirs(tmp, mode=0o700)
@@ -871,5 +872,5 @@ def start(
         # The launcher exits after systemd starts the unit, not after the agent exits. Until then is-active can lie.
         if isinstance(pid, int) and child.wait():
             raise Error(f"can't start the agent: {unit} failed to launch; see {log}")
-        return {"unit": unit}
-    return {"pid": pid} if isinstance(pid, int) else {}
+        return {"unit": unit, **begun}
+    return {"pid": pid, **begun} if isinstance(pid, int) else begun

@@ -450,15 +450,12 @@ def sweep() -> None:
         pass  # the next run sweeps
 
 
-SECTION = re.compile(r"^===== .* =====\n?", re.M)  # the line a run's section of its log starts with (agents.heading)
-
-
-def tail(path: str, size: int = 65536) -> str:
-    """The end of a run's log, of its last section only: the log holds the runs before it too."""
+def tail(path: str, size: int = 65536, begins: int = 0) -> str:
+    """The end of a run's log, from `begins` at the earliest: the log holds the runs before it too."""
     try:
         with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - size))
-            return SECTION.split(f.read().decode("utf-8", "replace"))[-1]
+            f.seek(max(begins, os.path.getsize(path) - size))
+            return f.read().decode("utf-8", "replace")
     except OSError:
         return ""
 
