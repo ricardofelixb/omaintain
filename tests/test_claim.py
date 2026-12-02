@@ -716,6 +716,18 @@ class ReviewClaim(ClaimCase):
         self.assertEqual((loop["phase"], loop["reason"], len(self.spawned)), ("needs-you", "no-push", 3))
         self.assertIn("BLOCKED: human decision required", review.words(loop))
 
+    def test_a_log_blocked_long_before_its_end_needs_the_user(self):
+        self.reviewing()
+        self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
+        self.run_forks()
+        (self.agent_dir() / "me-app.reply.md").write_text("1. The banner is upstream's now.\n")
+        (self.agent_dir() / "me-app.resolver-2.log").write_text("BLOCKED: needs credentials\n" + "y" * 70000 + "\n")
+        (self.agent_dir() / "me-app.resolver-2.done").write_text("0\n")
+        self.run_forks()
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["reason"], len(self.spawned)), ("needs-you", "no-push", 3))
+        self.assertIn("BLOCKED: needs credentials", review.words(loop))
+
     def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
         head = self.reviewing()
         self.pushed_a_while_ago(head)
