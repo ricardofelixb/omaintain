@@ -681,7 +681,10 @@ Item {
     // Each role's harness is listed once, one listing at a time.
     function listRoles() {
         var copy = Object.assign({}, listings);
-        [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)].concat(upkeepRolesWanted ? [Model.tuningOf(upkeepAgent, null, false)] : []).forEach(function(role) {
+        var roles = [Model.tuningOf(agent, review, false), Model.tuningOf(agent, review, true)];
+        if (upkeepRolesWanted)
+            roles.push(Model.tuningOf(upkeepAgent, null, false));
+        roles.forEach(function(role) {
             if (role && role.preset !== "" && copy[role.preset] === undefined) {
                 copy[role.preset] = "listing";
                 listingQueue = listingQueue.concat([role.preset]);
