@@ -416,7 +416,7 @@ class Job:
         self.track(number, tip, self.made(claim), tip == claim, state)
         if state["phase"] in review.ACTIVE:
             doing = "reviewing" if state["phase"] == "reviewing" else "an agent resolves"
-            self.log(f"{doing} the upstream sync conflicts (round {state['round']} of {state['rounds']})")
+            self.log(f"{doing} the upstream sync conflicts (round {state['round']})")
             return True
         if state["phase"] == "needs-you":
             self.loop_said = True
@@ -475,9 +475,8 @@ class Job:
         prompt_path, log = agents.named(slug, ".prompt.md"), agents.named(slug, ".log")
         loop: Optional[Dict[str, Any]] = None
         if reviewed:
-            rounds = config.review()["rounds"]
             known = {"base": self.base, "theirs": self.theirs, "sha": theirs, "files": files, "parent": self.fork.parent, "pr": number, "identity": self.identity}
-            loop, _ = review.step(review.begin(claim, rounds, known), {"done": False}, now().timestamp())
+            loop, _ = review.step(review.begin(claim, known), {"done": False}, now().timestamp())
             log = review.run_files(slug, "resolver", 1)[0]
         with review.lock(slug, review.WAKE_WAIT if reviewed else 0):  # its exit wake reads the loop once saved
             try:

@@ -151,14 +151,15 @@ second agent, the reviewer, checks its merge in a detached worktree at the head 
 `prompts/review.md` or your own: each conflict kept both sides' intent, no file both sides changed was taken whole from
 one side, no fork change was dropped, the repo's quick checks pass. It writes
 `$XDG_STATE_HOME/omaintain/agents/<owner>-<name>.verdict.md`, first line `VERDICT: clean` or
-`VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round; it
+`VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round, as
+many rounds as it takes to a clean verdict, with no limit: only a failure below stops it sooner; it
 fixes them, or answers that a finding is wrong in `<owner>-<name>.reply.md`, and the reviewer gets that answer with the
 merge again, also when the agent pushed nothing. A
 clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. The
 clean comment carries the claim and the head it approves, so no machine merges a later push, and a later claim's
 PR that you mark ready isn't held by it; the claimer puts such a PR back to
-draft. After the last round with findings, a reviewer with no verdict, an agent that stopped without pushing (in a
-later round, one that said `BLOCKED:`, failed or wrote no reply), a push
+draft. After a reviewer with no verdict, an agent that stopped without pushing (in a
+later round, one that failed or wrote no reply), a push
 during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, and only once it is one
 are the findings commented on it and the fork needs you (kind
 `review`): finish by hand and mark the PR ready, or wait for upstream's next news. Each run's exit wakes the loop's next
@@ -167,7 +168,6 @@ a draft whose claim says `review: on`; it reports it under review on the claimer
 
 ```bash
 omaintain set-review on|off                 # on by default
-omaintain set-review --rounds 3             # 1 to 5 rounds before the fork needs you
 omaintain set-review --agent claude|same    # an installed preset, or the conflict agent (same)
 omaintain set-review --custom '<command>'   # the placeholders of a custom agent, plus {verdict} and {sha}
 omaintain set-review --model <m>|default --effort <e>|default   # the reviewer's own, as in Agent
@@ -175,7 +175,7 @@ omaintain instructions edit|reset|show --review
 ```
 
 In a reviewer's custom command `{checkout}` is the review worktree, `{verdict}` the verdict file and `{sha}` the merge
-under review; `{prompt}` is required. Every round runs two agents, so a fork that needs 3 rounds costs up to six runs.
+under review; `{prompt}` is required. Every round runs two agents, so a fork that needs 3 rounds costs six runs.
 Each run writes its own log, `agents/<owner>-<name>.<resolver|reviewer>-<round>.log`.
 
 The agents leave nothing behind. Each run gets a temp folder of its own (`TMPDIR`, `TMP` and `TEMP` point at
@@ -198,7 +198,7 @@ omaintain set-conventions on      # or off
 With it on, the conflict agent also follows the omaintain-forks skill shipped in `skills/omaintain-forks/SKILL.md`
 (MIT, from the fork script this plugin replaces): fork code lives in fork-owned folders behind one-line hooks, and a
 `docs/fork.md` inventory is walked after each merge. Its prompt is then the facts, the instructions, and a
-`# Fork conventions` section holding the skill, told to stop with `BLOCKED:` where the skill says to ask. With it off
+`# Fork conventions` section holding the skill, told to choose what keeps the fork's behavior, and say so, where the skill says to ask. With it off
 no word of the skill is in the prompt.
 
 The panel's switch also gives your everyday agents the same skill, on the machine showing the panel only:
@@ -433,12 +433,12 @@ switched-on fork it also adds `pr` (`null` or `number`, `url`, `draft`,
 `checks` as `passed`, `ready` (passed, with merge off), `failed`, `pending`, `none`, or `unknown` when the PR is known but
 its checks can't be read, and the `failed` names), `lastRun` and `needsYou` (a list
 of `{kind, text}`, kind being `checks-failed`, `agent-stuck`, `no-agent`, `conflict`, `review` or `warning`), `agent` (`null`, or `since`, `log` and `working` while the claim is younger than
-6 hours), `review` (`null`, or the loop's `phase`, `round`, `rounds`, `reason`, `findings` and `log`), and `lastLog` (the kept log
+6 hours), `review` (`null`, or the loop's `phase`, `round`, `reason`, `findings` and `log`), and `lastLog` (the kept log
 of a loop that is over, or `""`). Each also has its own `tags`, `localChecks` and `checkCommand`, and `check` (`null`, or the `sha`,
 `state`, `log` and `timedOut` of its newest local check; `state` is `running`, `passed`, `failed`, or `""` for one to run
 again). A fork waiting
 for an agent has `waiting: true` in its `agent` or `review` object. Top-level fields include `needsYouTotal` over all
-forks, `review` (`enabled`, `rounds`, `agent`, `model`, `effort`, `instructions`), `schedule` (`every`, `weekday`, `hour`),
+forks, `review` (`enabled`, `agent`, `model`, `effort`, `instructions`), `schedule` (`every`, `weekday`, `hour`),
 `settings` (`sync`, `merge`, `agent`, for all forks), and `agent`: `chosen` (`{"preset": id}`, `{"custom": command}`, or `null` with none
 installed), `installed` (the presets found, `id`, `name`, `path`), `model` and `effort` (`null` for the harness's
 default) and `instructions` (`shipped` or `user`), and the

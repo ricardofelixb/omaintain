@@ -110,7 +110,10 @@ MERGE_REPORT = (
     "checks, each failure marked new or also upstream's."
 )
 # The skill is written for an agent that someone answers; the one of a conflict has nobody.
-UNATTENDED = "Nobody answers questions here, so where these conventions say to ask, stop with `BLOCKED:` instead."
+UNATTENDED = (
+    "Nobody answers questions here, so where these conventions say to ask, choose what keeps the fork's behavior and "
+    "say so in your report."
+)
 
 
 class Facts(NamedTuple):

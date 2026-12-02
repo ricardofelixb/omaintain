@@ -44,7 +44,8 @@ judge each one, and dig further with the commands below wherever the report does
 When the facts list the previous round's findings, check each one again. The other agent fixed it in a new commit, or,
 where it judged the finding wrong, pushed nothing for it and said why in its answer, listed after the findings; the
 merge under review is then the one you saw before. An answer that holds settles its finding. Repeat a finding that
-neither a fix nor the answer settles, saying why, and raise new ones as in any round.
+neither a fix nor the answer settles, saying why, and raise new ones as in any round. The loop runs until your verdict
+is clean, with no round limit: repeat a finding because it still holds, never only to be safe.
 
 ## The verdict
 

@@ -124,9 +124,9 @@ function reviewText(fork) {
   var loop = fork && fork.enabled ? fork.review : null
   if (!loop || typeof loop.phase !== "string") return ""
   if (loop.waiting) return "waiting for the agent"
-  var round = Number(loop.round) || 1, rounds = Number(loop.rounds) || round
+  var round = Number(loop.round) || 1
   if (loop.phase === "claimed" || loop.phase === "resolving") return "agent resolving (round " + round + ")"
-  if (loop.phase === "reviewing") return "reviewing round " + round + " of " + rounds
+  if (loop.phase === "reviewing") return "reviewing round " + round
   if (loop.phase === "clean") return "review clean, waiting for checks"
   return String(loop.reason || "the review needs you")
 }
@@ -312,7 +312,7 @@ function reviewCustom(review) {
 function reviewAfterSave(saved, previous, resolver) {
   var choice = saved.agent && Object.keys(saved.agent).length > 0 ? saved.agent : null
   var tuning = choice || resolver || {}
-  return { enabled: saved.enabled, rounds: saved.rounds, agent: choice,
+  return { enabled: saved.enabled, agent: choice,
            model: tuning.model || null, effort: tuning.effort || null,
            instructions: previous ? previous.instructions : null }
 }
@@ -523,8 +523,8 @@ function changeAnswer(exitCode, out, err) {
     if (Array.isArray(answer.searched))
       return { failed: false, note: "Saved: updates " + (answer.enabled ? "on" : "off") + ". " + foldersText(answer), updates: answer }
     if (answer.settings) return { failed: false, note: "", settings: answer.settings }
-    if (typeof answer.rounds === "number" && typeof answer.enabled === "boolean")
-      return { failed: false, note: "Saved: review " + (answer.enabled ? "on, " + plural(answer.rounds, "round") : "off"), review: answer }
+    if (typeof answer.enabled === "boolean" && answer.agent !== undefined)
+      return { failed: false, note: "Saved: review " + (answer.enabled ? "on" : "off"), review: answer }
     if (typeof answer.conventions === "boolean")
       return { failed: false, note: "Saved: fork conventions " + (answer.conventions ? "on" : "off"), conventions: answer.conventions }
     if (answer.chosen !== undefined)

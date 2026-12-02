@@ -1,6 +1,6 @@
 """The review loop: after the resolver pushes its merge, a second agent reviews it; its findings go back to the
-resolver until the review is clean, the rounds run out, or something needs the user. `step` is the state machine,
-pure; `advance` gathers what it needs, under a lock per fork, and does what it says."""
+resolver until the review is clean, however many rounds that takes, or something fails and needs the user. `step` is
+the state machine, pure; `advance` gathers what it needs, under a lock per fork, and does what it says."""
 
 import contextlib
 import fcntl
@@ -31,7 +31,7 @@ CONVENTIONS = (
 )
 WARNING = "the review of the agent's merge needs you: "
 REASONS = {
-    "cap": "the reviewer still had findings after {rounds} rounds",
+    "cap": "the reviewer still had findings",  # a loop from when the rounds had a cap
     "no-verdict": "the reviewer gave no verdict",
     "no-push": "the agent stopped without pushing",
     "overrun": "an agent ran over 6 hours",
@@ -44,11 +44,11 @@ MARK = re.compile(r"<!-- omaintain review: (clean|needs-you) claim ([0-9a-f]{40}
 ENTRY = agents.ENTRY
 
 
-def begin(claim: str, rounds: int, facts: Dict[str, Any]) -> Dict[str, Any]:
+def begin(claim: str, facts: Dict[str, Any]) -> Dict[str, Any]:
     """A new loop for the claim: its first step starts the resolver. `facts` are the conflict's, for the prompts:
     base, theirs, sha, files, parent, pr."""
     return {
-        "claim": claim, "phase": "claimed", "round": 0, "rounds": rounds, "base": claim, "reviewed": "",
+        "claim": claim, "phase": "claimed", "round": 0, "base": claim, "reviewed": "",
         "findings": "", "reason": "", "detail": "", "facts": dict(facts), "run": None,
     }  # fmt: skip
 
@@ -63,15 +63,9 @@ def verdict(text: Optional[str]) -> Tuple[Optional[str], str]:
     return None, ""
 
 
-def blocked(log: str) -> str:
-    """The last `BLOCKED:` line of a run's log, '' when it has none."""
-    found = [line.strip() for line in log.splitlines() if line.strip().startswith("BLOCKED:")]
-    return found[-1][:500] if found else ""
-
-
 def words(state: Dict[str, Any]) -> str:
     """Why the fork needs the user, in words."""
-    said = REASONS.get(state.get("reason", ""), "the review needs you").format(rounds=state.get("rounds"))
+    said = REASONS.get(state.get("reason", ""), "the review needs you")
     return f"{said}: {state['detail']}" if state.get("detail") else said
 
 
@@ -101,7 +95,7 @@ def last_mark(said: List[Tuple[str, str]], claim: str) -> Tuple[str, str]:
 
 def clean_text(state: Dict[str, Any]) -> str:
     return (
-        f"The review of {state['reviewed']} is clean (round {state['round']} of {state['rounds']}): this PR merges "
+        f"The review of {state['reviewed']} is clean (round {state['round']}): this PR merges "
         f"once its checks pass.\n\n{mark('clean', state['claim'], state['reviewed'])}"
     )
 
@@ -115,8 +109,8 @@ def needs_text(state: Dict[str, Any]) -> str:
 
 def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The next state and what to do, from what the engine saw: whether the current run is done, its exit code, the
-    branch's head on GitHub, the verdict file's text and the run's log. The state given is left as it is. What the
-    engine does on GitHub is taken as done (`told`, `marked`, `readied`); it says otherwise when it failed, and the
+    branch's head on GitHub, the verdict file's text and the resolver's reply. The state given is left as it is. What
+    the engine does on GitHub is taken as done (`told`, `marked`, `readied`); it says otherwise when it failed, and the
     next step does it again."""
     state = dict(state)
     phase = state["phase"]
@@ -151,11 +145,10 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         return state, [{"do": "none"}]
     if phase == "resolving":
         reply = (seen.get("reply") or "").strip()
-        said = blocked(seen.get("log") or "") or blocked(reply)  # all of the reply: the reviewer gets less of it
         # a later round answers findings: a reply without a push, from a run that ended well, goes to the reviewer
-        answered = state["round"] > 1 and seen.get("code") == 0 and bool(reply) and not said
+        answered = state["round"] > 1 and seen.get("code") == 0 and bool(reply)
         if head == state["base"] and not answered:
-            return needs_you("no-push", said)
+            return needs_you("no-push")
         state.update(phase="reviewing", reviewed=head, answer=reply[:FINDINGS_MAX], run=run("reviewer", now))
         return state, [{"do": "start-reviewer"}]
     if head != state["reviewed"]:
@@ -167,8 +160,6 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
     if kind is None:
         return needs_you("no-verdict")
     state["findings"] = findings
-    if state["round"] >= state["rounds"]:
-        return needs_you("cap")
     state.update(phase="resolving", round=state["round"] + 1, base=head, run=run("resolver", now))
     return state, [{"do": "start-resolver"}]
 
@@ -209,7 +200,7 @@ def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_pat
         f"- Upstream: {facts.get('parent') or 'upstream'}, `upstream/{facts['theirs']}` at {facts['sha']}.",
         f"- Merge under review: {state['reviewed']}, on `{BRANCH}`.",
         f"- Files that conflicted: {shown}.",
-        f"- Review round {state['round']} of {state['rounds']}.",
+        f"- Review round {state['round']}.",
         f"- Verdict file: {verdict_path}",
         agents.MERGE_REPORT,
     ]
@@ -233,7 +224,7 @@ def summary() -> Dict[str, Any]:
     try:
         held = config.review()
     except config.ConfigError:
-        held = {"enabled": True, "rounds": config.DEFAULT_REVIEW_ROUNDS, "agent": {}}  # status reports the broken config
+        held = {"enabled": True, "agent": {}}  # status reports the broken config
     try:
         whose = agents.instructions_in_use(review=True)[0]
     except (OSError, ValueError):
@@ -395,20 +386,10 @@ def sweep() -> None:
         pass  # the next run sweeps
 
 
-def blocked_lines(path: str) -> str:
-    """The `BLOCKED:` lines of the whole log, read a line at a time; '' without one."""
+def read(path: str) -> Optional[str]:
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            return "".join(line for line in f if line.strip().startswith("BLOCKED:"))
-    except OSError:
-        return ""
-
-
-def read(path: str, limit: int = FINDINGS_MAX * 4) -> Optional[str]:
-    """The file's text, its first `limit` characters (all of it for -1); None when there is none."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read(limit)
+            return f.read(FINDINGS_MAX * 4)
     except OSError:
         return None
 
@@ -524,9 +505,8 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if git(clone, "merge-base", "--is-ancestor", state["claim"], head)[0] == 1:
                 return None
     verdict_text = read(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" else None
-    reply = read(reply_file(slug), -1) if state["phase"] == "resolving" and done else None  # step reads all for BLOCKED:
-    log = blocked_lines(run_.get("log", "")) if done else ""  # all step reads of it, however far back
-    return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "log": log, "reply": reply}
+    reply = read(reply_file(slug)) if state["phase"] == "resolving" and done else None
+    return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "reply": reply}
 
 
 def open_prs(slug: str) -> Optional[Dict[int, bool]]:
@@ -558,7 +538,7 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
         elif action["do"] == "start-reviewer":
             try:
                 state["run"] = start_reviewer(slug, state, spawn)
-                say(f"{slug}: review round {state['round']} of {state['rounds']} started with {state['run']['agent']}")
+                say(f"{slug}: review round {state['round']} started with {state['run']['agent']}")
             except (agents.Error, OSError, ValueError) as error:
                 say(f"{slug}: the reviewer didn't start: {error}")
                 state["run"]["done"] = ""  # read as done: no verdict, so the user is told

@@ -54,7 +54,7 @@ Item {
     // On a machine whose runner is another one, this machine's own copies (its copies.json forks), which it updates
     // itself with `updates pull` each time it reads the runner's status; null on the runner.
     property var localCopies: null
-    // The review of the agent's merge, for all forks: {enabled, rounds, agent, instructions}, as status said.
+    // The review of the agent's merge, for all forks: {enabled, agent, instructions}, as status said.
     property var review: null
     // The models and levels of each role's harness, by preset id ("listing" while asked), as `models --json` answered.
     // They are listed again each time the panel opens and for another runner, since harnesses change their lists.
@@ -462,13 +462,9 @@ Item {
 
     // The switch is the runner's; the skill's copies are this machine's, made once the runner saved the switch on
     // and taken back once it saved it off.
-    // The review switch, the rounds before the fork needs the user, and the reviewer ("same" is the resolver's agent).
+    // The review switch and the reviewer ("same" is the resolver's agent).
     function setReview(on) {
         change(["set-review", on ? "on" : "off"], "agent");
-    }
-
-    function setReviewRounds(rounds) {
-        change(["set-review", "--rounds", String(rounds)], "agent");
     }
 
     function setReviewer(id) {

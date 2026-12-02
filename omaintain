@@ -128,7 +128,6 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("set-conventions", allow_abbrev=False, help="recommended fork conventions, on or off").add_argument("value")
     reviewing = commands.add_parser("set-review", allow_abbrev=False, help="the second agent that reviews the merge")
     reviewing.add_argument("value", nargs="?", choices=("on", "off"))
-    reviewing.add_argument("--rounds", metavar="N", help="review rounds before the fork needs you, 1 to 5")
     reviewing.add_argument("--agent", metavar="ID", help="an installed preset, or same for the resolver's agent")
     reviewing.add_argument("--custom", metavar="COMMAND", help="a command that starts the reviewer")
     tuning(reviewing)
@@ -349,12 +348,11 @@ def choose_conventions(value: str) -> int:
 
 
 def choose_review(
-    value: Optional[str], rounds: Optional[str], preset: Optional[str], custom: Optional[str], model: Optional[str] = None,
-    effort: Optional[str] = None,
+    value: Optional[str], preset: Optional[str], custom: Optional[str], model: Optional[str] = None, effort: Optional[str] = None
 ) -> int:
     """`set-review`: what is given of the review, checked and saved, answered with what the config holds."""
-    if value is None and rounds is None and preset is None and custom is None and model is None and effort is None:
-        return refuse("say on, off, --rounds, --agent, --custom, --model or --effort")
+    if value is None and preset is None and custom is None and model is None and effort is None:
+        return refuse("say on, off, --agent, --custom, --model or --effort")
     if preset is not None and custom is not None:
         return refuse("choose --agent or --custom, not both")
     choice: Optional[Dict[str, str]] = None
@@ -380,7 +378,7 @@ def choose_review(
             choice = choice if choice != current else None
         elif model is not None or effort is not None:
             return refuse("the same agent as the resolver takes its model and effort")
-        config.set_review(None if value is None else value == "on", whole(rounds), choice)
+        config.set_review(None if value is None else value == "on", choice)
         print(json.dumps(config.review()))
     except (config.ConfigError, OSError) as error:
         return refuse(str(error))
@@ -935,7 +933,7 @@ def main(argv: List[str]) -> int:
     if args.command == "set-conventions":
         return choose_conventions(args.value)
     if args.command == "set-review":
-        return choose_review(args.value, args.rounds, args.agent, args.custom, args.model, args.effort)
+        return choose_review(args.value, args.agent, args.custom, args.model, args.effort)
     if args.command == "upkeep":
         return manage_upkeep(args)
     if args.command == "step":
