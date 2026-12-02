@@ -209,6 +209,17 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(self.main("upkeep", "agent"), 2)
         self.assertFalse(self.config_file().exists())
 
+    def test_the_plain_status_shows_the_schedule_and_the_agent_with_the_repos(self):
+        self.assertEqual(self.main("upkeep", "schedule", "--weekdays", "friday", "--hour", "22"), 0)
+        self.assertEqual(self.main("upkeep", "on", "me/app"), 0)
+        self.assertEqual(self.main("upkeep", "status"), 0, self.err.getvalue())
+        said = self.out.getvalue()
+        self.assertIn("on   me/app", said)
+        self.assertIn("friday at 22:00", said)
+        self.assertIn("claude", said)
+        self.assertEqual(self.main("upkeep", "repos"), 0)
+        self.assertNotIn("22:00", self.out.getvalue())
+
     # -- R4: the timer
 
     def test_the_timer_is_wanted_with_only_an_upkeep_repo_on(self):
