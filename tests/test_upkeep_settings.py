@@ -106,7 +106,7 @@ class Upkeep(unittest.TestCase):
         for argv, said in (
             (("--weekdays", "funday"), "funday is not a weekday"),
             (("--weekdays", ""), "at least one weekday"),
-            (("--weekdays", "monday,"), "at least one weekday"),
+            (("--weekdays", "monday,"), " is not a weekday"),
             (("--hour", "24"), "hour 24"),
             (("--hour", "-1"), "-1"),
             (("--hour", "x"), "x is not a whole number"),

@@ -1,0 +1,28 @@
+story_id: e04s06
+title: The gear opens the Upkeep settings - weekdays, hour, agent, model and effort
+spec: e04s06-upkeep-settings-panel.md
+repo: ricardofelixb/omaintain
+status: failing
+bcps: 3
+tasks:
+  - id: 1
+    description: Failing panel tests for toggledWeekdays, the command each upkeep setter sends and a refused save shown
+    verify: tests/run.sh
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [panel, upkeep] }
+  - id: 2
+    description: Service.qml upkeep setters, Model.js toggledWeekdays, Panel.qml gear by front tab and the upkeep settings page reusing harness and tuning
+    verify: tests/run.sh
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [panel, upkeep] }
+  - id: 3
+    description: README Upkeep section; VERSION and manifest.json bumped together
+    verify: grep -q '^## Upkeep' README.md && tests/run.sh
+    risk: P3
+    security: low
+    status: failing
+    allure: { severity: minor, categories: [docs] }

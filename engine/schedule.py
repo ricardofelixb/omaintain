@@ -172,9 +172,10 @@ def timer_lock() -> Iterator[None]:
 
 
 def wanted() -> List[str]:
-    """What the timer runs for: the forks switched on and, with none, what the agents left, which only a run sweeps:
-    the loop of a fork switched off until its PR is closed or merged, a last log until its week is over."""
-    return config.enabled_slugs() or list(agents.leftovers())
+    """What the timer runs for: the forks and the upkeep repos switched on and, with none, what the agents left, which
+    only a run sweeps: the loop of a fork switched off until its PR is closed or merged, a last log until its week is
+    over."""
+    return config.enabled_slugs() + config.upkeep_slugs() or list(agents.leftovers())
 
 
 def keep(slugs: List[str]) -> None:

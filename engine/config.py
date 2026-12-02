@@ -16,6 +16,7 @@ SETTINGS = {"sync": True, "merge": True, "agent": True}  # what the forks get, u
 FORK_SWITCHES = {"tags": "tags", "local-checks": "localChecks"}  # a fork's own switches as `set` names them, off until turned on
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 SCHEDULE = {"every": "week", "weekday": "monday", "hour": 3}  # when all forks sync, on the runner's own clock
+UPKEEP_SCHEDULE = {"weekdays": ["monday", "thursday"], "hour": 3}  # when upkeep runs, on the runner's own clock
 REVIEW_ROUNDS = (1, 5)  # the review rounds the user may choose
 DEFAULT_REVIEW_ROUNDS = 3
 
@@ -143,6 +144,39 @@ def migrated(data: Dict[str, Any]) -> Dict[str, Any]:
 def enabled_slugs() -> List[str]:
     forks = load()["forks"]
     return sorted(slug for slug, entry in forks.items() if isinstance(entry, dict) and entry.get("enabled") is True)
+
+
+def upkeep() -> Dict[str, Any]:
+    """The upkeep of the user's own repos, apart from the fork settings: {"repos": {slug: {"enabled", "merge"}},
+    "schedule": {"weekdays", "hour"}, "agent"}, the default for each the config lacks or holds wrong; agent {} is the
+    first installed preset."""
+    held = load().get("upkeep")
+    held = held if isinstance(held, dict) else {}
+    repos = held.get("repos") if isinstance(held.get("repos"), dict) else {}
+    when = held.get("schedule") if isinstance(held.get("schedule"), dict) else {}
+    days = when.get("weekdays")
+    days_ok = isinstance(days, list) and bool(days) and all(day in WEEKDAYS for day in days)
+    hour = when.get("hour")
+    return {
+        "repos": {
+            slug: {"enabled": entry.get("enabled") is True, "merge": entry.get("merge") is True}
+            for slug, entry in repos.items() if isinstance(entry, dict)
+        },
+        "schedule": {
+            "weekdays": [day for day in WEEKDAYS if day in days] if days_ok else list(UPKEEP_SCHEDULE["weekdays"]),
+            "hour": hour if type(hour) is int and 0 <= hour <= 23 else UPKEEP_SCHEDULE["hour"],
+        },
+        "agent": choice_of(held.get("agent")),
+    }
+
+
+def upkeep_slugs() -> List[str]:
+    return sorted(slug for slug, entry in upkeep()["repos"].items() if entry["enabled"])
+
+
+def anything_on() -> bool:
+    """Whether a fork or an upkeep repo is switched on: what the timer is for."""
+    return bool(enabled_slugs() or upkeep_slugs())
 
 
 def settings() -> Dict[str, bool]:
@@ -350,6 +384,57 @@ def set_agent(choice: Dict[str, str]) -> None:
         data = load()
         data["agent"] = choice
         save(data)
+
+
+def change_upkeep(change: Any) -> None:
+    """Read the upkeep section, let `change` edit it, save it; nothing else the config holds is touched."""
+    with transaction():
+        data = load()
+        held = upkeep()
+        change(held)
+        data["upkeep"] = held
+        save(data)
+
+
+def set_upkeep_enabled(slug: str, enabled: bool) -> None:
+    """Switch an upkeep repo on or off, keeping its merge choice; merge is off until turned on."""
+    def change(held: Dict[str, Any]) -> None:
+        held["repos"][slug] = {**held["repos"].get(slug, {"merge": False}), "enabled": enabled}
+
+    change_upkeep(change)
+
+
+def set_upkeep_merge(slug: str, merge: bool) -> None:
+    """Save a held repo's merge choice: on is a squash merge once checks pass, off a draft PR."""
+    def change(held: Dict[str, Any]) -> None:
+        if slug not in held["repos"]:
+            raise ConfigError(f"{slug} is not held by upkeep; switch it on first")
+        held["repos"][slug]["merge"] = merge
+
+    change_upkeep(change)
+
+
+def set_upkeep_schedule(weekdays: Optional[List[str]] = None, hour: Optional[int] = None) -> None:
+    """Save the parts of upkeep's schedule that are given, the weekdays in week order without repeats."""
+    if weekdays is not None:
+        wrong = next((day for day in weekdays if day not in WEEKDAYS), None)
+        if wrong is not None or not weekdays:
+            raise ConfigError(f"{wrong} is not a weekday; choose from {', '.join(WEEKDAYS)}" if weekdays else "choose at least one weekday")
+    if hour is not None and not 0 <= hour <= 23:
+        raise ConfigError(f"upkeep at hour {hour} is not possible; choose 0 to 23")
+
+    def change(held: Dict[str, Any]) -> None:
+        if weekdays is not None:
+            held["schedule"]["weekdays"] = [day for day in WEEKDAYS if day in weekdays]
+        if hour is not None:
+            held["schedule"]["hour"] = hour
+
+    change_upkeep(change)
+
+
+def set_upkeep_agent(choice: Dict[str, str]) -> None:
+    """Save upkeep's agent choice, checked by its caller; the fork agent is not touched."""
+    change_upkeep(lambda held: held.update(agent=choice))
 
 
 def save(data: Dict[str, Any]) -> None:

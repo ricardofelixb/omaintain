@@ -627,11 +627,12 @@ def reset_instructions(review: bool = False) -> None:
         pass
 
 
-def summary(found: List[Dict[str, str]]) -> Dict[str, Any]:
+def summary(found: List[Dict[str, str]], choice: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """What status says of the agent: the choice a run makes (the first installed preset when the user made none),
-    the installed presets, and whose instructions are in use."""
+    the installed presets, and whose instructions are in use. `choice` is the one to describe, upkeep's, not the
+    forks'."""
     try:
-        choice = config.agent()
+        choice = config.agent() if choice is None else choice
     except config.ConfigError:
         choice = {}  # status already reports the broken config
     if not choice and found:

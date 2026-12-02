@@ -1,0 +1,28 @@
+story_id: e04s04
+title: Upkeep PRs merge once CI is green, failing CI fixed by the agent
+spec: e04s04-upkeep-ci-and-merge.md
+repo: ricardofelixb/omaintain
+status: failing
+bcps: 8
+tasks:
+  - id: 1
+    description: Failing tests for the CI phase (pending, passed and squash merge, failed and fixed across several fixes with no stop, a fix that changed nothing rerunning the failed jobs, a crashed CI agent, missing, closed by hand, merge refused), release, sweep, timer kept for the sweep, switched off mid-run
+    verify: python3 -I -m unittest discover -s tests -p 'test_upkeep_ci.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: critical, categories: [engine, upkeep, merge] }
+  - id: 2
+    description: Move the GitHub checks judging from sync.Job to engine/ci.py with the fork job calling it and its tests unedited
+    verify: python3 -I -m unittest discover -s tests -p 'test_sync.py' -v && python3 -I -m unittest discover -s tests -p 'test_merge.py' -v && git diff --quiet origin/main -- tests/test_sync.py tests/test_merge.py
+    risk: P1
+    security: low
+    status: failing
+    allure: { severity: critical, categories: [engine, regression] }
+  - id: 3
+    description: The CI phase, squash merge, release and sweep in engine/upkeep.py; prompts/upkeep-ci.md; the timer advances loops waiting on CI; VERSION and manifest.json bumped together
+    verify: tests/run.sh
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: critical, categories: [engine, upkeep] }

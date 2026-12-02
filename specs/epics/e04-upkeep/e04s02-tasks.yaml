@@ -1,0 +1,36 @@
+story_id: e04s02
+title: An upkeep run simplifies the next folder in turn and opens its PR
+spec: e04s02-upkeep-run.md
+repo: ricardofelixb/omaintain
+status: failing
+bcps: 8
+tasks:
+  - id: 1
+    description: Failing tests for SOURCE, folders, pick and wrap-around, the upkeep slot and due, one start per tick, MAINTAIN verbatim, and each outcome (agent crashed, nothing, draft, open, push refused) of the step after the agent
+    verify: python3 -I -m unittest discover -s tests -p 'test_upkeep_run.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: critical, categories: [engine, upkeep] }
+  - id: 2
+    description: engine/upkeep.py rotation, slot, state, pure step and perform (commit, push, PR or draft), the clone and agent start under the slot, prompts/upkeep.md
+    verify: python3 -I -m unittest discover -s tests -p 'test_upkeep_run.py' -v
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: critical, categories: [engine, upkeep] }
+  - id: 3
+    description: omaintain upkeep run and upkeep step, the timer's run after the forks, status fields; the fork sweep leaves upkeep's files; VERSION and manifest.json bumped together
+    verify: tests/run.sh
+    risk: P1
+    security: medium
+    status: failing
+    allure: { severity: normal, categories: [cli, regression] }
+  - id: 4
+    description: The shipped prompt carries today's MAINTAIN text word for word
+    verify: >-
+      python3 -I -c 'import sys; sys.path.insert(0, "."); from engine import upkeep; t = upkeep.PASSES["simplify"]; assert t.startswith("Start from the folder `{}`: look over the files directly in it") and t.endswith("If nothing is worth changing, change nothing."), t'
+    risk: P2
+    security: low
+    status: failing
+    allure: { severity: normal, categories: [prompt] }

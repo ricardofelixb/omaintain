@@ -49,6 +49,16 @@ checks pass.
                                                    merge of upstream: the files that conflicted and how each was
                                                    resolved, the fork changes the result lost, and the repo's quick
                                                    checks, with whether each failure is new or upstream's too
+  omaintain upkeep repos|status [--json]
+                                                   your own non-fork repos with their upkeep switches; status adds
+                                                   upkeep's schedule and agent
+  omaintain upkeep on|off <slug>    switch upkeep on a repo of yours on or off
+  omaintain upkeep merge <slug> <on|off>
+                                                   merge that repo's PR once its checks pass (on), or leave a draft
+  omaintain upkeep schedule [--weekdays monday,thursday] [--hour <0-23>]
+                                                   when upkeep runs, on the runner's own clock
+  omaintain upkeep agent [<id> | --custom '<command>'] [--model <m>|default] [--effort <e>|default]
+                                                   upkeep's own agent, apart from the forks'
   omaintain runner use <target>|local
                                                    the machine that runs the maintenance: set it up over ssh, and
                                                    from then on the commands above run there (skills, machines,
@@ -121,6 +131,23 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
     commands.add_parser("retry", allow_abbrev=False, help="restart a stopped or dismissed review loop").add_argument("slug")
     commands.add_parser("dismiss", allow_abbrev=False, help="clear a stopped review until upstream moves").add_argument("slug")
+    upkeep = commands.add_parser("upkeep", allow_abbrev=False, help="upkeep of your own repos")
+    steps = upkeep.add_subparsers(dest="step", required=True)
+    for name in ("repos", "status"):
+        steps.add_parser(name, allow_abbrev=False).add_argument("--json", action="store_true", help="print the answer the panel reads")
+    for name in ("on", "off"):
+        steps.add_parser(name, allow_abbrev=False, help=f"switch upkeep {name} for a repo").add_argument("slug")
+    merging = steps.add_parser("merge", allow_abbrev=False, help="merge a repo's PR when its checks pass")
+    merging.add_argument("slug")
+    merging.add_argument("value")
+    slot_ = steps.add_parser("schedule", allow_abbrev=False, help="when upkeep runs")
+    slot_.add_argument("--weekdays", metavar="DAYS", help="comma-separated, monday to sunday")
+    slot_.add_argument("--hour", metavar="H", help="the hour upkeep starts at, 0 to 23, on the runner's clock")
+    chosen_ = steps.add_parser("agent", allow_abbrev=False, help="choose the agent for upkeep")
+    pick = chosen_.add_mutually_exclusive_group()
+    pick.add_argument("preset", nargs="?")
+    pick.add_argument("--custom", metavar="COMMAND")
+    tuning(chosen_)
     skills_ = commands.add_parser("skills", allow_abbrev=False, help="the omaintain-forks skill in this machine's harnesses")
     skills_.add_argument("action", choices=("install", "remove", "status"))
     skills_.add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -271,9 +298,11 @@ def choose(words: List[str]) -> int:
     return 0
 
 
-def choose_agent(preset: Optional[str], custom: Optional[str], model: Optional[str] = None, effort: Optional[str] = None) -> int:
+def choose_agent(
+    preset: Optional[str], custom: Optional[str], model: Optional[str] = None, effort: Optional[str] = None, upkeep: bool = False
+) -> int:
     """`set-agent`: a preset installed here or a custom command a run can start, with its model and effort, answered
-    with the agent's state."""
+    with the agent's state. With `upkeep` it is upkeep's agent that is read and saved, never the forks'."""
     if preset is None and custom is None and model is None and effort is None:
         return refuse("say a preset, --custom, --model or --effort")
     found = agents.installed()
@@ -288,14 +317,14 @@ def choose_agent(preset: Optional[str], custom: Optional[str], model: Optional[s
             if preset not in {agent["id"] for agent in found}:
                 return refuse(f"the chosen agent {preset} is not installed")
             choice = {"preset": preset}
-        current = config.agent() or ({"preset": found[0]["id"]} if found else {})
+        current = (config.upkeep()["agent"] if upkeep else config.agent()) or ({"preset": found[0]["id"]} if found else {})
         held, problem = agents.settle(current, choice, model, effort)
         if problem:
             return refuse(problem)
-        config.set_agent(held)
+        (config.set_upkeep_agent if upkeep else config.set_agent)(held)
     except (config.ConfigError, OSError) as error:
         return refuse(str(error))
-    print(json.dumps(agents.summary(found)))
+    print(json.dumps(agents.summary(found, config.upkeep()["agent"] if upkeep else None)))
     return 0
 
 
@@ -350,12 +379,103 @@ def choose_review(
     return 0
 
 
+def upkeep_answer() -> Dict[str, Any]:
+    """The account's own repos with their upkeep switches, as `upkeep repos --json`; an unreadable config is an error."""
+    try:
+        return github.repo_list(config.upkeep()["repos"])
+    except config.ConfigError as error:
+        return {"state": "error", "login": "", "message": github.redact(str(error)), "repos": []}
+
+
+def upkeep_switch(slug: str, on: bool) -> int:
+    """`upkeep on|off`: on only for one of the login's own non-archived non-fork repos; off for any the config holds, so
+    that one archived, made a fork's parent or gone since can still be cleared. The timer follows, as for a fork."""
+    answer = upkeep_answer()
+    try:
+        held = config.upkeep()["repos"]
+        if answer["state"] != "ok":
+            problem = answer["message"]
+        elif slug not in {r["slug"] for r in answer["repos"]} and (on or slug not in held):
+            problem = f"{slug} is not one of the own non-archived non-fork repos of {answer['login']}"
+        else:
+            config.set_upkeep_enabled(slug, on)
+            if not on:
+                sweep()  # what it leaves keeps the timer, when this was the last thing on
+            try:
+                schedule.keep(schedule.wanted())
+            except (schedule.Error, OSError) as error:  # the switch is made; the schedule is what to fix
+                print(f"WARN schedule: {github.redact(str(error))}", file=sys.stderr)
+            held = config.upkeep()["repos"]
+            answer["repos"] = [{**r, **held.get(r["slug"], {"enabled": False, "merge": False})} for r in answer["repos"]]
+            print(json.dumps(answer))
+            return 0
+    except config.ConfigError as error:
+        problem = str(error)
+    return refuse(problem)
+
+
+def upkeep_merge(slug: str, value: str) -> int:
+    if value not in ("on", "off"):
+        return refuse(f"{value} is not on or off")
+    try:
+        config.set_upkeep_merge(slug, value == "on")
+        print(json.dumps({"slug": slug, **config.upkeep()["repos"][slug]}))
+    except config.ConfigError as error:
+        return refuse(str(error))
+    return 0
+
+
+def upkeep_reschedule(weekdays: Optional[str], hour: Optional[str]) -> int:
+    try:
+        days = None if weekdays is None else [day.strip() for day in weekdays.split(",")] if weekdays else []
+        config.set_upkeep_schedule(days, whole(hour))
+        print(json.dumps(config.upkeep()["schedule"]))
+    except config.ConfigError as error:
+        return refuse(str(error))
+    return 0
+
+
+def upkeep_status() -> int:
+    answer = upkeep_answer()
+    try:
+        held = config.upkeep()
+        answer = {**answer, "schedule": held["schedule"], "agent": agents.summary(agents.installed(), held["agent"])}
+    except config.ConfigError as error:
+        answer = {"state": "error", "login": "", "message": github.redact(str(error)), "repos": []}
+    print(json.dumps(answer))
+    return 0
+
+
+def manage_upkeep(args: argparse.Namespace) -> int:
+    """`upkeep`: the settings of the upkeep of your own repos, apart from the forks'."""
+    if args.step in ("repos", "status") and not args.json:
+        answer = upkeep_answer()
+        if answer["state"] != "ok":
+            print(answer["message"])
+            return 1
+        for repo in answer["repos"]:
+            print(f"{'on ' if repo['enabled'] else 'off'}  {repo['slug']}{'  (merges)' if repo['merge'] else ''}")
+        return 0
+    if args.step == "repos":
+        print(json.dumps(upkeep_answer()))
+        return 0
+    if args.step == "status":
+        return upkeep_status()
+    if args.step in ("on", "off"):
+        return upkeep_switch(args.slug, args.step == "on")
+    if args.step == "merge":
+        return upkeep_merge(args.slug, args.value)
+    if args.step == "schedule":
+        return upkeep_reschedule(args.weekdays, args.hour)
+    return choose_agent(args.preset, args.custom, args.model, args.effort, upkeep=True)
+
+
 def step(slug: str) -> int:
     """`step`: what a run's exit wakes: the fork's review loop takes its next step, once the step that may have just
     started this run (and holds the loop's lock) saved it."""
     try:
         review.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
-        if not config.enabled_slugs():
+        if not config.anything_on():
             sweep(wait=True)  # what a run that outlived its fork's switch left goes at its exit, and the timer with the last of it
     except (OSError, ValueError, config.ConfigError) as error:
         print(f"WARN {github.redact(slug)}: review: {github.redact(str(error))}", flush=True)
@@ -418,7 +538,7 @@ def reschedule(every: Optional[str], weekday: Optional[str], hour: Optional[str]
     return 0
 
 
-UPGRADES = ("forks", "status", "set", "set-schedule", "set-agent", "set-conventions", "set-review", "instructions", "updates")  # what the panel runs, from its own checkout
+UPGRADES = ("forks", "status", "set", "set-schedule", "set-agent", "set-conventions", "set-review", "instructions", "updates", "upkeep")  # what the panel runs, from its own checkout
 
 
 def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
@@ -452,7 +572,7 @@ def refresh_schedule() -> None:
         with schedule.run_lock() as free:
             if not free:
                 after_run()
-            elif config.enabled_slugs():
+            elif config.anything_on():
                 schedule.refresh()
     except config.ConfigError:
         pass  # the command reads the config itself and says what is wrong with it
@@ -465,7 +585,7 @@ def wait_and_refresh() -> int:
     and so no run to come, sweep what the agents left."""
     try:
         with schedule.run_lock(wait=True):
-            if config.enabled_slugs():
+            if config.anything_on():
                 schedule.refresh()
             else:
                 settle()
@@ -532,7 +652,7 @@ def show_schedule(as_json: bool) -> int:
     state = "running" if answer["active"] else ("installed, not running" if answer["installed"] else "not installed")
     print(f"timer {state}; next run {answer['next'] or '-'}; engine {answer['version'] or '-'}")
     with contextlib.suppress(config.ConfigError):
-        if answer["installed"] and not config.enabled_slugs():
+        if answer["installed"] and not config.anything_on():
             print(SWEEPS)
     return 0
 
@@ -542,13 +662,13 @@ def install_schedule() -> int:
     just chosen or just sent a newer engine."""
     try:
         copied = schedule.install_copy()
-        slugs, left = config.enabled_slugs(), schedule.wanted()
+        slugs, left = config.anything_on(), schedule.wanted()
         schedule.keep(left)
     except (schedule.Error, config.ConfigError, OSError) as error:
         return refuse(str(error))
     if copied:
         print(runner.COPIED)
-    print("the timer is on" if slugs else SWEEPS if left else "no fork is switched on, so no timer yet")
+    print("the timer is on" if slugs else SWEEPS if left else "nothing is switched on, so no timer yet")
     return 0
 
 
@@ -693,7 +813,7 @@ def choose_runner(action: str, target: str) -> int:
 
 
 FORWARDED = ("forks", "enable", "disable", "set", "set-schedule", "set-agent", "set-conventions", "set-review", "agents", "status", "run",
-             "instructions", "models", "updates", "retry", "dismiss")
+             "instructions", "models", "updates", "retry", "dismiss", "upkeep")
 
 
 def on_runner(chosen: Tuple[str, str], args: argparse.Namespace, argv: List[str]) -> int:
@@ -771,6 +891,8 @@ def main(argv: List[str]) -> int:
         return choose_conventions(args.value)
     if args.command == "set-review":
         return choose_review(args.value, args.rounds, args.agent, args.custom, args.model, args.effort)
+    if args.command == "upkeep":
+        return manage_upkeep(args)
     if args.command == "step":
         return step(args.slug)
     if args.command == "skills":
