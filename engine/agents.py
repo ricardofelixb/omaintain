@@ -183,6 +183,57 @@ def label(preset_: Preset) -> str:
     return f"{preset_.name} ({preset_.model or 'default model'}, {preset_.effort or 'default effort'})"
 
 
+QUOTAS = (  # each harness's words for its usage limit, as of 2026-12, with when it resets: at a time, or in a while
+    ("Claude", re.compile(r"\blimit\b.*?[·∙•]\s*resets (?:at )?(?P<at>[^\n(|·]+?)\s*(?:[(|·]|$)|Claude AI usage limit reached", re.I | re.M)),
+    ("Codex", re.compile(r"You've hit your usage limit\b(?:.*?try again (?:at (?P<at>[^\n|]+?)|in (?P<in>[^\n|]+?))\.?\s*$)?", re.I | re.M)),
+    ("Gemini", re.compile(
+        r"(?:exhausted your (?:daily )?(?:quota|capacity)|quota exceeded|RESOURCE_EXHAUSTED)(?:.*?reset (?:after|in) (?P<in>[0-9hms]+))?",
+        re.I | re.M,
+    )),
+)  # fmt: skip
+
+
+MARK = re.compile(r"^(?:\[(tool result|tool|assistant|result|thinking|user|session|event|engine)\b|=====)")  # runlog.py's
+SAID = ("assistant", "result")  # what Claude Code itself says, not its tools
+ENDS = ("tool result", "tool", "thinking", "user", "session", "=====")  # what came before its last words
+
+
+def last_words(log: str) -> str:
+    """What the harness itself said last in a run's log: in Claude Code's rendered events, its text and final result
+    after its last tool call, thought or tool result, each block a marked line at the margin (runlog.py indents what is under
+    it, so a quoted mark is no block); in a plain harness's output, the last line."""
+    blocks: List[List[str]] = []  # [kind, text]: a marked line with the lines under it
+    for line in log.splitlines():
+        found = MARK.match(line)
+        if found or not blocks:
+            blocks.append([(found.group(1) or "=====") if found else "", line])
+        else:
+            blocks[-1][1] += "\n" + line
+    if not any(kind in SAID + ENDS for kind, _ in blocks):
+        kept = [line for kind, text in blocks if kind == "" for line in text.splitlines() if line.strip()]
+        return kept[-1] if kept else ""
+    said: List[str] = []
+    for kind, text in reversed(blocks):
+        if kind in ENDS:
+            break
+        if kind in SAID:
+            said.insert(0, text)
+    return "\n".join(said)
+
+
+def quota(log: str) -> str:
+    """"Claude hit its usage limit, resets 9:10pm" when a failed run's harness ended saying it is out of usage, else "".
+    Only its last words count: the agent may have read such words in a file or a command's output."""
+    end = last_words(log)
+    for name, pattern in QUOTAS:
+        found = pattern.search(end)
+        if found:
+            said = found.groupdict()
+            when = said.get("at") or ("in " + said["in"] if said.get("in") else "")
+            return f"{name} hit its usage limit" + (f", resets {when.strip()}" if 0 < len(when) <= 40 else "")
+    return ""
+
+
 def heading(what: str, preset_: Preset) -> str:
     """The line a section of a run's log starts with, naming the step, the agent and the time."""
     return f"===== {what} · {label(preset_)} · {time.strftime('%Y-%m-%d %H:%M:%S')} ====="

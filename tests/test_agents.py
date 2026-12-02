@@ -734,5 +734,38 @@ class Choice(SyncCase):
         self.assertEqual(self.status_agent(), {"chosen": None, "installed": [], "instructions": "shipped", "model": None, "effort": None})
 
 
+class Quota(unittest.TestCase):
+    """A run that ended on its harness's usage limit, in one sentence with when the limit resets."""
+
+    def test_each_harness_limit_is_one_sentence_with_its_reset(self):
+        claude = "[session] model x · cwd /tmp/c · session_id 0f3a\n[tool] Bash ls\n[tool result]\nworking\n"
+        logs = {
+            claude + "[assistant] You've hit your 5-hour limit · resets 9:10pm (UTC)\n[result ERROR] success · 14 turns · $0.76\n":
+                "Claude hit its usage limit, resets 9:10pm",
+            claude + "[result ERROR] error · 1 turns\nWeekly limit reached ∙ resets Oct 6, 1pm\n": "Claude hit its usage limit, resets Oct 6, 1pm",
+            "working\nClaude AI usage limit reached|1764738600\n": "Claude hit its usage limit",
+            "working\n■ You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/pricing) or try again at 9:10 PM.\n":
+                "Codex hit its usage limit, resets 9:10 PM",
+            "working\nYou've hit your usage limit. Try again in 2 days 3 hours.\n": "Codex hit its usage limit, resets in 2 days 3 hours",
+            "working\nYou have exhausted your capacity on this model. Your quota will reset after 2h30m15s.\n":
+                "Gemini hit its usage limit, resets in 2h30m15s",
+            "working\nError: [429] RESOURCE_EXHAUSTED: Quota exceeded for quota metric\n": "Gemini hit its usage limit",
+        }  # fmt: skip
+        for log, said in logs.items():
+            self.assertEqual(agents.quota(log), said, log)
+
+    def test_any_other_failure_and_older_lines_are_no_limit(self):
+        self.assertEqual(agents.quota(""), "")
+        self.assertEqual(agents.quota("ls: cannot access 'node_modules': No such file or directory\n"), "")
+        quoted = "[tool result]\nYou've hit your 5-hour limit · resets 9:10pm\n" + "more work\n" * 20 + "Error: the build broke\n"
+        self.assertEqual(agents.quota(quoted), "")  # a test file the agent read, long before it failed
+
+    def test_limit_words_in_a_tool_result_at_the_end_are_no_limit(self):
+        read = "[tool] Read README.md\n[tool result]\nREADME: limit · resets tomorrow\nError: build failed\n"
+        self.assertEqual(agents.quota("[assistant] Let me read it\n" + read), "")
+        self.assertEqual(agents.quota(read + "[result ERROR] error · 3 turns · $0.10 · 5.0s\n"), "")
+        self.assertEqual(agents.quota("README: limit · resets tomorrow\nError: build failed\n"), "")  # a plain harness's
+
+
 if __name__ == "__main__":
     unittest.main()

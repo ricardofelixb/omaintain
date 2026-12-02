@@ -134,13 +134,23 @@ class Step(unittest.TestCase):
         state, actions = upkeep.step(implementing(), seen(done=False, code=None), self.LATER)
         self.assertEqual((state, actions), (implementing(), []))
 
-    def test_an_agent_that_crashed_needs_you_with_the_last_line_of_its_log_and_pushes_nothing(self):
-        log = "working\n\nError: usage limit reached\n\n"
+    def test_an_agent_that_crashed_needs_you_in_one_sentence_and_pushes_nothing(self):
+        log = (
+            "ls: cannot access 'node_modules': No such file or directory\n"
+            "[session] claude-opus · cwd /home/me/upkeep/me.app/clone · session_id 0f3a\n"
+            "[assistant] Error: the build broke\n[result ERROR] success · 14 turns · $0.7636 · 55.4s\n"
+        )
         state, actions = upkeep.step(implementing(), seen(code=1, log=log), self.LATER)
-        self.assertEqual((state["phase"], actions), ("needs-you", []))
-        self.assertIn("usage limit reached", state["reason"])
-        self.assertIn("1", state["reason"])
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "the agent stopped with an error"))
         self.assertEqual(state["at"], self.LATER.isoformat(timespec="seconds"))
+
+    def test_an_agent_out_of_its_usage_needs_you_until_its_limit_resets(self):
+        log = (
+            "[session] claude-opus · cwd /home/me/upkeep/me.app/clone · session_id 0f3a\n"
+            "[assistant] You've hit your 5-hour limit · resets 9:10pm (UTC)\n[result ERROR] success · 14 turns · $0.7636 · 55.4s\n"
+        )
+        state, _ = upkeep.step(implementing(), seen(code=1, log=log), self.LATER)
+        self.assertEqual(state["reason"], "Claude hit its usage limit, resets 9:10pm")
 
     def test_an_agent_with_no_exit_code_counts_as_crashed(self):
         state, actions = upkeep.step(implementing(), seen(code=None), self.LATER)
@@ -148,8 +158,7 @@ class Step(unittest.TestCase):
 
     def test_a_git_error_needs_you_with_its_message(self):
         state, actions = upkeep.step(implementing(), seen(error="git status failed (exit 128): not a repository"), self.LATER)
-        self.assertEqual((state["phase"], actions), ("needs-you", []))
-        self.assertIn("not a repository", state["reason"])
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "git status failed (exit 128)"))
 
     def test_no_change_is_nothing_with_no_pr(self):
         state, actions = upkeep.step(implementing(), seen(changed=False), self.LATER)
@@ -385,7 +394,8 @@ class Run(Remote):
         state = upkeep.load(SLUG)
         self.assertEqual((state["phase"], state["folder"], state["serviced"]), ("needs-you", ".", at.isoformat(timespec="seconds")))
         self.assertIn("git clone failed", state["reason"])
-        self.assertEqual(len(warned), 1)
+        self.assertIn("missing.git", Path(state["log"]).read_text())  # the clone's own words: in the run's log, made for it
+        self.assertEqual(warned, [f"upkeep {SLUG}: {state['reason']}"])
         self.remote = shutil_target
         self.tend(at + datetime.timedelta(hours=1))  # not due again before the next slot
         self.assertEqual(len(self.starts), 1)
@@ -487,24 +497,22 @@ class After(Remote):
         self.assertEqual((state["phase"], state["reason"], state["pr"]), ("nothing", "nothing to change in .", None))
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
-    def test_the_agent_crashed_so_nothing_is_pushed_and_the_repo_needs_you_with_that_log_line(self):
+    def test_the_agent_crashed_so_nothing_is_pushed_and_the_repo_needs_you(self):
         self.start()
         self.finish(code=1, log="thinking\nusage limit reached\n")  # its edits are not committed either
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("usage limit reached", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "the agent stopped with an error"))
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
     def test_a_refused_push_needs_you_with_the_message_and_opens_no_pr(self):
         hook = self.remote / "hooks/pre-receive"
-        hook.write_text("#!/bin/sh\necho 'protected: no bots here' >&2\nexit 1\n")
+        hook.write_text("#!/bin/sh\necho 'protected: no bots here' >&2\nfor i in 1 2 3 4 5 6; do echo \"rule $i\" >&2; done\nexit 1\n")
         hook.chmod(0o755)
         self.start()
         self.finish()
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("git push failed", state["reason"])
-        self.assertIn("protected: no bots here", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "git push failed (exit 1)"))
+        self.assertIn("protected: no bots here", Path(state["log"]).read_text())  # the command's output: in the run's log
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
     def test_a_gh_refusal_needs_you_with_its_message(self):
@@ -512,16 +520,16 @@ class After(Remote):
         self.start()
         self.finish()
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("gh pr create failed", state["reason"])
-        self.assertIn("Resource not accessible", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "gh pr create failed (exit 1)"))
+        self.assertIn("Resource not accessible", Path(state["log"]).read_text())
         self.assertIsNone(state["pr"])
 
     def test_a_token_in_a_message_is_not_kept(self):
         self.gh_answer = (1, "bad credentials ghp_" + "a" * 30)
         self.start()
         self.finish()
-        self.assertNotIn("ghp_", self.reviewed()["reason"])
+        state = self.reviewed()
+        self.assertNotIn("ghp_", state["reason"] + Path(state["log"]).read_text())
 
     def test_only_an_upkeep_branch_is_ever_pushed(self):
         self.start()
@@ -584,8 +592,8 @@ class After(Remote):
         (clone / ".git").rename(self.base / "moved-git")
         (clone / ".git").symlink_to(self.base / "moved-git")
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("not a plain folder", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "can't restore the clone's git config"))
+        self.assertIn("not a plain folder", Path(state["log"]).read_text())
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
     def test_a_common_git_folder_the_agent_pointed_at_is_refused(self):
@@ -599,8 +607,8 @@ class After(Remote):
         (clone / ".gitattributes").write_text("*.py filter=planted\n")
         (clone / ".git/commondir").write_text(f"{common}\n")
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("another common git folder", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "can't restore the clone's git config"))
+        self.assertIn("another common git folder", Path(state["log"]).read_text())
         self.assertFalse(marker.exists())
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 

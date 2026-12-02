@@ -1006,7 +1006,9 @@ Panel {
             }
 
             Repeater {
-              model: (forks.status === "ok" ? Model.needsRows(forks.forks) : []).concat(Model.upkeepNeeds(forks.upkeep))
+              // each tab its own notices; a notice is a line or two, its run's log the rest
+              model: view.front === "forks" ? (forks.status === "ok" ? Model.needsRows(forks.forks, forks.login) : [])
+                                             : Model.upkeepNeeds(forks.upkeep, forks.login)
 
               RowLayout {
                 id: needRow
@@ -1022,6 +1024,8 @@ Panel {
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
                   wrapMode: Text.WordWrap
+                  maximumLineCount: 2
+                  elide: Text.ElideRight
                 }
 
                 Button {

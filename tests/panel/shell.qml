@@ -342,8 +342,11 @@ ShellRoot {
       const repos = [{slug: "me/api", enabled: true, run: {phase: "needs-you", reason: "PR #7: the checks keep failing", pr: {number: 7}}},
                      {slug: "me/off", enabled: false, run: {phase: "needs-you", reason: "old"}},
                      {slug: "me/ok", enabled: true, run: {phase: "draft", pr: {number: 2}}}]
-      expect(Model.upkeepNeeds({repos: repos}), [{slug: "me/api", kind: "upkeep", text: "me/api: PR #7: the checks keep failing",
+      expect(Model.upkeepNeeds({repos: repos}, "me"), [{slug: "me/api", kind: "upkeep", text: "api: PR #7: the checks keep failing",
         url: "https://github.com/me/api/pull/7"}], "only a repo that is on and needs you is a needs-you row")
+      expect([Model.upkeepNeeds({repos: repos}, "team")[0].text, Model.upkeepNeeds({repos: repos}, "")[0].text],
+        ["me/api: PR #7: the checks keep failing", "me/api: PR #7: the checks keep failing"],
+        "a repo is named alone when it is the signed-in login's, else with its owner")
       expect([Model.upkeepNeeds(null), Model.upkeepNeeds({})], [[], []], "no rows before the first listing")
       expect([Model.upkeepSummary("ok", repos), Model.upkeepSummary("ok", []), Model.upkeepSummary("", [])],
         ["2 of 3 repos switched on · 1 needs you", "no repos on GitHub you can push to", "the repos you can push to on GitHub"],

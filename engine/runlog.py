@@ -7,9 +7,9 @@ command's exit code, its errors redacted into the log too and what it prints dro
 say as much, and the next agent's section is not to hold them): so what follows a run (its done file, the wake of the
 loop) never comes before the run's output. FORMAT is `claude` for Claude Code's `--output-format stream-json --verbose`,
 whose events become the assistant's text, each tool call with its input, each tool result in full, and the final result
-with its cost and turns; or `plain` for a harness that prints its own steps, whose lines go through as they are. A line
-that isn't JSON passes through, an event of a type this doesn't know is printed compactly, and nothing is written that
-github.redact would change."""
+with its cost and turns, each block's lines under its marked first line indented; or `plain` for a harness that prints
+its own steps, whose lines go through as they are. A line that isn't JSON passes through, an event of a type this
+doesn't know is printed compactly, and nothing is written that github.redact would change."""
 
 from __future__ import annotations
 
@@ -36,6 +36,13 @@ def compact(event: Dict[str, Any]) -> str:
 
 def indented(text: str, by: str = "    ") -> str:
     return "\n".join(by + line if line else line for line in text.rstrip("\n").split("\n"))
+
+
+def hung(text: str) -> str:
+    """A block of the log: its first line, the one with its [mark], then the rest indented, so that no text the agent or
+    a tool wrote passes for a block of its own (agents.last_words reads the blocks)."""
+    head, _, rest = text.partition("\n")
+    return head + ("\n" + indented(rest) if rest.strip() else "")
 
 
 LEADS = ("file_path", "path", "pattern", "url", "skill")  # what a tool call works on
@@ -121,7 +128,7 @@ class Claude:
     def __call__(self, line: str) -> Optional[str]:
         text = claude(line, self.said)
         if text and text.startswith("[assistant] "):
-            self.said = text[len("[assistant] ") :].split("\n[", 1)[0]
+            self.said = text[len("[assistant] ") :].split("\n[", 1)[0].replace("\n    ", "\n")
         return text
 
 
@@ -139,11 +146,11 @@ def claude(line: str, said: str = "") -> Optional[str]:
         return None
     if kind in ("assistant", "user"):
         found = blocks(event)
-        return "\n".join(found) if found else None
+        return "\n".join(map(hung, found)) if found else None
     if kind == "system" and sub == "init":
         return "[session] " + " · ".join(f"{k} {event[k]}" for k in ("model", "cwd", "session_id") if event.get(k))
     if kind == "result":
-        return finish(event, said)
+        return hung(finish(event, said))
     return f"[event] {compact(event)}"
 
 

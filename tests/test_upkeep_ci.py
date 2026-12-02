@@ -184,8 +184,8 @@ class Phase(Ci):
         self.verdict = "passed"
         self.merge_answer = (1, "Pull request #12 is not mergeable: the base branch policy prohibits the merge.\n")
         state = self.tick()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("base branch policy prohibits the merge", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "gh pr merge failed (exit 1)"))
+        self.assertIn("base branch policy prohibits the merge", Path(state["log"]).read_text())
         self.assertEqual((self.calls("pr", "close"), os.path.isdir(upkeep.clone_path(SLUG))), ([], True))
 
     def test_a_merge_refused_because_the_head_moved_is_judged_again_next_run(self):
@@ -415,14 +415,12 @@ class Fixing(Ci):
         state = self.tick()  # a real failure goes back to the agent, and that start counts
         self.assertEqual((state["phase"], state["ci_launches"], len(self.starts)), ("fixing-ci", 2, 2))
 
-    def test_a_crashed_ci_agent_needs_you_with_the_tail_of_its_log_and_pushes_nothing(self):
+    def test_a_crashed_ci_agent_needs_you_in_one_sentence_and_pushes_nothing(self):
         state = self.in_fixing()
         before = self.git(self.remote, "rev-parse", state["branch"])
         self.agent_ends("fixed = 1\n", code=1, log="working\nError: usage limit reached\n")
         state = self.tick()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("usage limit reached", state["reason"])
-        self.assertIn("1", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "the CI agent stopped with an error"))
         self.assertEqual((self.git(self.remote, "rev-parse", state["branch"]), self.calls("pr", "merge")), (before, []))
         self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
 

@@ -79,11 +79,9 @@ class Step(unittest.TestCase):
             state, actions = upkeep.step(reviewing(findings=FINDING), verdict(text), LATER)
             self.assertEqual((state["phase"], actions, state["findings"]), ("reviewing", [{"do": "review"}], FINDING), text)
 
-    def test_a_crashed_reviewer_needs_you_with_the_last_line_of_its_log(self):
+    def test_a_crashed_reviewer_needs_you_in_one_sentence(self):
         state, actions = upkeep.step(reviewing(), seen(code=1, log="thinking\nusage limit reached\n", verdict="VERDICT: clean"), LATER)
-        self.assertEqual((state["phase"], actions), ("needs-you", []))
-        self.assertIn("reviewer", state["reason"])
-        self.assertIn("usage limit reached", state["reason"])
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "the reviewer stopped with an error"))
 
     def test_a_failed_runs_reason_is_read_from_where_its_own_output_began(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -94,11 +92,9 @@ class Step(unittest.TestCase):
             Path(log).write_text(Path(log).read_text() + "Compilation failed: missing token\n===== Build failed =====\n")
             self.assertEqual(review.tail(log, begins=begins), "Compilation failed: missing token\n===== Build failed =====\n")
 
-    def test_a_crashed_fixer_needs_you_with_the_last_line_of_its_log(self):
+    def test_a_crashed_fixer_needs_you_in_one_sentence(self):
         state, actions = upkeep.step(implementing(phase="fixing", launches=3), seen(code=2, log="auth refused\n"), LATER)
-        self.assertEqual((state["phase"], actions), ("needs-you", []))
-        self.assertIn("agent", state["reason"])
-        self.assertIn("auth refused", state["reason"])
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "the agent stopped with an error"))
 
     def test_a_git_error_after_the_reviewer_needs_you(self):
         state, actions = upkeep.step(reviewing(), seen(error="git status failed (exit 128): bad"), LATER)
@@ -339,14 +335,13 @@ class Loop(Remote):
         self.assertFalse(os.path.exists(state["verdict"]))
         self.assertEqual(self.advance()["phase"], "reviewing")
 
-    def test_a_crashed_reviewer_needs_you_with_that_log_line_opens_no_pr_and_keeps_the_clone(self):
+    def test_a_crashed_reviewer_needs_you_opens_no_pr_and_keeps_the_clone(self):
         self.start()
         self.agent_ends()
         self.advance()
         self.review_ends("VERDICT: clean\n", code=1, log="working\nusage limit reached\n")
         state = self.advance()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("usage limit reached", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "the reviewer stopped with an error"))
         self.assertEqual((self.gh_calls, self.remote_branches()), ([], ["main"]))
         self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
         self.assertTrue(any("needs you" in line for line in self.said))
@@ -356,8 +351,7 @@ class Loop(Remote):
         self.to_findings()
         self.agent_ends("z = 9\n", code=1, log="auth refused\n")
         state = self.advance()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("auth refused", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "the agent stopped with an error"))
         self.assertEqual(state["findings"], FINDING)
         self.assertEqual((self.gh_calls, self.remote_branches()), ([], ["main"]))
         self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))

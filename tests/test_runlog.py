@@ -27,6 +27,8 @@ def rendered(lines, format_="claude"):
 
 
 class Claude(unittest.TestCase):
+    """A block's first line holds its [mark], the lines under it are indented: nothing written passes for a block."""
+
     def setUp(self):
         self.text = rendered(STREAM.read_text().splitlines())
 
@@ -34,10 +36,10 @@ class Claude(unittest.TestCase):
         for part in (
             "[assistant] I'll add the file, then list the folder.",
             "[tool] Bash $ ls -la",
-            "[tool] Write /tmp/work/hello.txt\ncontent:\n    hello\n    world",
-            "[tool] Edit /tmp/work/hello.txt\nold_string: world\nnew_string: there",
-            "[tool result]\ntotal 8\n-rw-r--r-- 1 u u 12 Dec  2 08:07 hello.txt",
-            "[tool result ERROR]\nString to replace not found",
+            "[tool] Write /tmp/work/hello.txt\n    content:\n        hello\n        world",
+            "[tool] Edit /tmp/work/hello.txt\n    old_string: world\n    new_string: there",
+            "[tool result]\n    total 8\n    -rw-r--r-- 1 u u 12 Dec  2 08:07 hello.txt",
+            "[tool result ERROR]\n    String to replace not found",
         ):
             self.assertIn(part, self.text)
 
@@ -58,7 +60,7 @@ class Claude(unittest.TestCase):
 
     def test_a_result_that_says_more_than_the_last_message_adds_it(self):
         line = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 9, "result": "Stopped: too many turns."})
-        self.assertEqual(rendered([line]), "[result ERROR] error_max_turns · 9 turns\nStopped: too many turns.\n")
+        self.assertEqual(rendered([line]), "[result ERROR] error_max_turns · 9 turns\n    Stopped: too many turns.\n")
 
     def test_an_unknown_event_is_printed_compactly_and_a_line_that_is_no_event_passes_through(self):
         self.assertIn('[event] {"type": "mystery_event", "detail": {"a": 1}}', self.text)
@@ -166,7 +168,7 @@ class Command(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             event = json.dumps({"type": "result", "subtype": "success", "num_turns": 1, "result": "done"})
             code, text = self.started(f"echo '{event}'; echo oops >&2; exit 4", '#!/bin/sh\neval "$2"\n', folder, "claude")
-            self.assertEqual((code, text), (4, "===== a =====\n[result] success · 1 turns\ndone\noops\n"))
+            self.assertEqual((code, text), (4, "===== a =====\n[result] success · 1 turns\n    done\noops\n"))
 
     def test_a_started_run_says_where_its_own_output_begins(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -194,6 +196,26 @@ class Headings(unittest.TestCase):
             for what in ("implement", "review round 1"):
                 agents.start("true", folder, log, dict(os.environ), spawn=lambda *a, **k: mock.Mock(pid=1), heading=f"===== {what} =====")
             self.assertEqual(Path(log).read_text(), "===== implement =====\n\n===== review round 1 =====\n")
+
+
+class Limits(unittest.TestCase):
+    """The usage limit read from a rendered log: what Claude Code said, never what a tool's output quotes."""
+
+    LIMIT = "You've hit your 5-hour limit · resets 9:10pm (UTC)"
+
+    def events(self, *said):
+        read = {"type": "tool_use", "name": "Read", "input": {"file_path": "README.md"}}
+        readme = {"type": "tool_result", "content": f"# Notes\n[assistant] {self.LIMIT}\n[result ERROR] error · 1 turns"}
+        lines = [{"type": "assistant", "message": {"content": [read]}}, {"type": "user", "message": {"content": [readme]}}]
+        lines += [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}} for text in said]
+        lines.append({"type": "result", "subtype": "error", "is_error": True, "num_turns": 3, "result": said[-1] if said else "Error: build failed"})
+        return rendered(json.dumps(line) for line in lines)
+
+    def test_a_limit_quoted_in_a_tool_result_is_no_limit(self):
+        self.assertEqual(agents.quota(self.events()), "")
+
+    def test_a_limit_claude_said_after_it_is(self):
+        self.assertEqual(agents.quota(self.events(self.LIMIT)), "Claude hit its usage limit, resets 9:10pm")
 
 
 if __name__ == "__main__":
