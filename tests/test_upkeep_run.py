@@ -661,6 +661,13 @@ class After(Remote):
         self.assertEqual(len(self.tend(monday, only=SLUG, force=True)), 1)
         self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("draft", []))
 
+    def test_a_pr_that_needs_you_still_holds_the_repos_slot(self):
+        monday = self.drafted()
+        self.viewed = (0, '{"state": "OPEN", "headRefOid": "abc"}')
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "needs-you", "reason": "PR #12: no checks ran"})
+        self.assertEqual(self.tend(monday), [])
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("needs-you", []))
+
     def test_a_pr_merged_before_its_slot_is_noted_and_the_slot_still_comes(self):
         self.drafted()
         self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')

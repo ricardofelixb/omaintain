@@ -493,11 +493,11 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
 
 
 def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], object]) -> Optional[int]:
-    """The number of the PR a repo's last run left open as a draft, which the repo waits on, else None. Its state is read
-    from GitHub: once merged or closed the phase says so and the repo's slots are its own again. A read that failed, or a
-    repo another step holds, leaves it waiting."""
-    number = ((state or {}).get("pr") or {}).get("number") if (state or {}).get("phase") == "draft" else None
-    if not number:
+    """The number of the PR a repo's last run left open, draft or ready, which the repo waits on, else None. Its state is
+    read from GitHub: once merged or closed the phase says so and the repo's slots are its own again. A read that failed,
+    or a repo another step holds, leaves it waiting."""
+    number = ((state or {}).get("pr") or {}).get("number")
+    if not number or (state or {}).get("phase") in ("merged", "closed"):
         return None
     try:
         found = pr_view(slug, number)["state"]
@@ -509,9 +509,10 @@ def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], obje
     with lock(slug) as mine:
         if not mine:
             return number
-        state = load(slug) or {}
-        if state.get("phase") == "draft":
-            save(slug, {**state, "phase": found.lower(), "reason": ""})
+        held = load(slug) or {}
+        if (held.get("pr") or {}).get("number") != number or held.get("phase") in LIVE:  # a run began since the read
+            return number
+        save(slug, {**held, "phase": found.lower(), "reason": ""})
     return None
 
 
