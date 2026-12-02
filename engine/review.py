@@ -404,10 +404,11 @@ def tail(path: str, size: int = 65536) -> str:
         return ""
 
 
-def read(path: str) -> Optional[str]:
+def read(path: str, limit: int = FINDINGS_MAX * 4) -> Optional[str]:
+    """The file's text, its first `limit` characters (all of it for -1); None when there is none."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read(FINDINGS_MAX * 4)
+            return f.read(limit)
     except OSError:
         return None
 
@@ -523,7 +524,7 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if git(clone, "merge-base", "--is-ancestor", state["claim"], head)[0] == 1:
                 return None
     verdict_text = read(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" else None
-    reply = read(reply_file(slug)) if state["phase"] == "resolving" and done else None
+    reply = read(reply_file(slug), -1) if state["phase"] == "resolving" and done else None  # step reads all for BLOCKED:
     log = tail(run_.get("log", "")) if done else ""
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "log": log, "reply": reply}
 
