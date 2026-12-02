@@ -498,6 +498,12 @@ ShellRoot {
       expect(calls().slice(since).filter(function(line) { return line.startsWith("instructions") }), ["instructions edit --upkeep-review"],
         "its instructions are upkeep's reviewer's")
       expect(JSON.stringify([forks.agent, forks.review]), forkAgent, "the fork agent and the reviewer stay as they were")
+      since = calls().length
+      forks.instructions("edit", false, true)
+    },
+    function() {
+      expect(calls().slice(since).filter(function(line) { return line.startsWith("instructions") }), ["instructions edit --upkeep"],
+        "the upkeep agent's Edit instructions opens upkeep's, not the forks'")
     },
   ]
   property int step: 0
