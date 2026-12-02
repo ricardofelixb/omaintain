@@ -213,10 +213,10 @@ def settled(state: Dict[str, Any], head: Optional[str], needs_you: Callable[...,
     actions: List[Dict[str, Any]] = []
     if not state.get("marked"):
         actions.append({"do": "comment", "text": clean_text(state), "key": "marked"})
+    if not state.get("lined"):
+        actions.append({"do": "review-line"})  # before the ready: a PR readied without it could merge before a retry
     if not state.get("readied"):
         actions.append({"do": "ready-pr"})
-    if not state.get("lined") and state.get("reviewer"):
-        actions.append({"do": "review-line"})
     state.update(marked=True, readied=True, lined=True)
     return state, actions or [{"do": "none"}]
 
@@ -592,13 +592,26 @@ def is_draft(slug: str, pr: int) -> bool:
     return listed is not None and listed.get(int(pr), True)
 
 
+def reviewer_now() -> Optional[Dict[str, str]]:
+    """Who the setting names as the fork reviewer now, None when no agent can be named."""
+    try:
+        preset = agents.chosen(config.review()["agent"] or None, review=True)
+    except agents.Error:
+        return None
+    return who_of(preset) if preset else None
+
+
 def add_review_line(slug: str, pr: int, line: str) -> bool:
     """Put `line` at the end of the sync PR's body, in place of an earlier one; whether it took."""
-    code, out = github.gh(slug, "pr", "view", str(pr), "--json", "body", "--jq", ".body", json_out=True)
-    if code:
+    code, out = github.gh(slug, "pr", "view", str(pr), "--json", "body", json_out=True)  # JSON: its strip keeps the body's own blanks
+    try:
+        body = str(json.loads(out)["body"]) if code == 0 else None
+    except (ValueError, KeyError, TypeError):
+        body = None
+    if body is None:
         return False
     path = agents.named(slug, ".body.md")
-    agents.write_private(path, with_review_line(out, line))
+    agents.write_private(path, with_review_line(body, line))
     return github.gh(slug, "pr", "edit", str(pr), "--body-file", path)[0] == 0
 
 
@@ -621,6 +634,8 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
             except (agents.Error, OSError, ValueError) as error:
                 say(f"{slug}: the reviewer didn't start: {error}")
                 state["run"]["done"] = ""  # read as done: no verdict, so the user is told
+        elif action["do"] == "ready-pr" and pr and not state.get("lined"):  # never readied without the line
+            state["readied"] = False
         elif action["do"] == "ready-pr" and pr and not state.get("marked"):  # never readied before its mark is said
             state["readied"] = False
         elif action["do"] == "ready-pr" and pr:
@@ -631,7 +646,8 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
             else:
                 say(f"{slug}: review: clean")
         elif action["do"] == "review-line" and pr:
-            state["lined"] = add_review_line(slug, pr, review_line(state["reviewer"], state.get("launches", state["round"])))
+            who = state.get("reviewer") or reviewer_now()  # a loop saved before the field: the setting now
+            state["lined"] = not who or add_review_line(slug, pr, review_line(who, state.get("launches", state["round"])))
             if not state["lined"]:
                 say(f"{slug}: adding the review line to sync PR #{pr} failed")
         elif action["do"] == "draft-pr" and pr:

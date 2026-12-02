@@ -420,6 +420,8 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     that its exit wakes the repo's next step; `state` takes the run and one more launch, of the CI agent's own count for
     the role ci. Raises agents.Error."""
     preset, path, tmp = chosen(state, role == "review"), clone_path(slug), tmp_dir(slug)
+    if role == "review":
+        state["reviewer"] = review.who_of(preset)  # what the PR's line says, whatever is installed when it opens
     log, done = named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.log"), named(slug, f".{role}-{at:%Y%m%d-%H%M%S}.done")
     try:
         for stale in (done, tmp):
@@ -612,12 +614,14 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
 
 
 def review_line_of(state: Dict[str, Any]) -> str:
-    """The body's line on the review, with its blank line after; "" when no reviewer ran or it can't be named now."""
+    """The body's line on the review, with its blank line after: the reviewer as it launched, or for a run saved before
+    that was kept, as its pinned choice resolves now; "" when no reviewer ran or none can be named."""
+    who = state.get("reviewer")
     try:
-        reviewer = chosen(state, review=True) if "review_choice" in state else None
+        who = who or (review.who_of(chosen(state, review=True)) if "review_choice" in state else None)
     except agents.Error:
-        return ""
-    return review.review_line(review.who_of(reviewer), state.get("launches", 1)) + "\n\n" if reviewer else ""
+        who = None
+    return review.review_line(who, state.get("launches", 1)) + "\n\n" if who else ""
 
 
 def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:

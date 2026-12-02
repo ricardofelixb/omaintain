@@ -33,6 +33,18 @@ def verdict(text, head=None):
     return seen(verdict=text, head=head or HEAD)
 
 
+class Line(unittest.TestCase):
+    def test_the_line_names_the_reviewer_as_it_launched_even_if_its_preset_is_gone_by_publication(self):
+        state = implementing(launches=3, reviewer={"name": "Codex", "model": "m", "effort": ""}, review_choice={"preset": "codex"})
+        with mock.patch.object(agents, "installed", return_value=[]):
+            self.assertEqual(upkeep.review_line_of(state), "Reviewed by Codex m, in 3 rounds: clean.\n\n")
+
+    def test_a_run_saved_before_the_reviewer_was_kept_resolves_its_pinned_choice_and_a_run_without_review_has_no_line(self):
+        self.assertEqual(upkeep.review_line_of(implementing(launches=2, review_choice={"custom": "sh {prompt}"})),
+                         "Reviewed by the custom command, in 2 rounds: clean.\n\n")  # fmt: skip
+        self.assertEqual(upkeep.review_line_of(implementing()), "")
+
+
 class Step(unittest.TestCase):
     def test_a_change_goes_to_review(self):
         state, actions = upkeep.step(implementing(launches=1), seen(), LATER)
