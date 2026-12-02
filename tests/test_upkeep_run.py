@@ -158,8 +158,7 @@ class Step(unittest.TestCase):
 
     def test_a_git_error_needs_you_with_its_message(self):
         state, actions = upkeep.step(implementing(), seen(error="git status failed (exit 128): not a repository"), self.LATER)
-        self.assertEqual((state["phase"], actions), ("needs-you", []))
-        self.assertIn("not a repository", state["reason"])
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "git status failed (exit 128)"))
 
     def test_no_change_is_nothing_with_no_pr(self):
         state, actions = upkeep.step(implementing(), seen(changed=False), self.LATER)
@@ -511,9 +510,8 @@ class After(Remote):
         self.start()
         self.finish()
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("git push failed", state["reason"])
-        self.assertIn("protected: no bots here", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "git push failed (exit 1)"))
+        self.assertIn("protected: no bots here", Path(state["log"]).read_text())  # the command's output: in the run's log
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
 
     def test_a_gh_refusal_needs_you_with_its_message(self):
@@ -521,16 +519,16 @@ class After(Remote):
         self.start()
         self.finish()
         state = self.reviewed()
-        self.assertEqual(state["phase"], "needs-you")
-        self.assertIn("gh pr create failed", state["reason"])
-        self.assertIn("Resource not accessible", state["reason"])
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "gh pr create failed (exit 1)"))
+        self.assertIn("Resource not accessible", Path(state["log"]).read_text())
         self.assertIsNone(state["pr"])
 
     def test_a_token_in_a_message_is_not_kept(self):
         self.gh_answer = (1, "bad credentials ghp_" + "a" * 30)
         self.start()
         self.finish()
-        self.assertNotIn("ghp_", self.reviewed()["reason"])
+        state = self.reviewed()
+        self.assertNotIn("ghp_", state["reason"] + Path(state["log"]).read_text())
 
     def test_only_an_upkeep_branch_is_ever_pushed(self):
         self.start()

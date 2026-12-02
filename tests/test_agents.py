@@ -759,6 +759,12 @@ class Quota(unittest.TestCase):
         quoted = "[tool result]\nYou've hit your 5-hour limit · resets 9:10pm\n" + "more work\n" * 20 + "Error: the build broke\n"
         self.assertEqual(agents.quota(quoted), "")  # a test file the agent read, long before it failed
 
+    def test_limit_words_in_a_tool_result_at_the_end_are_no_limit(self):
+        read = "[tool] Read README.md\n[tool result]\nREADME: limit · resets tomorrow\nError: build failed\n"
+        self.assertEqual(agents.quota("[assistant] Let me read it\n" + read), "")
+        self.assertEqual(agents.quota(read + "[result ERROR] error · 3 turns · $0.10 · 5.0s\n"), "")
+        self.assertEqual(agents.quota("README: limit · resets tomorrow\nError: build failed\n"), "")  # a plain harness's
+
 
 if __name__ == "__main__":
     unittest.main()
