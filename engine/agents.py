@@ -193,10 +193,37 @@ QUOTAS = (  # each harness's words for its usage limit, as of 2026-12, with when
 )  # fmt: skip
 
 
-def quota(log: str, lines: int = 10) -> str:
-    """"Claude hit its usage limit, resets 9:10pm" when the last lines of a failed run's log are its harness saying
-    it is out of usage, else "". Older lines are left: the agent may have read such words in a file."""
-    end = "\n".join([line for line in log.splitlines() if line.strip()][-lines:])
+MARK = re.compile(r"^(?:\[(tool result|tool|assistant|result|thinking|user|session|event|engine)\b|=====)")  # runlog.py's
+SAID = ("assistant", "result")  # what Claude Code itself says, not its tools
+ENDS = ("tool result", "tool", "thinking", "user", "session", "=====")  # what came before its last words
+
+
+def last_words(log: str) -> str:
+    """What the harness itself said last in a run's log: in Claude Code's rendered events, its text and final result
+    after its last tool call, thought or tool result; in a plain harness's output, the last line."""
+    blocks: List[List[str]] = []  # [kind, text]: a marked line with the lines under it
+    for line in log.splitlines():
+        found = MARK.match(line)
+        if found or not blocks:
+            blocks.append([(found.group(1) or "=====") if found else "", line])
+        else:
+            blocks[-1][1] += "\n" + line
+    if not any(kind in SAID + ENDS for kind, _ in blocks):
+        kept = [line for kind, text in blocks if kind == "" for line in text.splitlines() if line.strip()]
+        return kept[-1] if kept else ""
+    said: List[str] = []
+    for kind, text in reversed(blocks):
+        if kind in ENDS:
+            break
+        if kind in SAID:
+            said.insert(0, text)
+    return "\n".join(said)
+
+
+def quota(log: str) -> str:
+    """"Claude hit its usage limit, resets 9:10pm" when a failed run's harness ended saying it is out of usage, else "".
+    Only its last words count: the agent may have read such words in a file or a command's output."""
+    end = last_words(log)
     for name, pattern in QUOTAS:
         found = pattern.search(end)
         if found:

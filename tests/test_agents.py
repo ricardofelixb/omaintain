@@ -738,20 +738,21 @@ class Quota(unittest.TestCase):
     """A run that ended on its harness's usage limit, in one sentence with when the limit resets."""
 
     def test_each_harness_limit_is_one_sentence_with_its_reset(self):
+        claude = "[session] model x · cwd /tmp/c · session_id 0f3a\n[tool] Bash ls\n[tool result]\nworking\n"
         logs = {
-            "[assistant] You've hit your 5-hour limit · resets 9:10pm (UTC)\n[result ERROR] success · 14 turns · $0.76\n":
+            claude + "[assistant] You've hit your 5-hour limit · resets 9:10pm (UTC)\n[result ERROR] success · 14 turns · $0.76\n":
                 "Claude hit its usage limit, resets 9:10pm",
-            "Weekly limit reached ∙ resets Oct 6, 1pm\n": "Claude hit its usage limit, resets Oct 6, 1pm",
-            "Claude AI usage limit reached|1764738600\n": "Claude hit its usage limit",
-            "■ You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/pricing) or try again at 9:10 PM.\n":
+            claude + "[result ERROR] error · 1 turns\nWeekly limit reached ∙ resets Oct 6, 1pm\n": "Claude hit its usage limit, resets Oct 6, 1pm",
+            "working\nClaude AI usage limit reached|1764738600\n": "Claude hit its usage limit",
+            "working\n■ You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/pricing) or try again at 9:10 PM.\n":
                 "Codex hit its usage limit, resets 9:10 PM",
-            "You've hit your usage limit. Try again in 2 days 3 hours.\n": "Codex hit its usage limit, resets in 2 days 3 hours",
-            "You have exhausted your capacity on this model. Your quota will reset after 2h30m15s.\n":
+            "working\nYou've hit your usage limit. Try again in 2 days 3 hours.\n": "Codex hit its usage limit, resets in 2 days 3 hours",
+            "working\nYou have exhausted your capacity on this model. Your quota will reset after 2h30m15s.\n":
                 "Gemini hit its usage limit, resets in 2h30m15s",
-            "Error: [429] RESOURCE_EXHAUSTED: Quota exceeded for quota metric\n": "Gemini hit its usage limit",
+            "working\nError: [429] RESOURCE_EXHAUSTED: Quota exceeded for quota metric\n": "Gemini hit its usage limit",
         }  # fmt: skip
         for log, said in logs.items():
-            self.assertEqual(agents.quota("[session] model x · cwd /tmp/c · session_id 0f3a\nworking\n" + log), said, log)
+            self.assertEqual(agents.quota(log), said, log)
 
     def test_any_other_failure_and_older_lines_are_no_limit(self):
         self.assertEqual(agents.quota(""), "")
