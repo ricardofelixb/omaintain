@@ -40,10 +40,10 @@ function shortName(slug) {
 
 // The one line under a fork's name: a switched-on fork's state once a run reported it, a local check that runs
 // included, else how far behind upstream it is when the status said; an archived fork says so.
-function statusText(fork, nowMs) {
+function statusText(fork) {
   if (!fork) return ""
   if (fork.enabled && fork.needsYou !== undefined)
-    return [behindText(fork), fork.pr ? prText(fork.pr) : "", checkingText(fork), lastRunText(fork.lastRun, nowMs)].filter(Boolean).join(" · ")
+    return [behindText(fork), fork.pr ? prText(fork.pr) : "", checkingText(fork)].filter(Boolean).join(" · ")
   if (fork.archived) return "archived"
   return behindText(fork)
 }
@@ -132,7 +132,7 @@ function changelogMeta(changelog, nowMs) {
 // Compare the fork to its upstream, not the local checkout to the fork.
 function behindText(fork) {
   if (typeof fork.behind !== "number") return ""
-  if (fork.behind <= 0) return "up to date with upstream"
+  if (fork.behind <= 0) return "Up to date"
   return plural(fork.behind, "commit") + " behind upstream"
 }
 
@@ -141,11 +141,6 @@ function prText(pr) {
   if (!pr) return "no open sync PR"
   var checks = { passed: "passing", ready: "ready to merge", failed: "failing", pending: "running", none: "none", unknown: "unknown" }
   return "#" + pr.number + " checks " + (checks[pr.checks] || "unknown")
-}
-
-function lastRunText(lastRun, nowMs) {
-  var at = lastRun ? Date.parse(lastRun.at) : NaN
-  return isFinite(at) ? "last run " + agoText(at, nowMs) : "not run yet"
 }
 
 function agoText(atMs, nowMs) {

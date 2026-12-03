@@ -98,7 +98,7 @@ Panel {
                 id: forkLine
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                text: forkRow.needs || (forkRow.pendingReview === "" ? Model.statusText(forkRow.fork, Date.now())
+                text: forkRow.needs || (forkRow.pendingReview === "" ? Model.statusText(forkRow.fork)
                   : forks.reviewActionLabel(forkRow.pendingReview, forkRow.modelData))
                 color: forkRow.needs !== "" ? root.urgent : root.dim
                 font.family: root.fontFamily
