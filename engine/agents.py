@@ -791,7 +791,7 @@ def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False)
         f"- Branch: `{facts.branch}`, at a claim commit with the fork's own files; {pr}.",
         f"- Checkout: {facts.checkout} (remotes `origin`, the fork, and `upstream`).",
         MERGE_REPORT,
-        f"- Changelog: {changelog_path(facts.slug)}, the file to write what upstream changed to.",
+        f"- Changelog: {changelog_path(facts.slug, facts.pr)}, the file to write what upstream changed to.",
     ]
     if facts.lacks_base:
         lines.append(f"- The branch lacks the newest commits of the fork's `{facts.base}`: also merge `origin/{facts.base}` into it, before upstream.")
@@ -812,9 +812,13 @@ def named(slug: str, suffix: str = "") -> str:
     return os.path.join(agents_dir(), slug.replace("/", "-") + suffix)
 
 
-def changelog_path(slug: str) -> str:
-    """Where the conflict agent writes what its sync brings in from upstream, for the fork's page (see changelog)."""
-    return os.path.join(config.state_dir(), "changelogs", slug, "conflict.md")
+def changelog_dir(slug: str) -> str:
+    return os.path.join(config.state_dir(), "changelogs", slug)
+
+
+def changelog_path(slug: str, number: Optional[int] = None) -> str:
+    """The conflict agent's summary for this PR, not the next one it might already be working on."""
+    return os.path.join(changelog_dir(slug), f"conflict-{number}.md" if number else "conflict.md")
 
 
 def checkout_path(slug: str) -> str:

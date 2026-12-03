@@ -201,6 +201,7 @@ class SyncCase(unittest.TestCase):
         self.spawned = []  # (args, kwargs) of each agent started: none runs on the machine the tests run on
         for patch in (
             mock.patch.object(sync, "spawn", lambda *a, **k: self.spawned.append((a, k))),
+            mock.patch.object(sync.changelog, "start_lookup"),  # the changelog tests exercise this worker separately
             mock.patch.dict(os.environ, self.env),
             mock.patch.object(github, "gh", self.gh),
             mock.patch.object(github, "account", self.account),

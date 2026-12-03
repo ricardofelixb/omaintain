@@ -109,6 +109,7 @@ class Job:
         self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
         self.waiting: Optional[int] = None  # the PR that waits for its checks, watched (see watch)
         self.merged = False  # merge() read every PR and its review: else whether one waits is unknown
+        self.landed_sync = False  # we already know which PR merged; no changelog lookup needed
         self.request_serviced = False  # the sync finished or a resolver took the request
         self.loop_said = False  # this run said the review loop needs the user
 
@@ -150,13 +151,18 @@ class Job:
         except Failed as error:
             return self.warn(str(error))
         said: Set[str] = set()
-        for step in (self.report, self.actions, self.merged_changelog, self.sync, self.merge, self.tag):
+        for step in (self.report, self.actions, self.sync, self.merge, self.tag):
             try:
                 step()
             except Failed as error:
                 if str(error) not in said:
                     said.add(str(error))
                     self.warn(str(error))
+        if not self.dry and not self.landed_sync:
+            try:
+                changelog.start_lookup(self.fork.slug, self.fork.parent, self.base, self.theirs, self.work, spawn)
+            except (agents.Error, OSError) as error:
+                self.log(f"couldn't start the changelog lookup: {error}")
 
     def report(self) -> None:
         """The results of the local checks that GitHub doesn't have yet, whether or not their commits are still read."""
@@ -471,7 +477,12 @@ class Job:
             log = review.run_files(slug, "resolver", 1)[0]
         with review.lock(slug, review.WAKE_WAIT if reviewed else 0):  # its exit wake reads the loop once saved
             try:
-                agents.remove(agents.changelog_path(slug))  # an earlier claim's, of other news
+                try:
+                    path = agents.changelog_path(slug, number)
+                    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                    agents.write_private(path, "")
+                except OSError as error:
+                    self.log(f"couldn't prepare the conflict changelog: {error}")
                 where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
                 facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
                 agents.private(prompt_path)
@@ -685,6 +696,7 @@ class Job:
                 # the checks the branch requires can't run: its local ones passed, so it is merged past them
                 code, out = github.gh(self.fork.slug, *args, "--admin")
             if code == 0:
+                self.landed_sync = True
                 review.end(self.fork.slug)
                 self.log(f"merged PR #{number}")
                 return self.changelog(pr)
@@ -695,9 +707,7 @@ class Job:
                 raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
 
     def merged_changelog(self) -> None:
-        """Catch a merge done by the owner or another runner before sync can start another conflict agent."""
-        if self.dry:
-            return
+        """In the detached worker, catch a merge done by the owner or another runner."""
         slug = self.fork.slug
         fields = "number,headRefOid,isCrossRepository,url,mergedAt,mergeCommit"
         code, out = github.gh(
@@ -711,12 +721,8 @@ class Job:
                 return
             found = max(prs, key=lambda pr: (pr["mergedAt"], pr["number"]))
             number, head, when = int(found["number"]), found["headRefOid"], found["mergedAt"]
-            last = changelog.shown(slug)
-            if last:
-                at = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
-                previous = datetime.datetime.fromisoformat(last["mergedAt"].replace("Z", "+00:00"))
-                if number == last["pr"] or (at, number) <= (previous.replace(microsecond=0), last["pr"]):
-                    return
+            if not changelog.newer(slug, number, when):
+                return
             merged = found["mergeCommit"]["oid"]
             if not SHA.fullmatch(head) or not SHA.fullmatch(merged) or not self.rev(merged):
                 return  # the fetch preceded the merge; the next run will have it

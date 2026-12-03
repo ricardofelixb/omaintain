@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 if __name__ == "__main__":  # the detached worker is launched with -I
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from engine import agents, config, runlog
+from engine import agents, config, github, runlog
 
 TITLES = 5  # upstream's commit titles shown at most
 LINES = 5  # the summary's lines kept at most
@@ -29,11 +29,11 @@ BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 
 
 def record_path(slug: str) -> str:
-    return os.path.join(os.path.dirname(agents.changelog_path(slug)), "last.json")
+    return os.path.join(agents.changelog_dir(slug), "last.json")
 
 
 def summary_dir(slug: str) -> str:
-    return os.path.join(os.path.dirname(agents.changelog_path(slug)), "summaries")
+    return os.path.join(agents.changelog_dir(slug), "summaries")
 
 
 def summary_path(slug: str, number: int) -> str:
@@ -69,26 +69,78 @@ def commits(git: Callable[..., Tuple[int, str]], base: str, head: str, upstream:
     return revisions, [message.strip() for message in out.split("\x00") if message.strip()] if code == 0 else []
 
 
+def newer(slug: str, number: int, merged_at: str) -> bool:
+    """Whether this PR can replace the current record, even if a worker read GitHub before a newer sync landed."""
+    last = shown(slug)
+    if not last:
+        return True
+    try:
+        at, old = (
+            datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).replace(microsecond=0)
+            for stamp in (merged_at, last["mergedAt"])
+        )
+        return number != last["pr"] and (at, number) > (old, last["pr"])
+    except (ValueError, TypeError):
+        return True
+
+
 def landed(
     slug: str, parent: str, number: int, url: str, messages: List[str], agent_pr: bool, spawn: Callable[..., Any],
     *, merged_at: str = "", revisions: Optional[List[str]] = None,
 ) -> str:
     """Record what the merged sync PR brought in, replacing the last one's; start the summary run when no conflict
     agent wrote it. Returns what became of the summary, for the run's output."""
-    written = lines_of(agents.changelog_path(slug)) if agent_pr else []
-    for path in (agents.changelog_path(slug), summary_dir(slug)):
-        agents.remove(path)
-    titles = [message.splitlines()[0][:LINE] for message in messages]
-    record = {
-        "pr": number, "url": url, "mergedAt": merged_at or datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "revisions": revisions or [], "lines": written, "titles": titles[:TITLES], "more": max(0, len(titles) - TITLES),
-    }  # fmt: skip
-    agents.write_private(record_path(slug), json.dumps(record, indent=2) + "\n")
+    merged_at = merged_at or datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with config.locked("changelog.lock"):  # only local state changes, never a lookup or agent launch
+        if not newer(slug, number, merged_at):
+            return "the changelog already has this sync or a newer one"
+        written = lines_of(agents.changelog_path(slug, number)) if agent_pr else []
+        titles = [message.splitlines()[0][:LINE] for message in messages]
+        record = {
+            "pr": number, "url": url, "mergedAt": merged_at, "revisions": revisions or [],
+            "lines": written, "titles": titles[:TITLES], "more": max(0, len(titles) - TITLES),
+        }  # fmt: skip
+        folder = agents.changelog_dir(slug)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        agents.write_private(record_path(slug), json.dumps(record, indent=2) + "\n")
+        agents.remove(summary_dir(slug))
+        if messages and not agent_pr:
+            os.makedirs(os.path.dirname(summary_path(slug, number)), mode=0o700, exist_ok=True)
+        for name in os.listdir(folder):
+            match = re.fullmatch(r"conflict-(\d+)\.md", name)
+            if match and int(match[1]) <= number:
+                agents.remove(os.path.join(folder, name))
     if agent_pr:
         return "the changelog is the conflict agent's" if written else "no changelog from the conflict agent: upstream's titles show"
     if not messages:
         return "no upstream commits to summarize"
     return start(slug, parent, number, messages, spawn)
+
+
+def start_lookup(slug: str, parent: str, base: str, theirs: str, checkout: str, spawn: Callable[..., Any]) -> None:
+    """Give the detached worker the fetched repo and its cleanup. Nothing here waits on GitHub."""
+    work = tempfile.mkdtemp(prefix="fork-changelog-", dir=os.path.dirname(checkout))
+    repo = os.path.join(work, "repo")
+    try:
+        os.rename(checkout, repo)
+        cmd = shlex.join([sys.executable, "-I", os.path.abspath(__file__), "--lookup", slug, parent, base, theirs, repo])
+        unit = f"{config.NAME}-{slug.replace('/', '-')}-changelog-lookup-{time.time_ns()}"
+        agents.start(agents.clearing(cmd, work), work, os.path.join(work, "lookup.log"), dict(os.environ),
+                     spawn=spawn, unit=unit, limit=LIMIT)
+    except (agents.Error, OSError):
+        agents.remove(work)
+        raise
+
+
+def lookup(slug: str, parent: str, base: str, theirs: str, repo: str) -> None:
+    from engine import sync  # the sync job's Git helpers, without running any sync steps
+
+    def say(line: str) -> None:
+        print(github.redact(line))
+
+    job = sync.Job(sync.Fork(slug, parent), repo, False, say, say)
+    job.base, job.theirs = base, theirs
+    job.merged_changelog()
 
 
 def lowest(preset: agents.Preset) -> agents.Preset:
@@ -102,11 +154,10 @@ def lowest(preset: agents.Preset) -> agents.Preset:
 def start(slug: str, parent: str, number: int, messages: List[str], spawn: Callable[..., Any]) -> str:
     """Stage the prompt and launch a worker so discovery and agent startup never wait on the sync."""
     result = summary_path(slug, number)
-    os.makedirs(os.path.dirname(result), mode=0o700, exist_ok=True)
     root = config.work_dir()
     os.makedirs(root, exist_ok=True)
     work = tempfile.mkdtemp(prefix="fork-changelog-", dir=root)  # clear_stale also picks it up after a crash
-    log = os.path.join(os.path.dirname(result), "run.log")
+    log = os.path.join(work, "worker.log")
     prompt_path, staged = os.path.join(work, "prompt.md"), os.path.join(work, "summary.md")
     try:
         agents.write_private(prompt_path, prompt(slug, parent, number, messages, staged))
@@ -181,6 +232,9 @@ def shown(slug: str) -> Optional[Dict[str, Any]]:
 
 if __name__ == "__main__":
     try:
-        sys.exit(write_summary(*sys.argv[1:]))
+        if sys.argv[1] == "--lookup":
+            lookup(*sys.argv[2:])
+        else:
+            sys.exit(write_summary(*sys.argv[1:]))
     except (agents.Error, OSError, ValueError) as error:
         sys.exit(str(error))

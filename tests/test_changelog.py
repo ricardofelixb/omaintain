@@ -22,9 +22,25 @@ UTC = datetime.timezone.utc
 FAR = datetime.datetime(2031, 1, 5, tzinfo=UTC)  # long after any commit these tests make
 
 CLAUDE = {"id": "claude", "name": "Claude Code", "path": "/usr/bin/claude"}
+START_LOOKUP = changelog.start_lookup
 
 
 class Changelog(SyncCase):
+    def setUp(self):
+        super().setUp()
+        self.lookups = []
+        changelog.start_lookup.side_effect = lambda *args: START_LOOKUP(*args[:-1], self.spawn_lookup)
+
+    def spawn_lookup(self, argv, *, cwd, **kwargs):
+        self.lookups.append((argv, cwd))
+
+    def finish_lookup(self):
+        argv, work = self.lookups.pop()
+        args = shlex.split(argv[-1])
+        start = args.index("--lookup") + 1
+        changelog.lookup(*args[start : start + 5])
+        agents.remove(work)
+
     def open_sync_pr(self):
         self.clock = datetime.datetime.now(UTC)
         self.commit_to(self.upstream, "a.txt", "1")
@@ -139,7 +155,7 @@ class Changelog(SyncCase):
             self.git("commit", "-q", "--allow-empty", "-m", "fix: keep the fork's README", cwd=work)
             self.git("push", "-q", "origin", "HEAD", cwd=work)
             head = self.git("rev-parse", "HEAD", cwd=work)
-        written = Path(agents.changelog_path("me/app"))
+        written = Path(agents.changelog_path("me/app", 1))
         written.parent.mkdir(parents=True, exist_ok=True)
         written.write_text("- Upstream made a.txt say 1.\n")
         self.clock = FAR
@@ -157,8 +173,12 @@ class Changelog(SyncCase):
         self.commit_to(self.upstream, "feature.txt", "2")
         self.assertEqual(self.run_forks(now=True), [])
         self.assertEqual(self.gh.merge(("pr", "merge", "2", "--delete-branch"))[0], 0)
-        with mock.patch.object(agents, "installed", return_value=[]):
-            self.assertEqual(self.run_forks(), [])
+        self.assertEqual(self.run_forks(), [])
+        next_conflict = Path(agents.changelog_path("me/app", 3))
+        next_conflict.write_text("- For a sync that has not merged yet.\n")
+        self.assertEqual(changelog.shown("me/app")["pr"], 1)
+        self.finish_lookup()
+        self.assertTrue(next_conflict.exists())
         shown = changelog.shown("me/app")
         self.assertEqual(shown["pr"], 2)
         self.assertEqual(shown["titles"], ["change feature.txt"])
@@ -167,6 +187,7 @@ class Changelog(SyncCase):
         self.assertEqual(len(self.summary_runs()), 2)
         started = len(self.spawned)
         self.assertEqual(self.run_forks(), [])
+        self.finish_lookup()
         self.assertEqual(len(self.spawned), started)
 
     def test_a_manual_squash_reads_the_original_pr_head_after_branch_deletion(self):
@@ -174,6 +195,7 @@ class Changelog(SyncCase):
         self.assertEqual(self.gh.merge(("pr", "merge", "1", "--squash", "--delete-branch"))[0], 0)
         config.set_setting("sync", False)  # a squash does not join the upstream history to the fork's
         self.assertEqual(self.run_forks(), [])
+        self.finish_lookup()
         shown = changelog.shown("me/app")
         self.assertEqual((shown["pr"], shown["titles"]), (1, ["change a.txt"]))
 
@@ -195,21 +217,22 @@ class Changelog(SyncCase):
         self.assertEqual(changelog.shown("a/b-c")["url"], "url-2")
 
     def test_changelog_lowers_the_effort_embedded_in_model_ids(self):
-        for name, model, expected in (
-            ("pi", "openai/gpt-5:high", "openai/gpt-5:off"),
-            ("agy", "gemini-4-carbon-high", "gemini-4-carbon-low"),
+        for number, name, model, expected in (
+            (1, "pi", "openai/gpt-5:high", "openai/gpt-5:off"),
+            (2, "agy", "gemini-4-carbon-high", "gemini-4-carbon-low"),
         ):
             with self.subTest(name=name):
                 config.set_agent({"preset": name, "model": model})
-                changelog.landed("me/app", "up/app", 1, "url", ["first"], False, sync.spawn)
+                changelog.landed("me/app", "up/app", number, "url", ["first"], False, sync.spawn)
                 with mock.patch.object(agents, "installed", return_value=[{"id": name}]):
-                    self.assertIn(expected, self.summary_command())
+                    self.assertIn(expected, self.summary_command(number))
 
     def test_sync_does_not_look_up_merged_prs_on_the_sync_path(self):
         head = self.open_sync_pr()
         self.merge_pr(head)
         lookups = [args for args in self.gh.calls if args[:2] == ("pr", "list") and "merged" in args]
         self.assertEqual(lookups, [])
+        self.assertEqual(len(self.lookups), 1)  # the run handed the lookup to a detached process
 
     def test_sync_does_not_discover_the_summary_agent(self):
         head = self.open_sync_pr()
@@ -222,7 +245,7 @@ class Changelog(SyncCase):
 
     def test_the_conflict_agent_is_told_where_to_write_its_lines(self):
         facts = agents.Facts("me/app", "main", "main", "abc", ["README"], "sync/upstream", 1, "/tmp/x")
-        self.assertIn(agents.changelog_path("me/app"), agents.prompt(facts, "text"))
+        self.assertIn(agents.changelog_path("me/app", 1), agents.prompt(facts, "text"))
 
 
 if __name__ == "__main__":
