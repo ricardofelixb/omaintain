@@ -191,7 +191,9 @@ class SyncCase(unittest.TestCase):
         self.account_calls = []
         self.heads_down = False  # GitHub's read of the forks' tips fails
         self.gh = FakeGh(self)
+        self.spawned = []  # (args, kwargs) of each agent started: none runs on the machine the tests run on
         for patch in (
+            mock.patch.object(sync, "spawn", lambda *a, **k: self.spawned.append((a, k))),
             mock.patch.dict(os.environ, self.env),
             mock.patch.object(github, "gh", self.gh),
             mock.patch.object(github, "account", self.account),

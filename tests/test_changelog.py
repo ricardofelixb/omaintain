@@ -1,0 +1,98 @@
+"""What a fork's last sync brought in from upstream: the conflict agent's lines, else a short run's after a clean merge,
+else upstream's commit titles."""
+
+# pyright: basic
+
+import datetime
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import agents, changelog, config, sync
+from test_sync import SyncCase
+
+UTC = datetime.timezone.utc
+FAR = datetime.datetime(2031, 1, 5, tzinfo=UTC)  # long after any commit these tests make
+
+CLAUDE = {"id": "claude", "name": "Claude Code", "path": "/usr/bin/claude"}
+
+
+class Changelog(SyncCase):
+    def open_sync_pr(self):
+        self.clock = datetime.datetime.now(UTC)
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        return self.tip("sync/upstream")
+
+    def merges(self):
+        return [c for c in self.gh.calls if c[:2] == ("pr", "merge")]
+
+    def merge_pr(self, head):
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def summary_runs(self):
+        return [args[0] for args, _ in self.spawned if "changelog" in " ".join(args[0])]
+
+    def test_a_clean_merge_starts_the_forks_agent_at_its_lowest_effort_and_shows_titles_until_it_writes(self):
+        config.set_agent({"preset": "claude", "model": "opus", "effort": "high"})
+        old = Path(changelog.summary_path("me/app"))
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("- what the last sync brought\n")  # an older sync's: gone once a new one lands
+        head = self.open_sync_pr()
+        with mock.patch.object(agents, "installed", lambda: [CLAUDE]):
+            self.merge_pr(head)
+        (argv,) = self.summary_runs()
+        self.assertIn("--model opus --effort low", argv[-1])
+        prompt = Path(agents.named("me/app", ".changelog.prompt.md")).read_text()
+        self.assertIn("change a.txt", prompt)
+        self.assertIn(str(old), prompt)
+        shown = changelog.shown("me/app")
+        self.assertEqual((shown["pr"], shown["lines"], shown["titles"]), (1, [], ["change a.txt"]))
+        old.write_text("- Upstream reworked a.txt.\n- Nothing else changed.\n")  # the run wrote its lines
+        self.assertEqual(changelog.shown("me/app")["lines"], ["Upstream reworked a.txt.", "Nothing else changed."])
+
+    def test_with_no_agent_to_run_the_page_shows_upstreams_commit_titles(self):
+        for name in "bcdefgh":
+            self.commit_to(self.upstream, f"{name}.txt", name)
+        head = self.open_sync_pr()
+        with mock.patch.object(agents, "installed", lambda: []):
+            self.merge_pr(head)
+        self.assertEqual(self.summary_runs(), [])
+        shown = changelog.shown("me/app")
+        self.assertEqual(shown["lines"], [])
+        self.assertEqual(shown["titles"], ["change a.txt", "change h.txt", "change g.txt", "change f.txt", "change e.txt"])
+        self.assertEqual(shown["more"], 3)
+        self.assertIn("mergedAt", shown)
+
+    def test_the_conflict_agents_lines_are_shown_and_no_run_starts(self):
+        head = self.open_sync_pr()
+        with tempfile.TemporaryDirectory() as tmp:  # the agent's work: a claim, then its merge on top
+            work = Path(tmp) / "work"
+            self.git("clone", "-q", "-b", "sync/upstream", str(self.origin), str(work), cwd=Path(tmp))
+            self.git("commit", "-q", "--allow-empty", "-m", sync.CLAIM + "at x", cwd=work)
+            self.git("commit", "-q", "--allow-empty", "-m", "fix: keep the fork's README", cwd=work)
+            self.git("push", "-q", "origin", "HEAD", cwd=work)
+            head = self.git("rev-parse", "HEAD", cwd=work)
+        written = Path(agents.changelog_path("me/app"))
+        written.parent.mkdir(parents=True, exist_ok=True)
+        written.write_text("- Upstream made a.txt say 1.\n")
+        self.clock = FAR
+        with mock.patch.object(agents, "installed", lambda: [CLAUDE]):
+            self.merge_pr(head)
+        self.assertEqual(self.summary_runs(), [])
+        self.assertEqual(changelog.shown("me/app")["lines"], ["Upstream made a.txt say 1."])
+        self.assertFalse(written.exists())
+
+    def test_the_conflict_agent_is_told_where_to_write_its_lines(self):
+        facts = agents.Facts("me/app", "main", "main", "abc", ["README"], "sync/upstream", 1, "/tmp/x")
+        self.assertIn(agents.changelog_path("me/app"), agents.prompt(facts, "text"))
+
+
+if __name__ == "__main__":
+    unittest.main()
