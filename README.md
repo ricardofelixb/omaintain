@@ -538,14 +538,17 @@ A run's whole story is one log, `upkeep/<owner>.<name>/run-<stamp>.log`, that th
 each fix round and each CI fix round append to it under a marker line, with the verdicts and the engine's decisions as `[engine]`
 lines (rendered and redacted as the fork logs are). It is removed after a week.
 
-Only a process or git/GitHub failure needs you: the agent or reviewer exiting with an error, a git or GitHub step that
-fails, the reviewer repeating its findings on a head the fix left as it was, or either loop reaching its limit of 20
-agent launches (not a setting). A review or CI failure alone does not:
+Upkeep stops if an agent or a git/GitHub step fails, a reviewer reports a blocker or repeats findings on an unchanged
+commit, or either loop reaches 20 agent launches. Ordinary findings and failed CI checks do not stop the run:
 the agent gets the findings or the failed logs and tries again. The panel's Upkeep tab shows the repos that need you
 and the bar badge counts them. An agent that fails is said in one sentence ("the agent stopped with an error", or
 "Claude hit its usage limit, resets 9:10pm" when its harness ran out of usage), a failed git or GitHub step by its
 first words ("git push failed (exit 1)"); the run's log has the rest. A PR whose checks can't be read stays waiting for
 them and needs you with that sentence until a later run reads them, which clears it.
+
+**Retry** reviews the stopped checkout's commit again on the same branch with a fresh launch budget. **Dismiss** clears
+the stop and removes the checkout and scratch files, but keeps the log and leaves any open PR alone. Neither action
+changes the schedule or takes another turn in the folder rotation.
 
 Upkeep has its own schedule, agent and reviewer, apart from the fork settings. The gear on the Upkeep tab opens them:
 Schedule has the day chips (Monday and Thursday by default, at least one stays chosen) and the hour (03:00 by default,
@@ -557,6 +560,8 @@ no switch. A run keeps the agent and reviewer it started with. One runner serves
 ```sh
 omaintain upkeep repos --json                          # the repos you can push to and whether each is on
 omaintain upkeep status --json                         # repos, schedule, agent and what needs you
+omaintain upkeep retry owner/repo                       # review the stopped run's commit again
+omaintain upkeep dismiss owner/repo                     # clear the stop without publishing
 omaintain upkeep on owner/repo                         # or: off
 omaintain upkeep merge owner/repo on                   # or: off. Open PRs ready and merge them when checks pass
 omaintain upkeep schedule --weekdays monday,thursday --hour 3

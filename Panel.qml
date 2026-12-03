@@ -401,6 +401,8 @@ Panel {
               RowActions {
                 log: upkeepRow.needsYou ? upkeepRow.logPath : ""
                 prUrl: upkeepRow.prUrl
+                reviewSlug: Model.upkeepStopped(upkeepRow.repo) ? upkeepRow.modelData : ""
+                forUpkeep: true
               }
             }
           }
@@ -789,7 +791,8 @@ Panel {
     property string log: ""
     property string checkLog: ""  // the sync PR's failed local check's, when Log is a stopped agent's
     property string prUrl: ""
-    property string reviewSlug: ""  // a fork whose review loop stopped
+    property string reviewSlug: ""  // a repo whose loop stopped
+    property bool forUpkeep: false
     spacing: Style.space(8)
 
     Button {
@@ -824,12 +827,12 @@ Panel {
 
       Button {
         required property string modelData
-        text: forks.reviewActionLabel(modelData, actions.reviewSlug)
-        enabled: forks.canManageReview(actions.reviewSlug)
+        text: forks.reviewActionLabel(modelData, actions.reviewSlug, actions.forUpkeep)
+        enabled: forks.canManageReview(actions.reviewSlug, actions.forUpkeep)
         foreground: root.foreground
         fontFamily: root.fontFamily
         fontSize: Style.font.caption
-        onClicked: forks.actOnReview(modelData, actions.reviewSlug)
+        onClicked: forks.actOnReview(modelData, actions.reviewSlug, actions.forUpkeep)
       }
     }
   }
