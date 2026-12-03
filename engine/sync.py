@@ -411,7 +411,7 @@ class Job:
         if state["phase"] == "needs-you":
             self.loop_said = True
             self.warn(review.WARNING + review.words(state))
-        return False
+        return "retry" in state  # a usage limit's stop starts again on its own claim and PR past the reset
 
     def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
         """(upstream commit, time) of the claim commit sha is, None when it is none."""
@@ -552,8 +552,9 @@ class Job:
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Failed(f"gh pr list failed (exit {code}): {github.last(out)}") from None
 
-    def close_review_draft(self, state: Dict[str, Any]) -> bool:
-        """Remove only this loop's draft and branch. False when another PR or branch is in the way."""
+    def close_review_draft(self, state: Dict[str, Any], keep: bool = False) -> str:
+        """Remove only this loop's draft and branch: "removed"; "kept", with `keep`, when the draft is open on the loop's
+        claim, for a retry to start again on; "" when another PR or branch is in the way."""
         slug, ref = self.fork.slug, f"refs/heads/{BRANCH}"
         self.base = state["facts"]["base"]
         self.must("init", "-q")
@@ -566,7 +567,9 @@ class Job:
         if listed:
             pr = listed[0]
             if not ours or len(listed) != 1 or pr.number != state["facts"].get("pr") or not pr.draft or pr.head != tip:
-                return False
+                return ""
+            if keep:
+                return "kept"
             state["closingHead"] = tip  # a second try can finish the deletion if only the close took
             review.save(slug, state)
             code, out = github.gh(slug, "pr", "close", str(pr.number))
@@ -578,10 +581,10 @@ class Job:
             closing = state.get("closingHead")
             known = (closing,) if closing else (state["claim"], state.get("base"), state.get("reviewed"))
             if not ours or tip not in known:
-                return False
+                return ""
         if tip:
             self.must("push", "-q", f"--force-with-lease={ref}:{tip}", "origin", f":{ref}")
-        return True
+        return "removed"
 
     def open_pr(self, news: int, draft: bool = False) -> None:
         if self.prs():
@@ -905,7 +908,7 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
         os.makedirs(root, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
             job = Job(Fork(slug, state["facts"]["parent"]), work, False, say, lambda line: None)
-            removed = job.close_review_draft(state)
+            removed = job.close_review_draft(state, keep=not dismiss)
             if not removed and not dismiss:
                 raise Failed(f"{BRANCH} is not the stopped loop's draft")
         if dismiss:
@@ -920,6 +923,9 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
             if error:
                 raise Failed(f"can't write the report: {error}")
         review.remove_review(slug)
+        if removed == "kept":  # the retry's resolver starts again on the same claim, PR and clone
+            review.save(slug, review.begin(state["claim"], state["facts"]))
+            return
         review.drop(slug)
         agents.forget(slug)
 
@@ -985,7 +991,7 @@ def run_forks(
                     try:
                         job.tend()
                         if not dry and job.merged:  # a run that couldn't read its PRs leaves the watcher be
-                            watch.keep("fork", slug, job.waiting, tell)
+                            watch.keep("fork", slug, job.waiting, tell, poll=bool(job.waiting) and bool(job.settings["merge"]))
                     finally:
                         report.sync_result(job)
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run

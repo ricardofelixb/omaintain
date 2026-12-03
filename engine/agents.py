@@ -18,6 +18,7 @@ table is updated."""
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zoneinfo
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from engine import config, github, skills
@@ -184,7 +186,7 @@ def label(preset_: Preset) -> str:
 
 
 QUOTAS = (  # each harness's words for its usage limit, as of 2026-12, with when it resets: at a time, or in a while
-    ("Claude", re.compile(r"\blimit\b.*?[·∙•]\s*resets (?:at )?(?P<at>[^\n(|·]+?)\s*(?:[(|·]|$)|Claude AI usage limit reached", re.I | re.M)),
+    ("Claude", re.compile(r"\blimit\b.*?[·∙•]\s*resets (?:at )?(?P<at>[^\n(|·]+?)\s*(?:\((?P<tz>[^)\n]*)|[|·]|$)|Claude AI usage limit reached", re.I | re.M)),
     ("Codex", re.compile(r"You've hit your usage limit\b(?:.*?try again (?:at (?P<at>[^\n|]+?)|in (?P<in>[^\n|]+?))\.?\s*$)?", re.I | re.M)),
     ("Gemini", re.compile(
         r"(?:exhausted your (?:daily )?(?:quota|capacity)|quota exceeded|RESOURCE_EXHAUSTED)(?:.*?reset (?:after|in) (?P<in>[0-9hms]+))?",
@@ -221,17 +223,57 @@ def last_words(log: str) -> str:
     return "\n".join(said)
 
 
-def quota(log: str) -> str:
-    """"Claude hit its usage limit, resets 9:10pm" when a failed run's harness ended saying it is out of usage, else "".
+def said(log: str) -> Tuple[str, Dict[str, str]]:
+    """The harness whose usage limit a run's last words name, with what they say of its reset; ("", {}) when none.
     Only its last words count: the agent may have read such words in a file or a command's output."""
     end = last_words(log)
     for name, pattern in QUOTAS:
         found = pattern.search(end)
         if found:
-            said = found.groupdict()
-            when = said.get("at") or ("in " + said["in"] if said.get("in") else "")
-            return f"{name} hit its usage limit" + (f", resets {when.strip()}" if 0 < len(when) <= 40 else "")
-    return ""
+            return name, {key: value.strip() for key, value in found.groupdict().items() if value}
+    return "", {}
+
+
+def quota(log: str) -> str:
+    """"Claude hit its usage limit, resets 9:10pm" when a failed run's harness ended saying it is out of usage, else ""."""
+    name, words = said(log)
+    when = words.get("at") or ("in " + words["in"] if words.get("in") else "")
+    return f"{name} hit its usage limit" + (f", resets {when}" if 0 < len(when) <= 40 else "") if name else ""
+
+
+CLOCK = re.compile(r"^(?:(?P<month>[A-Z][a-z]{2})[a-z]* (?P<day>\d{1,2}),? )?(?P<hour>\d{1,2})(?::(?P<minute>\d\d))?\s*(?P<half>[ap]m)?$", re.I)
+SPAN = re.compile(r"(\d+)\s*(d|h|m|s)[a-z]*", re.I)
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def resets(log: str, now: datetime.datetime) -> Optional[datetime.datetime]:
+    """When the usage limit a failed run's harness ended on resets, after now (aware); None when it doesn't say in words
+    this reads: "7:20am (UTC)", "Oct 6, 1pm", "9:10 PM" (the zone it names, else this machine's), "in 2 days 3 hours"."""
+    _, words = said(log)
+    if words.get("in"):
+        spans = SPAN.findall(words["in"])
+        units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+        return now + datetime.timedelta(seconds=sum(int(n) * units[u.lower()] for n, u in spans)) if spans else None
+    clock = CLOCK.match(words.get("at", ""))
+    if not clock or (clock["month"] or "")[:3].lower() not in MONTHS + ("",):
+        return None
+    try:
+        zone = zoneinfo.ZoneInfo(words["tz"]) if words.get("tz") else None
+    except (ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
+        return None  # a zone it can't read ("PST"): no guess, the next hourly run tries
+    hour = int(clock["hour"]) % 12 + (12 if (clock["half"] or "").lower() == "pm" else 0) if clock["half"] else int(clock["hour"])
+    local = now.astimezone(zone)
+    if zone is None:
+        local = local.replace(tzinfo=None)  # timestamp() uses the local offset at reset, not at exit
+    try:
+        when = local.replace(hour=hour, minute=int(clock["minute"] or 0), second=0, microsecond=0)
+        if clock["month"]:
+            when = when.replace(month=MONTHS.index(clock["month"][:3].lower()) + 1, day=int(clock["day"]))
+        if when.timestamp() <= now.timestamp():
+            when = when.replace(year=when.year + 1) if clock["month"] else when + datetime.timedelta(days=1)
+        return datetime.datetime.fromtimestamp(when.timestamp(), datetime.timezone.utc)
+    except ValueError:
+        return None
 
 
 def heading(what: str, preset_: Preset) -> str:

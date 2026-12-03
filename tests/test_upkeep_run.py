@@ -152,6 +152,38 @@ class Step(unittest.TestCase):
         state, _ = upkeep.step(implementing(), seen(code=1, log=log), self.LATER)
         self.assertEqual(state["reason"], "Claude hit its usage limit, resets 9:10pm")
 
+    LIMIT = "[assistant] You've hit your 5-hour limit · resets 7:20am (UTC)\n[result ERROR] error · 1 turns\n"
+    RESET = datetime.datetime(2026, 12, 3, 7, 20, tzinfo=UTC)
+
+    def test_a_run_stopped_by_a_usage_limit_starts_again_on_the_first_step_past_its_reset(self):
+        for phase, do in (("implementing", "implement"), ("reviewing", "review"), ("fixing", "fix"), ("fixing-ci", "ci-fix")):
+            stopped, _ = upkeep.step(implementing(phase=phase, launches=1), seen(code=1, log=self.LIMIT), self.LATER)
+            self.assertEqual((stopped["phase"], stopped["reason"]), ("needs-you", "Claude hit its usage limit, resets 7:20am"))
+            self.assertEqual(upkeep.step(stopped, {"done": True}, self.RESET - datetime.timedelta(minutes=1)), (stopped, []))
+            again, actions = upkeep.step(stopped, {"done": True}, self.RESET)
+            self.assertEqual((again["phase"], again["reason"], [a["do"] for a in actions]), (phase, "", [do]), phase)
+            self.assertNotIn("retry", again)
+            spent, actions = upkeep.step({**stopped, "launches": upkeep.MAX_LAUNCHES, "ci_launches": upkeep.MAX_LAUNCHES}, {"done": True}, self.RESET)
+            self.assertEqual((spent["phase"], spent["reason"], actions), ("needs-you", upkeep.LIMIT, []))  # it counts as a launch
+
+    def test_a_usage_limit_seen_after_its_reset_starts_again_at_once(self):
+        ended = datetime.datetime(2026, 12, 3, 7, 6, tzinfo=UTC)  # its wake was lost: the 08:00 run sees it
+        said = seen(code=1, log=self.LIMIT, ended=ended.timestamp())
+        again, actions = upkeep.step(implementing(launches=1), said, ended + datetime.timedelta(minutes=54))
+        self.assertEqual((again["phase"], [a["do"] for a in actions]), ("implementing", ["implement"]))
+
+    def test_a_usage_limit_without_a_reset_time_starts_again_on_the_next_hourly_run(self):
+        stopped, _ = upkeep.step(implementing(), seen(code=1, log="Claude AI usage limit reached|1764738600\n"), self.LATER)
+        self.assertEqual(upkeep.step(stopped, {"done": True}, self.LATER), (stopped, []))
+        again, actions = upkeep.step(stopped, {"done": True}, self.LATER + datetime.timedelta(hours=1))
+        self.assertEqual((again["phase"], [a["do"] for a in actions]), ("implementing", ["implement"]))
+
+    def test_a_usage_limit_without_a_reset_time_retries_on_first_sighting_if_the_wake_was_lost(self):
+        ended = self.LATER
+        said = seen(code=1, log="Claude AI usage limit reached|1764738600\n", ended=ended.timestamp())
+        again, actions = upkeep.step(implementing(), said, ended + datetime.timedelta(hours=1))
+        self.assertEqual((again["phase"], [a["do"] for a in actions]), ("implementing", ["implement"]))
+
     def test_an_agent_with_no_exit_code_counts_as_crashed(self):
         state, actions = upkeep.step(implementing(), seen(code=None), self.LATER)
         self.assertEqual((state["phase"], actions), ("needs-you", []))
@@ -288,6 +320,8 @@ class Remote(unittest.TestCase):
         with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
             out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
+        ended = (T0 + datetime.timedelta(minutes=20)).timestamp()  # on the test's clock, which a usage limit's reset reads
+        os.utime(state["run"]["done"], (ended, ended))
 
     def review_ends(self, verdict="VERDICT: clean\n", code=0, log="done\n", slug=SLUG):
         """What the reviewer leaves: its verdict file (none when `verdict` is None), a log and its exit code."""
@@ -597,6 +631,28 @@ class After(Remote):
         state = self.reviewed()
         self.assertEqual((state["phase"], state["reason"]), ("needs-you", "the agent stopped with an error"))
         self.assertEqual((self.remote_branches(), self.gh_calls), (["main"], []))
+
+    def test_an_agent_out_of_usage_starts_again_by_itself_on_the_first_run_past_the_reset(self):
+        self.start()
+        self.finish(code=1, log=Step.LIMIT)
+        self.assertEqual(self.advance()["reason"], "Claude hit its usage limit, resets 7:20am")
+        self.tend(T0 + datetime.timedelta(hours=1))
+        self.assertEqual((upkeep.load(SLUG)["phase"], self.starts), ("needs-you", []))
+        self.tend(Step.RESET + datetime.timedelta(minutes=5))
+        state = upkeep.load(SLUG)
+        self.assertEqual((state["phase"], state["launches"], len(self.starts)), ("implementing", 2, 1))
+
+    def test_a_run_waiting_for_its_usage_limit_is_not_replaced_by_the_next_scheduled_run(self):
+        self.start()
+        self.finish(code=1, log="[assistant] You've hit your weekly limit · resets Dec 10, 1pm (UTC)\n")
+        self.assertEqual(self.advance()["phase"], "needs-you")
+        for days in (7, 7 + 1 / 24):  # the next slot, then a run past what a stopped run's clone is kept for, before the reset
+            self.tend(T0 + datetime.timedelta(days=days))
+            state = upkeep.load(SLUG)
+            self.assertEqual((state["phase"], state["launches"], self.starts), ("needs-you", 1, []))
+            self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))  # the retry runs in it
+        self.tend(datetime.datetime(2026, 12, 10, 13, 5, tzinfo=UTC))
+        self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["launches"], len(self.starts)), ("implementing", 2, 1))
 
     def test_a_refused_push_needs_you_with_the_message_and_opens_no_pr(self):
         hook = self.remote / "hooks/pre-receive"

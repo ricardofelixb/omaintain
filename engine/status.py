@@ -25,6 +25,12 @@ BY_HAND = re.compile(r"^upstream sync conflicts in .*: resolve them by hand")  #
 CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning the PR's live checks say better
 
 
+def standing(warning: str) -> bool:
+    """A fork's warning that says it waits for its owner, as every run says until they act: no failure of the run."""
+    said = warning.split(": ", 1)[-1]
+    return said.startswith(review.WARNING) or any(p.match(said) for p in (STUCK, NO_AGENT, BY_HAND, CHECKS_FAILED))
+
+
 def behind(slug: str, branch: str, parent: str, theirs: Optional[str] = None) -> Optional[int]:
     """How many commits upstream's default branch (theirs, read when not given) has that the fork's lacks; None when
     GitHub can't say, as when a compare across a large gap times out."""

@@ -695,6 +695,15 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
         self.assertEqual((self.loop(), worktree.exists(), len(self.comments)), (None, False, 1))  # merged: the loop is over
 
+    def test_a_clean_review_whose_checks_passed_merges_at_its_exit_not_the_next_hourly_run(self):
+        head = self.reviewing()
+        self.verdict("VERDICT: clean\n")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)  # what the reviewer's exit wakes
+        self.assertEqual(self.readies(), [("pr", "ready", "1")])
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+        self.assertIsNone(self.loop())
+
     def test_findings_go_back_to_the_resolver_in_the_same_clone(self):
         head = self.reviewing()
         self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
@@ -744,6 +753,35 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent failed or never started"])
         self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "failed"))
 
+    def test_an_agent_out_of_usage_says_so_and_starts_again_past_the_reset_by_itself(self):
+        self.claimed_run()
+        log = self.agent_dir() / "me-app.run.log"
+        with log.open("a") as out:
+            out.write("[assistant] You've hit your 5-hour limit · resets 7:20am (UTC)\n[result ERROR] error · 1 turns\n")
+        Path(self.loop()["run"]["done"]).write_text("1\n")
+        needs = "me/app: the review of the agent's merge needs you: Claude hit its usage limit, resets 7:20am"
+        self.assertEqual(self.run_forks(), [needs])
+        self.assertEqual(self.run_forks(), [needs])
+        self.assertEqual(log.read_text().count("[engine] resolver round 1 exited with code 1"), 1)  # once, not every run
+        self.clock = agents.resets(log.read_text(), self.clock)
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], loop["launches"], len(self.spawned)), ("resolving", 1, 2, 2))
+
+    def test_a_loop_waiting_for_its_usage_limit_keeps_its_claim_when_upstream_moves(self):
+        _, claim = self.claimed_run()
+        with (self.agent_dir() / "me-app.run.log").open("a") as out:
+            out.write("[assistant] Weekly limit reached ∙ resets Dec 31, 1pm (UTC)\n")
+        Path(self.loop()["run"]["done"]).write_text("1\n")
+        self.assertTrue(self.run_forks())
+        self.commit_to(self.upstream, "README", "a different conflict\n")
+        for hours in (1, 24 * 8):  # a young claim, then one the week is up for
+            self.advance(hours)
+            self.run_forks(now=True)
+            loop = self.loop()
+            self.assertEqual((loop["claim"], loop["phase"], loop["reason"], loop["launches"]), (claim, "needs-you", "quota", 1))
+            self.assertEqual((self.tip("sync/upstream"), len(self.creates()), len(self.spawned)), (claim, 1, 1))
+
     def test_a_first_resolver_that_answers_without_a_push_goes_to_the_reviewer(self):
         reply = self.agent_dir() / "me-app.reply.md"
         reply.parent.mkdir(parents=True, exist_ok=True)
@@ -775,7 +813,7 @@ class ReviewClaim(ClaimCase):
             code = load_entry().main(["--here", action, "me/app"])
         return code, out.getvalue()
 
-    def test_retry_replaces_the_draft_and_restarts_at_round_one_with_current_selection(self):
+    def test_retry_restarts_at_round_one_on_the_same_draft_with_current_selection(self):
         self.reviewing()
         self.verdict("VERDICT: findings\n1. README lost the banner\n")
         self.assertEqual(self.run_forks(), [])
@@ -787,8 +825,9 @@ class ReviewClaim(ClaimCase):
             code, out = self.loop_action("retry")
         self.assertEqual(code, 0, out)
         loop = self.loop()
-        self.assertEqual((loop["phase"], loop["round"], loop["findings"], loop["facts"]["pr"]), ("resolving", 1, "", 2))
-        self.assertEqual([(p["number"], p["draft"]) for p in self.gh.prs], [(2, True)])
+        self.assertEqual((loop["phase"], loop["round"], loop["findings"], loop["facts"]["pr"]), ("resolving", 1, "", 1))
+        self.assertEqual([(p["number"], p["draft"]) for p in self.gh.prs], [(1, True)])  # its claim is still the branch's
+        self.assertEqual((len(self.creates()), [c for c in self.gh.calls if c[:2] == ("pr", "close")]), (1, []))
         self.assertIn("codex", self.spawned[-1][0][0][-1])
         self.assertIn("gpt-6.2-sol", self.spawned[-1][0][0][-1])
         self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
@@ -798,6 +837,13 @@ class ReviewClaim(ClaimCase):
         Path(self.loop()["run"]["done"]).write_text("1\n")  # it failed: one that ends well starts again
         self.assertTrue(self.run_forks())
         self.assertEqual(self.loop()["phase"], "needs-you")
+
+    def test_a_loop_waiting_for_the_owner_is_no_failed_run(self):
+        self.stop_without_push()
+        out = io.StringIO()
+        with mock.patch.object(schedule, "systemctl", return_value=(0, "")), redirect_stdout(out):
+            self.assertEqual(load_entry().main(["--here", "run"]), 0)  # systemd marks no hourly run failed
+        self.assertIn("WARN me/app: the review of the agent's merge needs you", out.getvalue())  # it still says so
 
     def test_dismiss_clears_the_warning_and_waits_for_upstream_to_move(self):
         self.stop_without_push()

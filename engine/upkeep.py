@@ -198,6 +198,20 @@ def settle(state: Dict[str, Any], seen: Dict[str, Any]) -> Tuple[Dict[str, Any],
     return state, [{"do": "ci-fix"}]
 
 
+RETRIED = {"implementing": "implement", "reviewing": "review", "fixing": "fix"}  # each phase's start, after a usage limit
+
+
+def keeps_run(state: Optional[Dict[str, Any]]) -> bool:
+    """Whether a loop keeps its run and clone: it is going on, or a usage limit stopped it until its retry."""
+    return bool(state and (state.get("phase") in LIVE or (state.get("phase") == "needs-you" and state.get("retry"))))
+
+
+def retry_due(state: Optional[Dict[str, Any]], at: datetime.datetime) -> bool:
+    """Whether a repo stopped by its agent's usage limit is past the reset, when its run starts again by itself."""
+    retry = (state or {}).get("retry")
+    return bool(state and state.get("phase") == "needs-you" and retry and datetime.datetime.fromisoformat(retry["at"]) <= at)
+
+
 def go(state: Dict[str, Any], phase: str, do: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The agent's next start as `do`, unless the run has made its MAX_LAUNCHES: then the repo needs the user."""
     if state.get("launches", 1) >= MAX_LAUNCHES:
@@ -236,6 +250,18 @@ def tests_first(where: str, start: str) -> bool:
     return bool(commits) and all(TEST.search(name) for name in commits[0])
 
 
+def resume(state: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """The run a usage limit stopped starts again, as a launch of its own."""
+    stopped = state.pop("retry")["phase"]
+    if stopped != "fixing-ci":
+        return go(state, stopped, RETRIED[stopped])
+    if state.get("ci_launches", 0) >= MAX_LAUNCHES:
+        state.update(phase="needs-you", reason=LIMIT)
+        return state, []
+    state.update(phase=stopped, reason="")
+    return state, [{"do": "ci-fix"}]
+
+
 def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The next state and what to do, from what the engine saw after the agent or the reviewer: whether it is done, its
     exit code and log, whether anything changed, the verdict's text, a git error, and whether the repo merges. The state
@@ -243,6 +269,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
     failed. A state counts `launches`, which `perform` adds to at each agent start."""
     state = dict(state)
     phase = state.get("phase")
+    if retry_due(state, now):  # the usage limit that stopped it reset: the run it stopped starts again, as a launch
+        return resume(state)
     if phase not in LIVE or not seen.get("done"):
         return state, []
     state["at"] = stamp(now)
@@ -255,7 +283,15 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         reason = first_words(seen["error"])
     elif seen.get("code") != 0:  # one sentence: the run's log, which the panel opens, has the rest
         who = {"reviewing": "the reviewer", "fixing-ci": "the CI agent"}.get(phase, "the agent")
-        reason = agents.quota(seen.get("log") or "") or f"{who} stopped with an error"
+        limit = agents.quota(seen.get("log") or "")
+        reason = limit or f"{who} stopped with an error"
+        if limit:  # retried past the reset; on the next hourly run when the harness doesn't say when
+            ended = datetime.datetime.fromtimestamp(seen["ended"], datetime.timezone.utc) if seen.get("ended") else now
+            reset = agents.resets(seen["log"], ended) or ended + datetime.timedelta(minutes=1)
+            state["retry"] = {"at": stamp(reset), "phase": phase}
+            if reset <= now:  # seen late, after the reset
+                state.update(phase="needs-you", reason=reason)
+                return resume(state)
     elif phase == "fixing-ci":  # what it changed is pushed; nothing changed is a flaky check, which gets its rerun
         state.update(phase="checks", reason="")
         return state, [{"do": "push" if seen.get("changed") else "rerun"}]
@@ -638,7 +674,7 @@ def tend(
         holding: Dict[str, str] = {}
         for slug in [only] if only else sorted(set(on) | set(held["repos"])):  # a repo switched off may have a loop to end
             state = load(slug)
-            if state and (state.get("phase") == "checks" or (state.get("phase") in ACTIVE and review.finished(state.get("run") or {})[0])):
+            if state and (state.get("phase") == "checks" or (state.get("phase") in ACTIVE and review.finished(state.get("run") or {})[0]) or retry_due(state, at)):
                 advance(slug, said, clock, start=start)  # its agent ended and its wake was lost, or its checks are due a look
             state = load(slug)
             if not (state and state.get("phase") in LIVE):
@@ -648,7 +684,7 @@ def tend(
             sweep(at)
         for slug in [only] if only else on:
             state = load(slug)
-            if state and state.get("phase") in LIVE:
+            if keeps_run(state):
                 continue
             label = holding[slug] if slug in holding else waits(slug, state, warn)  # its reviewer may have opened the PR since
             if label:  # one open PR per repo: the next run waits for the user to merge or close it
@@ -690,7 +726,7 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
     done, code = review.finished(run_)
     seen: Dict[str, Any] = {
         "done": done, "code": code, "log": review.tail(run_.get("log", ""), begins=run_.get("from", 0)) if done else "", "changed": False, "error": "", "verdict": None,
-        "stop": stop,
+        "stop": stop, "ended": review.ended(run_),
     }  # fmt: skip
     if done and state.get("phase") == "reviewing":
         seen["verdict"] = review.read_verdict(state.get("verdict") or "")
@@ -919,7 +955,7 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
     on = switched_on()
     for key, names in owned().items():
         state = load(key)
-        if state and state.get("phase") in LIVE:
+        if keeps_run(state):  # a usage limit's stop keeps its clone for the retry
             continue
         with lock(key) as mine:
             if not mine:
@@ -956,6 +992,8 @@ def perform(
             if action["do"] == "publish":
                 state["pr"] = publish(slug, state, action["draft"])
                 state["pushed"] = {"sha": state["reviewed"], "at": stamp(at)}
+            elif action["do"] == "implement":
+                start_agent(slug, state, at, start, "implement", prompt(state["pass"], state["folder"]))
             elif action["do"] == "review":
                 start_reviewer(slug, state, at, start)
             elif action["do"] == "fix":
@@ -1003,7 +1041,8 @@ WAITING = ("checks", "draft")  # a PR waits on its checks, or on its owner to me
 def watched(slug: str, state: Optional[Dict[str, Any]], say: Callable[[str], object]) -> None:
     """The watcher on the PR the repo waits on, if it is switched on and one does (see watch); else none."""
     waiting = state and state.get("phase") in WAITING and slug in config.upkeep_slugs()
-    watch.keep("upkeep", slug, ((state or {}).get("pr") or {}).get("number") if waiting else None, say)
+    number = ((state or {}).get("pr") or {}).get("number") if waiting else None
+    watch.keep("upkeep", slug, number, say, poll=bool(waiting) and (state or {}).get("phase") == "checks")  # merged once they pass
 
 
 def manage_stop(
@@ -1016,6 +1055,7 @@ def manage_stop(
         state = load(slug)
         if not state or state["phase"] != "needs-you":
             raise agents.Error("no stopped upkeep run")
+        state.pop("retry", None)  # the owner's call, not the usage limit's
         at = (clock or now)()
         if dismiss:
             state.update(phase="dismissed", reason="", run=None, findings="", at=stamp(at))
@@ -1070,14 +1110,15 @@ def advance(
     for the machine's one agent slot, and the next tick takes it again."""
     with lock(slug, wait) as mine:
         state = load(slug)
-        if not mine or not state or state.get("phase") not in LIVE:
-            return state
         at = (clock or now)()
+        retrying = retry_due(state, at) and slug in config.upkeep_slugs()
+        if not mine or not state or (state.get("phase") not in LIVE and not retrying):
+            return state
         stop = "" if slug in config.upkeep_slugs() else "upkeep was switched off"
         merging = config.upkeep()["repos"].get(slug, {}).get("merge") is True
         if state["phase"] == "checks" and not stop and not merging:
             stop = "merge was switched off"
-        seen = look(slug, state, at, stop)
+        seen = {"done": True} if state["phase"] == "needs-you" else look(slug, state, at, stop)
         if not seen["done"]:
             return state
         log = state.get("log") or ""
@@ -1085,11 +1126,11 @@ def advance(
             agents.note(log, f"[engine] {state['phase']}: the agent exited with code {seen['code']}")
             if state["phase"] == "reviewing":
                 agents.note(log, f"[engine] verdict file:\n{seen['verdict'] or '(none)'}")
-        was = state.get("unread")
+        was, reviewed = state.get("unread"), state["phase"] == "reviewing"
         after, actions = step(state, {**seen, "merge": merging}, at)
         if seen.get("error") and (after["phase"] == "needs-you" or after.get("unread") != was):  # a read failing alike, once
             agents.note(log, f"[engine] {seen['error']}")
-        starts = any(action["do"] in ("review", "fix", "ci-fix", "again") for action in actions)
+        starts = any(action["do"] in ("implement", "review", "fix", "ci-fix", "again") for action in actions)
         before = starts and after["phase"] in ACTIVE  # said before the next agent's section, whose diagnostics are read from
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
@@ -1104,6 +1145,10 @@ def advance(
             if before:
                 agents.note(log, f"[engine] {told(after)}")
             state = perform(slug, after, actions, at, start)
+            if reviewed and state["phase"] == "checks" and all(action["do"] in ("publish", "push") for action in actions):  # clean
+                checked = look(slug, state, at, stop)
+                if checked.get("checks") == "passed":  # its checks passed already: it merges now, not at the next run
+                    state = perform(slug, *step(state, {**checked, "merge": merging}, at), at, start)
         if state["phase"] not in ACTIVE:
             agents.remove(tmp_dir(slug))  # the run that ended leaves no scratch files
         if state["phase"] in RELEASED:

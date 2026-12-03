@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ricardofelixb.omaintain",
   "name": "Omaintain",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "author": "Ricardo Felix",
   "license": "MIT",
   "description": "Maintains your GitHub repos on a schedule, with your own gh login. First feature: keeps the forks you switch on current with their upstream, one sync PR per fork.",
