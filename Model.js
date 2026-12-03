@@ -224,6 +224,12 @@ function stoppedReview(fork) {
   return !!(fork && fork.enabled && fork.review && fork.review.phase === "needs-you")
 }
 
+// Whether the fork's needs already say its agent stopped, by the agent-stuck warning or the stopped review loop.
+function agentNeeded(fork) {
+  var kind = fork && fork.review ? "review" : "agent-stuck"
+  return agentStopped(fork) && (fork.needsYou || []).some(function(need) { return need.kind === kind })
+}
+
 // What a switched-on fork needs the user for, on one line under its name; empty when nothing.
 function needsText(fork) {
   var needs = fork && fork.enabled && Array.isArray(fork.needsYou) ? fork.needsYou : []

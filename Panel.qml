@@ -57,7 +57,7 @@ Panel {
       readonly property string pendingReview: forks.reviewActionFor(modelData)
       readonly property string needs: Model.needsText(fork)  // what the fork needs the user for, its row's own line
       readonly property var logs: Model.needsLogs(fork)  // what the needs line's Log and Check log open
-      readonly property bool agentShown: needs === "" || !Model.agentStopped(fork)  // a stopped agent is in the needs
+      readonly property bool agentShown: !Model.agentNeeded(fork)  // else the needs line says the agent stopped
       width: front.width
       spacing: Style.space(2)
       opacity: (Model.switchable(fork) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
