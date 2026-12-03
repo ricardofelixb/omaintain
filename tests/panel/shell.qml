@@ -10,6 +10,7 @@ ShellRoot {
   property var steps: [
     function() {  // a model then an effort, the second picked while the first is saved: both land, in order
       expectCopyNotes()
+      expectChangelog()
       const settings = { sync: true, merge: true, agent: false }
       expect(Model.settingRows(settings).map(function(row) { return row.name }), ["sync", "merge"],
         "The conflict opt-out is not a panel switch, and tags are each fork's own")
@@ -587,6 +588,15 @@ ShellRoot {
   function label(action, slug) {
     return typeof forks.reviewActionLabel === "function" ? forks.reviewActionLabel(action, slug)
       : action === "retry" ? "Retry" : "Dismiss"
+  }
+  function expectChangelog() {
+    const at = Date.parse("2026-12-01T10:00:00Z")
+    const titles = {pr: 7, url: "https://github.com/o/f/pull/7", mergedAt: "2026-12-01T10:00:00Z", lines: [], titles: ["fix: a", "feat: b"], more: 3}
+    expect(Model.changelogLines(titles), ["fix: a", "feat: b", "3 more commits"], "without a summary, upstream's titles")
+    expect(Model.changelogMeta(titles, at + 7200000), "Merged 2 h ago in PR #7 · upstream's commits", "when and which PR")
+    const summed = {pr: 7, url: "", mergedAt: "", lines: ["Upstream sped up startup."], titles: [], more: 0}
+    expect([Model.changelogLines(summed), Model.changelogMeta(summed, at)], [["Upstream sped up startup."], "Merged in PR #7"], "a summary")
+    expect([Model.changelogLines(null), Model.changelogMeta(null, at)], [["No sync from upstream has merged yet."], ""], "none yet")
   }
   function expectCopyNotes() {
     const fork = {slug: "owner/copies", enabled: true, behind: 134}
