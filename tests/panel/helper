@@ -26,11 +26,12 @@ upkeep_review() {
 }
 
 upkeep_listing() {
-  local on=false merge=false days='"monday","thursday"' hour=3
+  local on=false merge=false days='"monday","thursday"' hour=3 phase=needs-you
+  grep -qx 'upkeep dismiss me/api' "$PANEL_TEST_CALLS" && phase=dismissed
   grep -qx 'upkeep on me/app' "$PANEL_TEST_CALLS" && on=true  # me/app is on once it was switched on
   grep -qx 'upkeep merge me/app on' "$PANEL_TEST_CALLS" && merge=true
   grep -qx 'upkeep schedule --weekdays monday,thursday,saturday' "$PANEL_TEST_CALLS" && days='"monday","thursday","saturday"'
-  echo '{"state":"ok","login":"me","message":"","schedule":{"weekdays":['"$days"'],"hour":'"$hour"'},"agent":'"$(upkeep_agent)"',"review":'"$(upkeep_review)"',"repos":[{"slug":"me/app","private":false,"enabled":'"$on"',"merge":'"$merge"',"run":null},{"slug":"me/api","private":true,"enabled":true,"merge":true,"run":{"phase":"needs-you","folder":"src","pr":{"number":7,"url":"https://github.com/me/api/pull/7"},"reason":"PR #7: the checks keep failing","log":"/state/upkeep/me-api.log"}},{"slug":"me/site","private":false,"enabled":false,"merge":false,"run":null}]}'
+  echo '{"state":"ok","login":"me","message":"","schedule":{"weekdays":['"$days"'],"hour":'"$hour"'},"agent":'"$(upkeep_agent)"',"review":'"$(upkeep_review)"',"repos":[{"slug":"me/app","private":false,"enabled":'"$on"',"merge":'"$merge"',"run":null},{"slug":"me/api","private":true,"enabled":true,"merge":true,"run":{"phase":"'"$phase"'","folder":"src","pr":{"number":7,"url":"https://github.com/me/api/pull/7"},"reason":"PR #7: the checks keep failing","log":"/state/upkeep/me-api.log"}},{"slug":"me/site","private":false,"enabled":false,"merge":false,"run":null}]}'
 }
 
 gate() { [[ -f "$PANEL_TEST_CALLS.$1" ]]; }
@@ -95,6 +96,8 @@ case "$*" in
   "upkeep review --agent codex" | "upkeep review --model sonnet") sleep 0.3; echo '{"review":'"$(upkeep_review)"'}' ;;
   "upkeep review --model too-long") sleep 0.3; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   "upkeep run --repo me/app --now") sleep 0.3; echo "upkeep: waiting for the agent" ;;
+  "upkeep retry me/api") sleep 0.3; echo 'the upkeep run is busy' >&2; exit 1 ;;
+  "upkeep dismiss me/api") echo 'upkeep me/api: dismissed the stopped run' ;;
   status*)
     if gate hold-review; then
       until gate release-review; do sleep 0.05; done

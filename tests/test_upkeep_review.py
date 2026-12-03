@@ -59,6 +59,16 @@ class Step(unittest.TestCase):
         state, actions = upkeep.step(reviewing(findings=MORE), verdict(f"VERDICT: findings\n{FINDING}\n"), LATER)
         self.assertEqual((state["phase"], actions, state["findings"]), ("fixing", [{"do": "fix"}], FINDING))
 
+    def test_findings_again_on_the_head_that_had_them_need_you_at_once_and_on_a_new_head_go_on(self):
+        held = reviewing(launches=4, findings=FINDING, findings_on=HEAD)  # the fixer left the head as it was
+        state, actions = upkeep.step(held, verdict(f"VERDICT: findings\n{FINDING}\n2. engine/b.py: x\n"), LATER)
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "the agent and the reviewer disagree on 2 findings"))
+        self.assertEqual(state["findings"], f"{FINDING}\n2. engine/b.py: x")
+        state, actions = upkeep.step(reviewing(launches=4, findings_on="d" * 40), verdict(f"VERDICT: findings\n{FINDING}"), LATER)
+        self.assertEqual((state["phase"], actions, state["findings_on"]), ("fixing", [{"do": "fix"}], HEAD))
+        state, actions = upkeep.step(held, verdict("VERDICT: clean"), LATER)  # the summary settled it
+        self.assertEqual(state["phase"], "draft")
+
     def test_the_findings_are_capped(self):
         state, _ = upkeep.step(reviewing(), verdict("VERDICT: findings\n" + "x" * 20000), LATER)
         self.assertEqual(len(state["findings"]), review.FINDINGS_MAX)
@@ -143,6 +153,9 @@ class Prompts(unittest.TestCase):
         for rule in ("git diff", "behavior", "comment-only", "no edit", "no push", "verdict: clean", "verdict: findings"):
             self.assertIn(rule, told)
         self.assertNotIn("gh pr", told)
+        self.assertIn("not run:", told)  # a check it could not run is said, not a finding the fixer can't fix
+        for name in ("upkeep.md", "upkeep-review.md", "upkeep-ci.md", "review.md", "fork-conflicts.md"):
+            self.assertIn("dependencies from its lockfile", (ROOT / "prompts" / name).read_text(), name)  # installing them is no reach outside
 
     def test_the_agent_prompt_holds_the_rule_for_review_findings(self):
         told = (ROOT / "prompts" / "upkeep.md").read_text().lower()
@@ -221,6 +234,36 @@ class Loop(Remote):
         self.assertEqual(self.git(clone, "diff", "--name-only", f"{state['base']}..HEAD").split(), ["engine/a.py"])
         self.assertEqual(self.git(clone, "log", "-1", "--format=%s"), SAYS[:72])
 
+    def test_the_log_has_a_long_verdict_whole_and_the_state_its_capped_findings(self):
+        self.start()
+        self.agent_ends()
+        self.advance()
+        text = "x" * (review.FINDINGS_MAX * 4) + "\nVERDICT: findings\n1. " + "x" * review.FINDINGS_MAX + "\n2. engine/b.py: x"
+        self.review_ends(text)
+        state = self.advance()
+        self.assertEqual((state["phase"], len(state["findings"])), ("fixing", review.FINDINGS_MAX))
+        self.assertTrue(text in Path(state["log"]).read_text(), "the full verdict file should be logged")
+
+    def test_a_blocker_past_the_read_limit_stops_and_is_logged_in_full(self):
+        self.start()
+        self.agent_ends()
+        self.advance()
+        text = "VERDICT: clean\n" + "x" * (review.FINDINGS_MAX * 4) + "\nBLOCKED: the checkout is incomplete"
+        self.review_ends(text)
+        state = self.advance()
+        self.assertEqual((state["phase"], self.gh_calls), ("needs-you", []))
+        self.assertTrue(text in Path(state["log"]).read_text(), "the full verdict file should be logged")
+
+    def test_dependencies_the_agent_installed_are_not_committed_where_the_repo_ignores_nothing(self):
+        self.start()
+        state = self.agent_ends()
+        installed = Path(upkeep.clone_path(SLUG)) / "node_modules" / "left-pad"
+        installed.mkdir(parents=True)
+        (installed / "index.js").write_text("module.exports = 1\n")
+        state = self.advance()
+        self.assertEqual(state["phase"], "reviewing")
+        self.assertEqual(self.git(upkeep.clone_path(SLUG), "diff", "--name-only", f"{state['base']}..HEAD").split(), ["engine/a.py"])
+
     def test_findings_start_the_agent_again_in_the_same_clone_with_those_findings_and_then_the_reviewer_again(self):
         self.start()
         clone = upkeep.clone_path(SLUG)
@@ -254,7 +297,7 @@ class Loop(Remote):
         text = Path(state["log"]).read_text()
         sections = re.findall(r"^===== (.+?) · .+ · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d =====$", text, re.M)
         self.assertEqual(sections, ["implement", "review round 1", "fix round 1", "review round 2"])
-        found = [text.index(part) for part in ("===== implement", "implementing: the agent exited with code 0", "===== review round 1", f"verdict: findings\n{FINDING}", "===== fix round 1", "===== review round 2", "verdict: clean")]
+        found = [text.index(part) for part in ("===== implement", "implementing: the agent exited with code 0", "===== review round 1", f"verdict file:\nVERDICT: findings\n{FINDING}", "===== fix round 1", "===== review round 2", "VERDICT: clean")]
         self.assertEqual(found, sorted(found))
         self.assertIn("[engine] ", text.splitlines()[-1])  # the PR it opened is the last thing said
 
@@ -311,7 +354,32 @@ class Loop(Remote):
         self.assertIn("Finding 1 is wrong", self.prompt())
         self.assertIn(FINDING, self.prompt())  # what it answers
         self.review_ends(f"VERDICT: findings\n{FINDING}\n")
-        self.assertEqual(self.advance()["phase"], "fixing")  # findings again after a fix that changed nothing
+        state = self.advance()  # findings again on the head the fix left as it was: no more rounds
+        self.assertEqual((state["phase"], state["reason"], state["launches"]), ("needs-you", "the agent and the reviewer disagree on 1 finding", 4))
+        self.assertEqual((state["findings"], len(self.starts), self.gh_calls, self.remote_branches()), (FINDING, 3, [], ["main"]))
+        self.assertIn(FINDING, Path(state["log"]).read_text())
+        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
+        self.assertEqual(self.advance(), state)  # nothing more happens
+
+        retried = upkeep.manage_stop(SLUG, dismiss=False, say=self.say, clock=lambda: LATER)
+        self.assertEqual((retried["phase"], retried["launches"], retried["reviewed"]), ("reviewing", 1, state["reviewed"]))
+        self.assertEqual([retried[k] for k in ("branch", "folder", "serviced", "log")], [state[k] for k in ("branch", "folder", "serviced", "log")])
+        self.review_ends(f"VERDICT: findings\n{FINDING}\n")
+        self.assertEqual(self.advance()["phase"], "fixing")  # a retry gets a fresh fix round
+
+    def test_retry_of_a_ci_stop_reviews_the_same_head_without_opening_a_second_pr(self):
+        config.set_upkeep_merge(SLUG, True)
+        self.start()
+        self.agent_ends()
+        self.advance()
+        self.review_ends()
+        state = self.advance()
+        upkeep.save(SLUG, {**state, "phase": "needs-you", "reason": upkeep.LIMIT, "ci_launches": upkeep.MAX_LAUNCHES})
+        retried = upkeep.manage_stop(SLUG, dismiss=False, say=self.say, clock=lambda: LATER)
+        self.assertEqual((retried["phase"], retried["reviewed"], retried["ci_launches"]), ("reviewing", state["reviewed"], 0))
+        self.review_ends()
+        resumed = self.advance()
+        self.assertEqual((resumed["phase"], resumed["pr"], resumed["pushed"], len(self.gh_calls)), ("checks", state["pr"], state["pushed"], 1))
 
     def test_a_reviewer_with_no_verdict_is_run_again_and_the_run_goes_on(self):
         self.start()

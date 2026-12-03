@@ -139,6 +139,8 @@ class Step(unittest.TestCase):
         judged, actions = review.step(state, seen(head=CLAIM, reply=reply), T0 + HOUR)  # it judged, and said why
         self.assertEqual(todo(actions), ["start-reviewer"])
         self.assertEqual((judged["phase"], judged["round"], judged["reviewed"], judged["answer"]), ("reviewing", 1, CLAIM, reply))
+        more, actions = review.step(judged, seen(head=CLAIM, verdict="VERDICT: findings\n1. x"), T0 + 2 * HOUR)
+        self.assertEqual((more["phase"], todo(actions)), ("resolving", ["start-resolver"]))  # the first findings on that head
 
     def test_an_agent_that_fails_without_a_push_needs_the_user(self):
         state = self.claimed()
@@ -163,7 +165,9 @@ class Step(unittest.TestCase):
         clean, actions = review.step(again, seen(head=PUSH1, verdict="VERDICT: clean"), T0 + 4 * HOUR)
         self.assertEqual((clean["phase"], todo(actions)), ("clean", ["comment", "review-line", "ready-pr"]))
         more, actions = review.step(again, seen(head=PUSH1, verdict="VERDICT: findings\n1. a.txt lost X"), T0 + 4 * HOUR)
-        self.assertEqual((more["phase"], more["round"], todo(actions)), ("resolving", 3, ["start-resolver"]))  # a round like any other
+        self.assertEqual((more["phase"], more["reason"], todo(actions)), ("needs-you", "disagree", ["comment"]))  # same head, same findings
+        self.assertEqual(review.words(more), "the agent and the reviewer disagree on 1 finding")
+        self.assertIn("1. a.txt lost X", review.needs_text(more))
         said = "BLOCKED: X is the owner's call"  # no exit any more: an answer like any other
         again, actions = review.step(state, seen(head=PUSH1, log=said, reply=said), T0 + 3 * HOUR)
         self.assertEqual((again["phase"], todo(actions)), ("reviewing", ["start-reviewer"]))

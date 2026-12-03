@@ -724,11 +724,14 @@ function upkeepSummary(state, repos) {
 var UPKEEP_ACTIVE = ["implementing", "reviewing", "fixing", "fixing-ci", "checks"]
 var UPKEEP_PHASES = { implementing: "implementing", reviewing: "reviewing", checks: "waiting for checks", fixing: "fixing", "fixing-ci": "fixing CI" }
 
-// A switched-on repo whose run needs the user: it ended asking for them, or its PR's checks could not be read (the
-// reason, which the next run that reads them clears).
+function upkeepStopped(repo) {
+  return !!(repo && repo.enabled === true && repo.run && repo.run.phase === "needs-you")
+}
+
+// A stopped run needs you, as does a PR whose checks couldn't be read until a later read succeeds.
 function upkeepNeedsYou(repo) {
   var run = repo && repo.enabled === true ? repo.run : null
-  return !!run && (run.phase === "needs-you" || (run.phase === "checks" && !!run.reason))
+  return upkeepStopped(repo) || (!!run && run.phase === "checks" && !!run.reason)
 }
 
 // A repo's agent is at work: Run now waits for it.
@@ -762,6 +765,7 @@ function upkeepLine(repo, schedule, nowMs) {
   }
   var pr = run.pr && run.pr.number ? "PR #" + run.pr.number : ""
   if (run.phase === "draft" || run.phase === "merged" || run.phase === "closed") return (pr ? pr + " · " : "") + run.phase
+  if (run.phase === "dismissed") return (pr ? pr + " · " : "") + "upkeep dismissed"
   if (run.phase === "nothing") return "nothing worth changing in " + run.folder
   if (upkeepNeedsYou(repo)) return run.reason || "upkeep needs you"
   if (run.phase in UPKEEP_PHASES) return (pr || "working on " + run.folder) + " · " + UPKEEP_PHASES[run.phase]

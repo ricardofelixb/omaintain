@@ -46,10 +46,11 @@ MAINTAIN = (
     "worth changing, change nothing."
 )
 PASSES = {"simplify": MAINTAIN}
+INSTALLED = ("node_modules", ".venv", "venv", "__pycache__", ".pnpm-store", ".bundle", "vendor/bundle")  # dependency folders
 MAX_LAUNCHES = 20  # agent starts of a run, every reviewer and fixer included, before it needs the user; no setting
 ACTIVE = ("implementing", "reviewing", "fixing", "fixing-ci")  # the phases in which an agent runs or is to start
 LIVE = ACTIVE + ("checks",)  # the phases of a loop that is going on: the PR waits for its checks in the last
-RELEASED = ("nothing", "draft", "merged", "closed")  # the phases in which a loop is over and its clone is let go
+RELEASED = ("nothing", "draft", "merged", "closed", "dismissed")  # the phases in which a loop is over and its clone is let go
 LIMIT = f"still going after {MAX_LAUNCHES} rounds"
 FINDINGS = "\n\n# Review findings\n\n"
 FAILED = "\n\n# Failed checks\n\n"
@@ -225,15 +226,29 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
     elif phase != "reviewing":  # the agent's change, or its fix, goes to the reviewer
         return go(state, "reviewing", "review")
     else:
-        found, findings = review.verdict(seen.get("verdict"))
+        found, full = review.verdict(seen.get("verdict"), None)
+        findings = full[:review.FINDINGS_MAX]
+        if found == "blocked":
+            state.update(phase="needs-you", reason=review.BLOCKED_REASON, findings="")
+            return state, []
         if found == "clean" and seen.get("head") != state.get("reviewed"):
             return go(state, "reviewing", "review")  # the reviewer moved HEAD: what would be pushed was not reviewed
         if found == "clean":
+            if state.get("pr"):  # a retry after publication goes back to the same PR
+                state.update(phase="checks", reason="", findings="")
+                pushed = (state.get("pushed") or {}).get("sha")
+                return state, [{"do": "push", "reviewed": True}] if pushed != state["reviewed"] else []
+            if state.get("base") and state.get("reviewed") == state["base"]:
+                state.update(phase="nothing", reason=f"nothing to change in {state['folder']}", findings="")
+                return state, []
             draft = not seen.get("merge")
             state.update(phase="draft" if draft else "checks", reason="", findings="")
             return state, [{"do": "publish", "draft": draft}]
         if found == "findings":
-            state["findings"] = findings
+            if state.get("findings_on") == state["reviewed"]:  # the fixer left the head as it was, and the reviewer holds
+                state.update(phase="needs-you", reason=review.disagree(full), findings=findings)
+                return state, []
+            state.update(findings=findings, findings_on=state["reviewed"])
             return go(state, "fixing", "fix")
         return go(state, "reviewing", "review")  # exit 0 and no verdict line: again
     state.update(phase="needs-you", reason=reason)
@@ -386,8 +401,11 @@ def clone(slug: str, branch: str) -> Tuple[str, str, str, List[str]]:
     must(path, "config", "--local", "commit.gpgsign", "false")
     try:
         shutil.copyfile(os.path.join(path, ".git", "config"), trusted_config(slug))
+        os.makedirs(os.path.join(path, ".git", "info"), exist_ok=True)
+        with open(os.path.join(path, ".git", "info", "exclude"), "a") as f:  # what an install leaves stays out of commits
+            f.write("".join(f"{name}/\n" for name in INSTALLED))
     except OSError as error:
-        raise agents.Error(f"can't keep the clone's git config: {error}") from None
+        raise agents.Error(f"can't set up the clone's git config: {error}") from None
     names = folders(must(path, "ls-tree", "-r", "--name-only", "-z", "HEAD", raw=True).split("\0"))
     return branch, default, base, names
 
@@ -496,9 +514,10 @@ def title_of(text: str, folder: str, fallback: str = "") -> str:
     return (text.partition("\n")[0].strip() or fallback or f"Simplify {folder}")[:TITLE_MAX]
 
 
-def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any]) -> None:
-    """Commit the change and start the reviewer, which reads it in the same clone and writes a verdict file of its own."""
-    commit(slug, state)
+def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any], keep_head: bool = False) -> None:
+    """Start the reviewer in the same clone, committing the change unless this is a retry of the stopped head."""
+    if not keep_head:
+        commit(slug, state)
     verdict_path = named(slug, f"verdict-{at:%Y%m%d-%H%M%S}.md")
     agents.remove(verdict_path)  # one from this second's earlier reviewer is not this one's
     state["verdict"] = verdict_path
@@ -626,13 +645,14 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
         "done": done, "code": code, "log": review.tail(run_.get("log", ""), begins=run_.get("from", 0)) if done else "", "changed": False, "error": "", "verdict": None,
         "stop": stop,
     }  # fmt: skip
+    if done and state.get("phase") == "reviewing":
+        seen["verdict"] = review.read_verdict(state.get("verdict") or "")
     if done and code == 0:
         try:
             restore_config(slug)
             was = state.get("ci_from") if state.get("phase") == "fixing-ci" else state["base"]  # what the agent started from
             seen["changed"] = bool(must(clone_path(slug), "status", "--porcelain").strip()) or must(clone_path(slug), "rev-parse", "HEAD") != was
             if state.get("phase") == "reviewing":
-                seen["verdict"] = review.read(state.get("verdict") or "")
                 seen["head"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
         except agents.Error as error:
             seen["error"] = str(error)
@@ -736,14 +756,16 @@ def read_checks(slug: str, state: Dict[str, Any], at: datetime.datetime) -> Dict
     return seen
 
 
-def push(slug: str, state: Dict[str, Any], at: datetime.datetime) -> None:
-    """Commit the CI agent's fix and push it plainly to the PR's branch. Raises agents.Error."""
+def push(slug: str, state: Dict[str, Any], at: datetime.datetime, reviewed: bool = False) -> None:
+    """Push the reviewed commit or commit and push the CI agent's fix. Never force the PR's branch."""
     where, branch = clone_path(slug), state["branch"]
     if not branch.startswith(BRANCH):
         raise agents.Error(f"won't push {branch}: only {BRANCH}* branches are pushed")
-    commit(slug, state, f"Fix failing checks: {', '.join((state.get('ci') or {}).get('failed') or [])}")
-    must(where, "push", "-q", github.remote_url(slug), f"HEAD:refs/heads/{branch}")
-    state["pushed"] = {"sha": must(where, "rev-parse", "HEAD").strip(), "at": stamp(at)}
+    if not reviewed:
+        commit(slug, state, f"Fix failing checks: {', '.join((state.get('ci') or {}).get('failed') or [])}")
+    head = state["reviewed"] if reviewed else must(where, "rev-parse", "HEAD").strip()
+    must(where, "push", "-q", github.remote_url(slug), f"{head}:refs/heads/{branch}")
+    state["pushed"] = {"sha": head, "at": stamp(at)}
 
 
 def catch_up(slug: str, state: Dict[str, Any]) -> None:
@@ -891,7 +913,7 @@ def perform(
                 catch_up(slug, state)
                 start_agent(slug, state, at, start, "ci", ci_prompt(state))
             elif action["do"] == "push":
-                push(slug, state, at)
+                push(slug, state, at, reviewed=action.get("reviewed", False))
             elif action["do"] == "rerun":
                 rerun(slug, state)
             elif action["do"] == "merge" and not merge(slug, state, action["head"]):
@@ -928,6 +950,52 @@ def watched(slug: str, state: Optional[Dict[str, Any]], say: Callable[[str], obj
     watch.keep("upkeep", slug, ((state or {}).get("pr") or {}).get("number") if waiting else None, say)
 
 
+def manage_stop(
+    slug: str, dismiss: bool, say: Callable[[str], object] = print, clock: Optional[Callable[[], datetime.datetime]] = None,
+) -> Dict[str, Any]:
+    """Dismiss a stopped run or give its current commit a fresh review, without taking another scheduled turn."""
+    with lock(slug) as mine:
+        if not mine:
+            raise agents.Error("the upkeep run is busy")
+        state = load(slug)
+        if not state or state["phase"] != "needs-you":
+            raise agents.Error("no stopped upkeep run")
+        at = (clock or now)()
+        if dismiss:
+            state.update(phase="dismissed", reason="", run=None, findings="", at=stamp(at))
+            release(slug)
+        else:
+            if slug not in config.upkeep_slugs():
+                raise agents.Error("upkeep is switched off")
+            with review.agent_slot(slug) as free:
+                if not free:
+                    raise agents.Error("another agent is running")
+                where = clone_path(slug)
+                if not state.get("base") or not os.path.isdir(where):
+                    raise agents.Error("the stopped run has no checkout to retry")
+                restore_config(slug)
+                if must(where, "symbolic-ref", "--short", "HEAD") != state["branch"]:
+                    raise agents.Error("the stopped run is no longer on its branch")
+                state.pop("findings_on", None)
+                state.pop("unread", None)
+                state.update(phase="reviewing", reason="", run=None, launches=0, ci_launches=0, at=stamp(at))
+                try:
+                    start_reviewer(slug, state, at, spawn, keep_head=True)
+                except (agents.Error, OSError) as error:
+                    failed(state, error)
+                    agents.remove(tmp_dir(slug))
+                save(slug, state)
+                if state["phase"] == "needs-you":
+                    raise agents.Error(state["reason"])
+        if dismiss:
+            save(slug, state)
+            watched(slug, state, say)
+        said = "dismissed the stopped run" if dismiss else "retrying the review"
+        agents.note(state.get("log") or "", f"[engine] {said}")
+        say(f"upkeep {slug}: {said}")
+        return state
+
+
 def wake(slug: str, say: Callable[[str], object]) -> None:
     """`watch`: the PR the repo waits on changed, or its watcher began: the step that reads it, after the step that may
     hold the repo; then the watcher it wants, which may be none."""
@@ -960,8 +1028,7 @@ def advance(
         if state.get("run") and "code" in seen:  # the run's end and its verdict, in the log
             agents.note(log, f"[engine] {state['phase']}: the agent exited with code {seen['code']}")
             if state["phase"] == "reviewing":
-                kind, found = review.verdict(seen["verdict"])
-                agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else ""))
+                agents.note(log, f"[engine] verdict file:\n{seen['verdict'] or '(none)'}")
         was = state.get("unread")
         after, actions = step(state, {**seen, "merge": merging}, at)
         if seen.get("error") and (after["phase"] == "needs-you" or after.get("unread") != was):  # a read failing alike, once

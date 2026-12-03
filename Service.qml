@@ -779,21 +779,30 @@ Item {
             && !(slug in switches) && Model.forkOf(savedForks, slug).enabled;
     }
 
-    function canManageReview(slug) {
+    function canManageReview(slug, forUpkeep) {
+        if (forUpkeep)
+            return !unreachable && !upkeepAgentSaving && canRunUpkeep(slug) && Model.upkeepStopped(Model.forkOf(upkeepRepos, slug));
         return !unreachable && canSync(slug) && !agentSaving && Model.stoppedReview(Model.forkOf(savedForks, slug));
     }
 
-    function reviewActionFor(slug) {
-        return slug !== "" && slug === syncingSlug && syncProcess.targetRunner === runner ? syncProcess.reviewAction : "";
+    function reviewActionFor(slug, forUpkeep) {
+        return slug !== "" && slug === syncingSlug && syncProcess.targetRunner === runner && syncProcess.upkeepRun === !!forUpkeep
+            ? syncProcess.reviewAction : "";
     }
 
-    function reviewActionLabel(action, slug) {
-        const pending = reviewActionFor(slug) === action;
+    function reviewActionLabel(action, slug, forUpkeep) {
+        const pending = reviewActionFor(slug, forUpkeep) === action;
         return action === "retry" ? (pending ? "Retrying…" : "Retry") : (pending ? "Dismissing…" : "Dismiss");
     }
 
-    function actOnReview(action, slug) {
-        if ((action === "retry" || action === "dismiss") && canManageReview(slug)) {
+    function actOnReview(action, slug, forUpkeep) {
+        if ((action !== "retry" && action !== "dismiss") || !canManageReview(slug, forUpkeep))
+            return ;
+        if (forUpkeep) {
+            upkeepNote = "";
+            upkeepFailed = false;
+            startSyncCommand(slug, ["upkeep", action, slug], action);
+        } else {
             dismissNoteTimer.stop();
             reviewActionNote = "";
             startSyncCommand(slug, [action, slug], action);
@@ -821,12 +830,13 @@ Item {
         result[part] = value;
         if (result.exit === null || result.out === null || result.err === null)
             return ;
-        const action = reviewActionFor(syncingSlug);
-        if (action !== "")
-            reviewAnswered(action, syncingSlug, result);
+        const action = reviewActionFor(syncingSlug, syncProcess.upkeepRun);
         if (syncProcess.upkeepRun && syncProcess.targetRunner === runner) {  // not on another runner's tab
-            upkeepNote = Model.upkeepRunNote(result.exit, result.out, result.err);
+            upkeepNote = action === "" ? Model.upkeepRunNote(result.exit, result.out, result.err)
+                : result.exit === 0 ? "" : result.err.trim().replace(/^WARN /, "") || "Could not update upkeep.";
             upkeepFailed = upkeepNote !== "";
+        } else if (action !== "") {
+            reviewAnswered(action, syncingSlug, result);
         }
         syncingSlug = "";
         refresh(true);

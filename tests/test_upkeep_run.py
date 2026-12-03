@@ -831,6 +831,31 @@ class Status(Remote):
         self.assertEqual(upkeep.load(SLUG)["phase"], "implementing")
         self.assertEqual(len(self.starts), 1)
 
+    def test_dismiss_preserves_the_slot_and_folder_and_releases_the_clone(self):
+        self.tend()
+        self.finish(code=1)
+        stopped = upkeep.advance(SLUG, self.say, clock=lambda: T0)
+        self.assertEqual(stopped["phase"], "needs-you")
+        self.assertEqual(self.main("--here", "upkeep", "dismiss", SLUG), 0, self.err.getvalue())
+        after = upkeep.load(SLUG)
+        self.assertEqual((after["phase"], after["reason"], after["run"]), ("dismissed", "", None))
+        self.assertEqual((after["folder"], after["serviced"], after["log"]), (stopped["folder"], stopped["serviced"], stopped["log"]))
+        self.assertFalse(Path(upkeep.clone_path(SLUG)).exists())
+        self.assertFalse(Path(upkeep.trusted_config(SLUG)).exists())
+        self.assertTrue(Path(after["log"]).exists())
+        self.assertEqual((self.gh_calls, self.remote_branches()), ([], ["main"]))
+
+    def test_retry_checks_the_state_and_uses_the_same_branch_without_committing_leftover_edits(self):
+        self.tend()
+        self.finish(code=1)
+        stopped = upkeep.advance(SLUG, self.say, clock=lambda: T0)
+        self.assertEqual(self.main("--here", "upkeep", "retry", SLUG), 0, self.err.getvalue())
+        self.assertEqual(self.main("--here", "upkeep", "dismiss", SLUG), 1)
+        resumed = upkeep.load(SLUG)
+        self.assertEqual((resumed["phase"], resumed["reviewed"], resumed["branch"]), ("reviewing", stopped["base"], stopped["branch"]))
+        self.assertIn("engine/new.py", self.git(upkeep.clone_path(SLUG), "status", "--porcelain"))
+        self.assertIn("no stopped upkeep run", self.err.getvalue())
+
     def test_the_step_command_steps_the_repo(self):
         self.tend()
         self.finish(edit=False)
