@@ -198,6 +198,15 @@ def settle(state: Dict[str, Any], seen: Dict[str, Any]) -> Tuple[Dict[str, Any],
     return state, [{"do": "ci-fix"}]
 
 
+RETRIED = {"implementing": "implement", "reviewing": "review", "fixing": "fix"}  # each phase's start, after a usage limit
+
+
+def retry_due(state: Optional[Dict[str, Any]], at: datetime.datetime) -> bool:
+    """Whether a repo stopped by its agent's usage limit is past the reset, when its run starts again by itself."""
+    retry = (state or {}).get("retry")
+    return bool(state and state.get("phase") == "needs-you" and retry and datetime.datetime.fromisoformat(retry["at"]) <= at)
+
+
 def go(state: Dict[str, Any], phase: str, do: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The agent's next start as `do`, unless the run has made its MAX_LAUNCHES: then the repo needs the user."""
     if state.get("launches", 1) >= MAX_LAUNCHES:
@@ -243,6 +252,15 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
     failed. A state counts `launches`, which `perform` adds to at each agent start."""
     state = dict(state)
     phase = state.get("phase")
+    if retry_due(state, now):  # the usage limit that stopped it reset: the run it stopped starts again, as a launch
+        stopped = state.pop("retry")["phase"]
+        if stopped != "fixing-ci":
+            return go(state, stopped, RETRIED[stopped])
+        if state.get("ci_launches", 0) >= MAX_LAUNCHES:
+            state.update(phase="needs-you", reason=LIMIT)
+            return state, []
+        state.update(phase=stopped, reason="")
+        return state, [{"do": "ci-fix"}]
     if phase not in LIVE or not seen.get("done"):
         return state, []
     state["at"] = stamp(now)
@@ -255,7 +273,11 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         reason = first_words(seen["error"])
     elif seen.get("code") != 0:  # one sentence: the run's log, which the panel opens, has the rest
         who = {"reviewing": "the reviewer", "fixing-ci": "the CI agent"}.get(phase, "the agent")
-        reason = agents.quota(seen.get("log") or "") or f"{who} stopped with an error"
+        limit = agents.quota(seen.get("log") or "")
+        reason = limit or f"{who} stopped with an error"
+        if limit:  # retried past the reset; on the next hourly run when the harness doesn't say when
+            reset = agents.resets(seen["log"], now) or now + datetime.timedelta(minutes=1)
+            state["retry"] = {"at": stamp(reset), "phase": phase}
     elif phase == "fixing-ci":  # what it changed is pushed; nothing changed is a flaky check, which gets its rerun
         state.update(phase="checks", reason="")
         return state, [{"do": "push" if seen.get("changed") else "rerun"}]
@@ -638,7 +660,7 @@ def tend(
         holding: Dict[str, str] = {}
         for slug in [only] if only else sorted(set(on) | set(held["repos"])):  # a repo switched off may have a loop to end
             state = load(slug)
-            if state and (state.get("phase") == "checks" or (state.get("phase") in ACTIVE and review.finished(state.get("run") or {})[0])):
+            if state and (state.get("phase") == "checks" or (state.get("phase") in ACTIVE and review.finished(state.get("run") or {})[0]) or retry_due(state, at)):
                 advance(slug, said, clock, start=start)  # its agent ended and its wake was lost, or its checks are due a look
             state = load(slug)
             if not (state and state.get("phase") in LIVE):
@@ -956,6 +978,8 @@ def perform(
             if action["do"] == "publish":
                 state["pr"] = publish(slug, state, action["draft"])
                 state["pushed"] = {"sha": state["reviewed"], "at": stamp(at)}
+            elif action["do"] == "implement":
+                start_agent(slug, state, at, start, "implement", prompt(state["pass"], state["folder"]))
             elif action["do"] == "review":
                 start_reviewer(slug, state, at, start)
             elif action["do"] == "fix":
@@ -1016,6 +1040,7 @@ def manage_stop(
         state = load(slug)
         if not state or state["phase"] != "needs-you":
             raise agents.Error("no stopped upkeep run")
+        state.pop("retry", None)  # the owner's call, not the usage limit's
         at = (clock or now)()
         if dismiss:
             state.update(phase="dismissed", reason="", run=None, findings="", at=stamp(at))
@@ -1070,14 +1095,15 @@ def advance(
     for the machine's one agent slot, and the next tick takes it again."""
     with lock(slug, wait) as mine:
         state = load(slug)
-        if not mine or not state or state.get("phase") not in LIVE:
-            return state
         at = (clock or now)()
+        retrying = retry_due(state, at) and slug in config.upkeep_slugs()
+        if not mine or not state or (state.get("phase") not in LIVE and not retrying):
+            return state
         stop = "" if slug in config.upkeep_slugs() else "upkeep was switched off"
         merging = config.upkeep()["repos"].get(slug, {}).get("merge") is True
         if state["phase"] == "checks" and not stop and not merging:
             stop = "merge was switched off"
-        seen = look(slug, state, at, stop)
+        seen = {"done": True} if state["phase"] == "needs-you" else look(slug, state, at, stop)
         if not seen["done"]:
             return state
         log = state.get("log") or ""
@@ -1089,7 +1115,7 @@ def advance(
         after, actions = step(state, {**seen, "merge": merging}, at)
         if seen.get("error") and (after["phase"] == "needs-you" or after.get("unread") != was):  # a read failing alike, once
             agents.note(log, f"[engine] {seen['error']}")
-        starts = any(action["do"] in ("review", "fix", "ci-fix", "again") for action in actions)
+        starts = any(action["do"] in ("implement", "review", "fix", "ci-fix", "again") for action in actions)
         before = starts and after["phase"] in ACTIVE  # said before the next agent's section, whose diagnostics are read from
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
