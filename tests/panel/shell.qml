@@ -94,6 +94,7 @@ ShellRoot {
         "the changes after a refused one")
       expect([forks.agentFailed, forks.agentNote],
         [true, "model name is longer than 200 characters (the changes after it were not made)"], "the refusal")
+      expect(forks.agentNoteForReview, false, "the agent's refusal shows by the agent's controls")
       expect(forks.agent.model, "sonnet", "a refused setting does not change the confirmed Agent choice")
       expect(forks.settingFailed, false, "the other control's change")
       reset()
@@ -135,6 +136,7 @@ ShellRoot {
         "the fork waits for settings queued behind the listing")
       expect(forks.agentSaveText(true), "", "Review has finished saving")
       expect(forks.agentNote, "Saved: review off", "Review shows success only after the save")
+      expect(forks.agentNoteForReview, true, "the reviewer's save shows by the reviewer's controls")
       expect(forks.review.enabled, false, "Review uses the confirmed setting without waiting for status")
       expect(forks.review.agent, null, "the shared reviewer has no separate agent")
       expect(forks.review.model, "sonnet", "the shared reviewer inherits the resolver's model")
@@ -514,6 +516,7 @@ ShellRoot {
         "the agent, the custom command and the model are saved through `upkeep agent`, in click order")
       expect([forks.upkeepAgentFailed, forks.upkeepAgentNote], [true, "model name is longer than 200 characters"],
         "a refused model shows the engine's reason")
+      expect(forks.upkeepAgentNoteForReview, false, "upkeep's agent refusal shows by its agent's controls")
       expect(forks.upkeepAgent.chosen, {custom: "my-upkeep", model: "sonnet"}, "the upkeep agent keeps what was saved")
       expect(forks.agentSaveText(false, "", true), "", "nothing is saving any more")
       expect(forks.listings["codex"] !== undefined, true, "the models of the harness upkeep was switched to are listed")
@@ -536,6 +539,7 @@ ShellRoot {
         "the reviewer and its model are saved through `upkeep review`, in click order")
       expect([forks.upkeepAgentFailed, forks.upkeepAgentNote], [true, "model name is longer than 200 characters"],
         "a refused reviewer model shows the engine's reason")
+      expect(forks.upkeepAgentNoteForReview, true, "upkeep's reviewer refusal shows by its reviewer's controls")
       expect(forks.upkeepReview.agent, {preset: "codex", model: "sonnet"}, "upkeep's reviewer keeps what was saved")
       expect(Model.tuningOf(forks.upkeepAgent, forks.upkeepReview, true).model, "sonnet", "its model is the reviewer's own")
       expect(calls().slice(since).filter(function(line) { return line.startsWith("instructions") }), ["instructions edit --upkeep-review"],
