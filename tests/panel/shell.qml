@@ -378,6 +378,26 @@ ShellRoot {
       expect([forks.upkeep.state, forks.upkeepRepos.map(function(repo) { return repo.slug })], ["ok", ["me/app", "me/api", "me/site"]],
         "the listing is kept")
       expect(forks.badgeCount, 1, "an upkeep repo that needs you is in the badge")
+      expect(forks.canManageReview("me/api", true), true, "a stopped upkeep run has retry and dismiss actions")
+      expect(forks.canManageReview("me/app", true), false, "a repo without a stopped run has no actions")
+      since = calls().length
+      forks.actOnReview("retry", "me/api", true)
+      expect(forks.reviewActionLabel("retry", "me/api", true), "Retrying…", "acknowledge the upkeep retry")
+      expect(forks.canManageReview("me/api", true), false, "disable both actions until the retry answers")
+      forks.actOnReview("dismiss", "me/api", true)
+    },
+    function() {
+      expect(calls().slice(since).filter(function(line) { return line.endsWith(" me/api") }), ["upkeep retry me/api"],
+        "retry targets upkeep and sends only one command")
+      expect([forks.upkeepFailed, forks.upkeepNote], [true, "the upkeep run is busy"], "a retry failure says why")
+      since = calls().length
+      forks.actOnReview("dismiss", "me/api", true)
+    },
+    function() {
+      expect(calls().slice(since).filter(function(line) { return line.endsWith(" me/api") }), ["upkeep dismiss me/api"],
+        "dismiss targets upkeep")
+      expect([forks.badgeCount, forks.canManageReview("me/api", true), forks.upkeepFailed], [0, false, false],
+        "dismissal refreshes the upkeep row and clears its badge")
       since = calls().length
       forks.setUpkeep("me/app", true)
       forks.setUpkeepMerge("me/app", true)
