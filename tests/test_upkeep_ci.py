@@ -11,7 +11,7 @@ import os
 import sys
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -283,6 +283,17 @@ class Judging(Ci):
         self.assertIn(detail, Path(state["log"]).read_text())
         self.verdict = "passed"
         self.assertEqual((self.tick()["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
+
+    def test_a_read_that_succeeds_while_the_agent_slot_is_taken_clears_the_failed_ones_reason(self):
+        self.in_checks()
+        with mock.patch.object(ci, "judge", mock.Mock(side_effect=ci.Failed("reading the check runs of abc failed (exit 1)", "gh: Bad Gateway (HTTP 502)"))):
+            self.assertTrue(self.tick()["reason"])
+        self.verdict, self.failed = "failed", ["test"]
+        with mock.patch.object(review, "agent_slot", lambda slug: nullcontext(False)):
+            state = self.tick()
+        self.assertEqual((state["phase"], state["reason"], "unread" in state, self.starts), ("checks", "", False, []))
+        self.assertEqual(upkeep.load(SLUG), state)
+        self.assertEqual(self.tick()["phase"], "fixing-ci")  # the CI fix starts once the slot is free
 
     def test_each_new_answer_of_a_failed_required_checks_read_is_logged_whole_once(self):
         self.in_checks()
