@@ -45,6 +45,7 @@ REASONS = {
     "overrun": "an agent ran over 6 hours",
     "moved": "the branch moved during the review",
 }
+NUMBERED = re.compile(r"^[*_]*\d+[.)]", re.M)
 ACTIVE = ("claimed", "resolving", "reviewing")  # the phases in which the loop still runs
 WATCHED = ACTIVE + ("clean",)  # the phases a step moves on; a clean one until its PR merges
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -73,8 +74,15 @@ def verdict(text: Optional[str]) -> Tuple[Optional[str], str]:
 
 def words(state: Dict[str, Any]) -> str:
     """Why the fork needs the user, in words."""
-    said = REASONS.get(state.get("reason", ""), "the review needs you")
+    reason = state.get("reason", "")
+    said = disagree(state.get("findings", "")) if reason == "disagree" else REASONS.get(reason, "the review needs you")
     return f"{said}: {state['detail']}" if state.get("detail") else said
+
+
+def disagree(findings: str) -> str:
+    """Why a loop stops when the reviewer repeats its findings on a head the agent left as it was."""
+    count = max(1, len(NUMBERED.findall(findings)))
+    return f"the agent and the reviewer disagree on {count} finding{'' if count == 1 else 's'}"
 
 
 def run(role: str, now: float) -> Dict[str, Any]:
@@ -209,6 +217,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
     if kind is None:
         return needs_you("no-verdict")
     state["findings"] = findings
+    if state["round"] > 1 and head == state["base"]:  # the resolver answered without a push, and the reviewer holds
+        return needs_you("disagree")
     state.update(phase="resolving", round=state["round"] + 1, base=head)
     return resolver()
 

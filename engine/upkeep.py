@@ -233,7 +233,10 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
             state.update(phase="draft" if draft else "checks", reason="", findings="")
             return state, [{"do": "publish", "draft": draft}]
         if found == "findings":
-            state["findings"] = findings
+            if state.get("findings_on") == state["reviewed"]:  # the fixer left the head as it was, and the reviewer holds
+                state.update(phase="needs-you", reason=review.disagree(findings), findings=findings)
+                return state, []
+            state.update(findings=findings, findings_on=state["reviewed"])
             return go(state, "fixing", "fix")
         return go(state, "reviewing", "review")  # exit 0 and no verdict line: again
     state.update(phase="needs-you", reason=reason)
