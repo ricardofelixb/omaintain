@@ -43,8 +43,8 @@ These hold for every edit you make, the merge's and each fix's:
 - Run the repo's own checks and tests before you finish.
 - Before you finish, audit your own diff: is it correct, did it leave anything behind (debug output, dead code, stray
   files), does it stay in scope, does a change lack a test? Fix what you find.
-- End your final message with a self-audit section: its first line starts with `AUDIT:`, then what you checked and
-  fixed. Without it you are sent back once before the review.
+- Write that audit, what you checked and fixed, to the file named by `$OMAINTAIN_AUDIT`. Without it you are sent back
+  once before the review, and the reviewer reads it.
 
 ## The merge report
 

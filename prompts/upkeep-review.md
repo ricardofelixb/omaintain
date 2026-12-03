@@ -31,7 +31,8 @@ Read the change with the `git diff <base>..HEAD` command named below, and judge 
    that also fails without the change is not a finding, nor is a check that could not run here.
 6. Rules: the change is the smallest complete one, reuses existing helpers rather than adding new ones, and leaves
    nothing behind (debug output, dead code, stray files). A bug fix has a commit holding only its failing test before
-   the fix, and a test covers each fixed bug. A broken rule is a finding.
+   the fix, and a test covers each fixed bug. The agent's self-audit, given below, is there and true to the diff. A
+   broken rule, or a missing audit, is a finding.
 
 The agent's summary says what it meant. Where a previous verdict's findings are listed, check each one again: the
 agent fixed it in a new commit, or said in its summary why the finding is wrong. A summary that holds settles its

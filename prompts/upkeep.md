@@ -21,14 +21,14 @@ You are in a fresh checkout of the repo, on a new branch, to improve one part of
 ## How you change code
 
 - Make the smallest complete change, and reuse the repo's existing helpers rather than writing new ones.
-- For a bug fix, first write a test that fails without the fix and commit it alone (`git add` and `git commit` of
-  the test files only), then make the fix. Add a summary line that starts with `BUG:` and says what was wrong: a
+- For a bug fix, first write a test that fails without the fix and commit it alone, before any other commit (`git add`
+  and `git commit` of the test files only), then make the fix. Add a summary line that starts with `BUG:` and says what was wrong: a
   bug fix so labeled is the one change of behavior allowed.
 - Run the repo's own checks and tests before you finish.
 - Before you finish, audit your own diff: is it correct, did it leave anything behind (debug output, dead code, stray
   files), does it stay in scope, does a change lack a test? Fix what you find.
-- End your final message with a self-audit section: its first line starts with `AUDIT:`, then what you checked and
-  fixed. Without it you are sent back once before the review.
+- Write that audit, what you checked and fixed, to the file named by `$OMAINTAIN_AUDIT`. Without it you are sent back
+  once before the review, and the reviewer reads it.
 
 ## Your task
 - A reviewer reads your change after you stop. If a "Review findings" section follows your task, it holds what the

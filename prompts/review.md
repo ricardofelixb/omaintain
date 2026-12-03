@@ -41,7 +41,8 @@ judge each one, and dig further with the commands below wherever the report does
    weakens a test or switches a check off.
 6. The other agent's own edits keep its rules: each is the smallest complete change, reuses existing helpers rather
    than adding new ones, and leaves nothing behind (debug output, dead code, stray files); a bug fix has a commit
-   holding only its failing test before the fix. A broken rule is a finding.
+   holding only its failing test before the fix. Its self-audit, listed after the facts, is there and true to the
+   diff. A broken rule, or a missing audit, is a finding.
 
 ## A later round
 
