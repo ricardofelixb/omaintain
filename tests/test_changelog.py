@@ -119,6 +119,17 @@ class Changelog(SyncCase):
         self.assertEqual(shown["more"], 3)
         self.assertIn("mergedAt", shown)
 
+    def test_the_first_conflict_agent_can_write_directly_to_its_changelog(self):
+        self.clock = datetime.datetime.now(UTC)
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        self.commit_to(self.upstream, "README", "their line\n")
+        with mock.patch.object(agents, "installed", return_value=[CLAUDE]):
+            self.assertEqual(self.run_forks(), [])
+        prompt = Path(agents.named("me/app", ".prompt.md")).read_text()
+        path = Path(prompt.split("- Changelog: ", 1)[1].split(", the file", 1)[0])
+        path.write_text("- Upstream changed the README.\n")
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+
     def test_the_conflict_agents_lines_are_shown_and_no_run_starts(self):
         head = self.open_sync_pr()
         with tempfile.TemporaryDirectory() as tmp:  # the agent's work: a claim, then its merge on top
@@ -193,6 +204,12 @@ class Changelog(SyncCase):
                 changelog.landed("me/app", "up/app", 1, "url", ["first"], False, sync.spawn)
                 with mock.patch.object(agents, "installed", return_value=[{"id": name}]):
                     self.assertIn(expected, self.summary_command())
+
+    def test_sync_does_not_look_up_merged_prs_on_the_sync_path(self):
+        head = self.open_sync_pr()
+        self.merge_pr(head)
+        lookups = [args for args in self.gh.calls if args[:2] == ("pr", "list") and "merged" in args]
+        self.assertEqual(lookups, [])
 
     def test_sync_does_not_discover_the_summary_agent(self):
         head = self.open_sync_pr()
