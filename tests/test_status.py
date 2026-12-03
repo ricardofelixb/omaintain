@@ -128,8 +128,8 @@ class PullRequest(StatusCase):
         self.gh.runs[head] = ["completed success CI", "completed skipped Docs"]
         self.assertEqual(
             self.fork()["pr"],
-            {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "checks": "passed", "failed": []},
-        )
+            {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "head": head, "checks": "passed", "failed": []},
+        )  # the head, so the panel can tell the PR's local check from a later one on the default branch
 
     def test_checks_that_failed_name_the_failed_ones(self):
         head = self.open_sync_pr()
@@ -196,12 +196,12 @@ class PullRequest(StatusCase):
         self.assertEqual(self.fork()["pr"]["checks"], "none")
 
     def test_a_pr_whose_checks_cannot_be_read_stays_with_its_checks_unknown_and_needs_nothing(self):
-        self.open_sync_pr()
+        head = self.open_sync_pr()
         self.gh.checks_down = True
         answer = self.answer()
         pr = next(f for f in answer["forks"] if f["slug"] == "me/app")["pr"]
         self.assertEqual(
-            pr, {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "checks": "unknown", "failed": []}
+            pr, {"number": 1, "url": "https://github.com/me/app/pull/1", "draft": False, "head": head, "checks": "unknown", "failed": []}
         )
         self.assertEqual(answer["needsYouTotal"], 0)
 

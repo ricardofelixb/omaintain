@@ -14,7 +14,22 @@ function enabledCount(forks) {
 function summary(state, forks) {
   if (state !== "ok") return "forks of your GitHub account"
   if (forks.length === 0) return "no forks on your account"
-  return enabledCount(forks) + " of " + plural(forks.length, "fork") + " switched on"
+  return enabledCount(forks) + " of " + plural(forks.length, "fork") + " switched on" + needsYouText(needsYouCount(forks))
+}
+
+// The rows that need the user, forks and upkeep repos alike; only a switched-on one can.
+function needsYouCount(rows) {
+  var total = 0
+  for (var i = 0; i < (Array.isArray(rows) ? rows.length : 0); i++) {
+    var row = rows[i]
+    if (row.enabled && ((row.needsYou && row.needsYou.length > 0) || (row.run && row.run.phase === "needs-you"))) total++
+  }
+  return total
+}
+
+// " · 2 need you" for the hero, nothing when none does.
+function needsYouText(count) {
+  return count ? " · " + count + " need" + (count === 1 ? "s" : "") + " you" : ""
 }
 
 // A fork's name without its owner, who is always you.
@@ -159,11 +174,15 @@ function plainPath(log) {
   return /^\/[A-Za-z0-9_.\/-]+$/.test(log) && log.indexOf("..") < 0 ? log : ""
 }
 
-// The log of an agent run that needs the user: its loop stopped, or it stopped before resolving. Empty while it works.
+// A fork's agent run needs the user: its loop stopped, or it stopped before resolving.
+function agentStopped(fork) {
+  if (!fork || !fork.enabled) return false
+  return fork.review ? stoppedReview(fork) : !!fork.agent && fork.agent.working === false
+}
+
+// The log of an agent run that needs the user. Empty while it works.
 function agentLog(fork) {
-  if (!fork || !fork.enabled) return ""
-  if (fork.review) return stoppedReview(fork) ? plainPath(String(fork.review.log || "")) : ""
-  return fork.agent && fork.agent.working === false ? plainPath(String(fork.agent.log || "")) : ""
+  return agentStopped(fork) ? plainPath(String((fork.review || fork.agent).log || "")) : ""
 }
 
 function localCheck(fork) {
@@ -187,32 +206,36 @@ function checkLog(fork) {
   return checkText(fork) === "" ? "" : plainPath(String(fork.check.log || ""))
 }
 
+// A failed local check of the sync PR's head, which its needs already say ("checks failed: local checks"): the needs
+// line has it. A check of another commit, as a tag's on the default branch, keeps its own row.
+function checkNeeded(fork) {
+  return checkText(fork) !== "" && !!fork.pr && fork.pr.head === fork.check.sha
+    && (fork.needsYou || []).some(function(need) { return need.kind === "checks-failed" })
+}
+
+// The logs the needs line opens: one as its Log, the stopped agent's or the PR check's; with both, the check's as
+// its Check log.
+function needsLogs(fork) {
+  var agent = agentLog(fork), check = checkNeeded(fork) ? checkLog(fork) : ""
+  return agent && check ? { log: agent, checkLog: check } : { log: agent || check, checkLog: "" }
+}
+
 function stoppedReview(fork) {
   return !!(fork && fork.enabled && fork.review && fork.review.phase === "needs-you")
 }
 
-// A notice's repo: by its name alone when it is the signed-in `login`'s, else with its owner.
-function noticeName(slug, login) {
-  return login && String(slug).indexOf(login + "/") === 0 ? shortName(slug) : String(slug)
+// Whether the fork's needs already say its agent stopped, by the agent-stuck warning or the stopped review loop.
+function agentNeeded(fork) {
+  var kind = fork && fork.review ? "review" : "agent-stuck"
+  return agentStopped(fork) && (fork.needsYou || []).some(function(need) { return need.kind === kind })
 }
 
-// The rows of what needs the user, each naming its fork and opening the PR, or the fork when there is none.
-function needsRows(forks, login) {
-  var rows = []
-  for (var i = 0; i < forks.length; i++) {
-    var fork = forks[i], needs = fork.enabled && fork.needsYou ? fork.needsYou : []
-    for (var j = 0; j < needs.length; j++)
-      rows.push({
-        slug: fork.slug,
-        kind: needs[j].kind,
-        stoppedReview: needs[j].kind === "review" && stoppedReview(fork),
-        text: noticeName(fork.slug, login) + ": " + (needs[j].kind === "agent-stuck"
-          ? "the agent stopped before resolving upstream's conflicts" + (fork.pr ? " (PR #" + fork.pr.number + ")" : "")
-          : needs[j].text),
-        url: (fork.pr && safeUrl(fork.pr.url)) || forkUrl(fork.slug)
-      })
-  }
-  return rows
+// What a switched-on fork needs the user for, on one line under its name; empty when nothing.
+function needsText(fork) {
+  var needs = fork && fork.enabled && Array.isArray(fork.needsYou) ? fork.needsYou : []
+  return needs.map(function(need) {
+    return need.kind === "agent-stuck" ? "the agent stopped before resolving upstream's conflicts" : String(need.text || "")
+  }).filter(Boolean).join(" · ")
 }
 
 // The slugs switched on in the engine's config, which needs no GitHub to be read.
@@ -695,8 +718,7 @@ function peerChoices(machines, runner, updates) {
 function upkeepSummary(state, repos) {
   if (state !== "ok") return "the repos you can push to on GitHub"
   if (repos.length === 0) return "no repos on GitHub you can push to"
-  var needs = upkeepNeeds({ repos: repos }).length
-  return enabledCount(repos) + " of " + plural(repos.length, "repo") + " switched on" + (needs ? " · " + needs + " need" + (needs === 1 ? "s" : "") + " you" : "")
+  return enabledCount(repos) + " of " + plural(repos.length, "repo") + " switched on" + needsYouText(needsYouCount(repos))
 }
 
 var UPKEEP_ACTIVE = ["implementing", "reviewing", "fixing", "fixing-ci", "checks"]
@@ -742,17 +764,6 @@ function upkeepLine(repo, schedule, nowMs) {
 function upkeepUrl(repo) {
   var number = repo && repo.run && repo.run.pr ? repo.run.pr.number : 0
   return forkUrl(repo.slug + (Number.isInteger(number) && number > 0 ? "/pull/" + number : ""))
-}
-
-// The needs-you rows of the upkeep repos that are on, as the fork rows are.
-function upkeepNeeds(upkeep, login) {
-  var repos = upkeep && Array.isArray(upkeep.repos) ? upkeep.repos : [], rows = []
-  for (var i = 0; i < repos.length; i++) {
-    var repo = repos[i]
-    if (!repo.enabled || !repo.run || repo.run.phase !== "needs-you") continue
-    rows.push({ slug: repo.slug, kind: "upkeep", text: noticeName(repo.slug, login) + ": " + (repo.run.reason || "upkeep needs you"), url: upkeepUrl(repo) })
-  }
-  return rows
 }
 
 // What a Run now tells when it did not start a run: the engine's words ("upkeep: waiting for the agent"), or why it failed.

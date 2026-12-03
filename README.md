@@ -11,8 +11,9 @@ commits as a merge commit. You never clone or list anything yourself.
 - The widget shows a fork icon and how many forks are switched on. When the last run left something that needs you
   (failed checks, an agent that got stuck, any other warning) it lights up with that number instead; it follows the last run's
   report, so it changes when a run ends, not when GitHub does.
-- The panel lists what needs you first, the Forks tab the forks' and the Upkeep tab upkeep's, each with a button that
-  opens the PR or the fork on GitHub. Each switched-on fork shows "up to date" or "N commits behind", the state of its sync PR's checks and the time of the last run. A
+- A fork or upkeep repo that needs you says why in red on its own row, cut to one line (the run's log has the rest),
+  with Log, Open PR and, for a stopped review, Retry and Dismiss at the end of that line; the title counts them. Each
+  other switched-on fork shows "up to date" or "N commits behind", the state of its sync PR's checks and the time of the last run. A
   click on its row opens a strip under it, and another closes it: its sync PR (it opens in the browser), a "Sync now"
   button, its copies, the command to run after an update, and the fork's own Release tags and Local checks switches.
   Switched-off forks are listed below with their switch
