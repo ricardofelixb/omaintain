@@ -24,6 +24,7 @@ from test_upkeep_run import SLUG, T0, Remote
 LATER = T0 + datetime.timedelta(minutes=30)
 LIMIT = "still going after 20 rounds"
 LOG = "FAIL test_a\nAssertionError: 1 != 2\n"
+REQUIRED_CHECKS = ci.required_checks  # the real read, which the Ci cases stub
 
 
 class Ci(Remote):
@@ -255,7 +256,7 @@ class Judging(Ci):
     def test_a_github_read_of_the_failed_checks_that_fails_is_retried_with_a_short_reason(self):
         self.in_checks()
         self.verdict, self.failed = "failed", ["test"]
-        self.checks_answer = (1, "error connecting to api.github.com\n")
+        self.checks_answer = (1, "error connecting to api.github.com\nretrying\nretrying\ngave up\n")
         state = self.tick()
         self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("checks", [], []))  # not taken for no checks
         self.assertEqual(state["reason"], "PR #12: gh pr checks failed (exit 1)")
@@ -282,6 +283,22 @@ class Judging(Ci):
         self.assertIn(detail, Path(state["log"]).read_text())
         self.verdict = "passed"
         self.assertEqual((self.tick()["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
+
+    def test_each_new_answer_of_a_failed_required_checks_read_is_logged_whole_once(self):
+        self.in_checks()
+        answer = [(1, '{"message":"Resource not accessible by integration","status":"403"}\ngh: Forbidden (HTTP 403)')]
+
+        def gh(slug, *args, json_out=False):
+            return answer[0] if any(a.endswith("/protection/required_status_checks") for a in args) else self.gh(slug, *args, json_out=json_out)
+
+        with mock.patch.object(ci, "judge", lambda slug, sha, *rest, base, **more: REQUIRED_CHECKS(slug, base)), mock.patch.object(github, "gh", gh):
+            state = self.tick()
+            self.assertIn("Resource not accessible by integration", Path(state["log"]).read_text())  # not only gh's last line
+            answer[0] = (1, "gh: Bad Gateway (HTTP 502)")
+            self.tick()
+            state = self.tick()
+        self.assertEqual((state["phase"], state["reason"]), ("checks", "PR #12: reading the required checks of main failed (exit 1)"))
+        self.assertEqual(Path(state["log"]).read_text().count("Bad Gateway (HTTP 502)"), 1)  # a new answer, though its reason is not
 
     def test_the_plain_status_shows_the_phase_the_pr_and_the_failed_checks_of_each_repo_with_a_run(self):
         self.in_fixing(("test", "lint"))
