@@ -3,7 +3,9 @@ user unit runs `gh event listen` on that PR and wakes the repo's step at once wh
 instead of at the next hourly run. Events from before it attached are not replayed, so attaching wakes the step too.
 It holds no lock while it listens. Where it can't listen (no user session, a gh without events, the preview not on
 for the account, another host) it says so once and the hourly run reads the PR as before; it is never retried for
-that PR. One that timed out or whose subscription expired is started again by the next hourly run."""
+that PR. One that timed out, whose subscription expired or that found the account's subscriptions all in use is
+started again by the next hourly run. A wait that ends leaves its subscription to expire: GitHub hands the same one to
+every client of that PR and those events, so deleting it could cut off another tool."""
 
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ EVENTS = (
 TIMEOUT = "23h"  # gh exits 8 then; a subscription lasts 24 hours
 LIMIT = 24 * 3600
 TIMED_OUT = 8
+FULL = "subscription limit exceeded"  # the account's subscriptions are all in use
 ATTACHED = ("Listening for events", "read the current state now")
 leaving = False  # set when the step a watcher woke ended its wait
 own = ""  # the watcher's unit, in its process; out of the environment of the agents its steps start
@@ -148,7 +151,8 @@ def sweep() -> None:
 
 def listen(kind: str, slug: str, number: int, wake: Callable[[], object], say: Callable[[str], object]) -> str:
     """Wake the step once attached and after each batch of events, until the step ends the wait ("left"), gh times out
-    ("timeout"), it couldn't attach ("failed": marked, so that it isn't started again) or it stopped after ("ended")."""
+    ("timeout"), the account's subscriptions are all in use ("full"), it couldn't attach ("failed": marked, so that it
+    isn't started again) or it stopped after ("ended")."""
     global own
     own = os.environ.pop(OWN, "")
     unit, resource = name(kind, slug, number), f"https://github.com/{slug}/pull/{number}"
@@ -206,6 +210,9 @@ def listen(kind: str, slug: str, number: int, wake: Callable[[], object], say: C
         say(f"{slug}: PR #{number}: no event in {TIMEOUT}; the next hourly run listens again")
         return "timeout"
     why = github.redact(last or f"gh exited with {code}")
+    if not attached and FULL in why.lower():  # older subscriptions expire: not marked, so that the next run tries again
+        say(f"{slug}: PR #{number}: can't listen for its events yet ({why}); the next hourly run listens again")
+        return "full"
     if not attached:
         mark(unit, why)
         say(f"{slug}: PR #{number} is read at each hourly run: can't listen for its events: {why}")
