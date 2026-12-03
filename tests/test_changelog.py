@@ -43,7 +43,7 @@ class Changelog(SyncCase):
 
     def test_a_clean_merge_starts_the_forks_agent_at_its_lowest_effort_and_shows_titles_until_it_writes(self):
         config.set_agent({"preset": "claude", "model": "opus", "effort": "high"})
-        old = Path(changelog.summary_path("me/app"))
+        old = Path(changelog.summary_path("me/app", 0))
         old.parent.mkdir(parents=True, exist_ok=True)
         old.write_text("- what the last sync brought\n")  # an older sync's: gone once a new one lands
         head = self.open_sync_pr()
@@ -51,33 +51,53 @@ class Changelog(SyncCase):
             self.merge_pr(head)
         (argv,) = self.summary_runs()
         self.assertIn("--model opus --effort low", argv[-1])
-        prompt = Path(agents.named("me/app", ".changelog.prompt.md")).read_text()
+        work = Path(self.spawned[0][1]["cwd"])
+        prompt = (work / "prompt.md").read_text()
         self.assertIn("change a.txt", prompt)
-        self.assertIn(str(old), prompt)
+        self.assertIn(str(work / "summary.md"), prompt)
+        self.assertFalse(old.exists())
         shown = changelog.shown("me/app")
         self.assertEqual((shown["pr"], shown["lines"], shown["titles"]), (1, [], ["change a.txt"]))
-        old.write_text("- Upstream reworked a.txt.\n- Nothing else changed.\n")  # the run wrote its lines
+        (work / "summary.md").write_text("- Still writing these lines.\n")
+        self.assertEqual(changelog.shown("me/app")["titles"], ["change a.txt"])
+        Path(changelog.summary_path("me/app", 1)).write_text("- Upstream reworked a.txt.\n- Nothing else changed.\n")
         self.assertEqual(changelog.shown("me/app")["lines"], ["Upstream reworked a.txt.", "Nothing else changed."])
 
-    def test_a_failed_summary_run_leaves_commit_titles_even_if_it_wrote_a_file(self):
+    def summary_writer(self, exit_code):
         writer = self.base / "write_summary.py"
         writer.write_text(
             "import sys\n"
             "from pathlib import Path\n"
             "prompt = Path(sys.argv[1]).read_text()\n"
             "output = prompt.split('and nothing else, to ', 1)[1].split(', each line', 1)[0]\n"
-            "Path(output).write_text('- A partial summary.\\n')\n"
-            "sys.exit(1)\n"
+            "Path(output).write_text('- Upstream added a feature.\\n')\n"
+            f"sys.exit({exit_code})\n"
         )
         config.set_agent({agents.CUSTOM: shlex.join([sys.executable, str(writer)]) + " {prompt}"})
+
+    def finish_writer(self):
+        ((args, kwargs),) = self.spawned
+        done = subprocess.run(args[0], cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, timeout=10)
+        self.assertFalse(Path(kwargs["cwd"]).exists())
+        return done.returncode
+
+    def test_a_failed_summary_run_leaves_commit_titles_even_if_it_wrote_a_file(self):
+        self.summary_writer(exit_code=1)
         head = self.open_sync_pr()
         with mock.patch.dict("os.environ", {"INVOCATION_ID": ""}):
             self.merge_pr(head)
-        ((args, kwargs),) = self.spawned
-        done = subprocess.run(args[0], cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, timeout=10)
-        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.finish_writer(), 1)
         self.assertEqual(changelog.shown("me/app")["lines"], [])
         self.assertEqual(changelog.shown("me/app")["titles"], ["change a.txt"])
+
+    def test_a_successful_summary_run_publishes_its_output(self):
+        self.summary_writer(exit_code=0)
+        head = self.open_sync_pr()
+        with mock.patch.dict("os.environ", {"INVOCATION_ID": ""}):
+            self.merge_pr(head)
+        self.assertEqual(self.finish_writer(), 0)
+        self.assertEqual(changelog.shown("me/app")["lines"], ["Upstream added a feature."])
+        self.assertEqual(changelog.shown("me/app")["titles"], [])
 
     def test_with_no_agent_to_run_the_page_shows_upstreams_commit_titles(self):
         for name in "bcdefgh":

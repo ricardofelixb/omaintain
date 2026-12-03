@@ -94,7 +94,7 @@ SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read once their loop is over
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
-    r"\.(review|log|done|run(-\d{8}-\d{6})?\.log|changelog\.(log|prompt\.md)|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|audit\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
+    r"\.(review|log|done|run(-\d{8}-\d{6})?\.log|changelog\.log|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|audit\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
 DEADLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deadline.py")  # a run's limit, inside its command
 RUNLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runlog.py")  # turns a run's output into its log's text

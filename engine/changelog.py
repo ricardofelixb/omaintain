@@ -2,13 +2,15 @@
 
 The conflict agent writes them as part of its work, to agents.changelog_path. A sync that merged without one gets a
 short run of the fork's agent, at its harness's lowest effort, right after the merge. Until that has written, and when
-it can't run or fails, or the conflict agent wrote nothing, the page shows upstream's commit titles. Each merged sync replaces the last one's. Nothing here
-holds up or fails a sync: what goes wrong is one line of the run's output."""
+it can't run or fails, or the conflict agent wrote nothing, the page shows upstream's commit titles. Each merged sync
+replaces the last one's. A summary run never holds up or fails a sync."""
 
 import datetime
 import json
 import os
 import re
+import shlex
+import tempfile
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -27,9 +29,13 @@ def record_path(slug: str) -> str:
     return os.path.splitext(agents.changelog_path(slug))[0] + ".json"
 
 
-def summary_path(slug: str) -> str:
-    """Where the summary run after a clean merge writes its lines."""
-    return os.path.splitext(agents.changelog_path(slug))[0] + ".summary.md"
+def summary_dir(slug: str) -> str:
+    return os.path.splitext(agents.changelog_path(slug))[0]
+
+
+def summary_path(slug: str, number: int) -> str:
+    """Where a successful summary run publishes its lines, only for its own PR."""
+    return os.path.join(summary_dir(slug), str(number), "summary.md")
 
 
 def lines_of(path: str) -> List[str]:
@@ -54,7 +60,7 @@ def landed(slug: str, parent: str, number: int, url: str, messages: List[str], a
     """Record what the merged sync PR brought in, replacing the last one's; start the summary run when no conflict
     agent wrote it. Returns what became of the summary, for the run's output."""
     written = lines_of(agents.changelog_path(slug)) if agent_pr else []
-    for path in (agents.changelog_path(slug), summary_path(slug)):
+    for path in (agents.changelog_path(slug), summary_dir(slug)):
         agents.remove(path)
     titles = [message.splitlines()[0][:LINE] for message in messages]
     record = {
@@ -74,16 +80,34 @@ def landed(slug: str, parent: str, number: int, url: str, messages: List[str], a
         return "no changelog run: no agent is installed"
     levels = agents.efforts_for(preset, preset.model)
     preset = preset._replace(effort=levels[0]) if levels else preset
-    prompt_path, log, tmp = agents.named(slug, ".changelog.prompt.md"), agents.named(slug, ".changelog.log"), agents.tmp_dir(slug)
-    agents.write_private(prompt_path, prompt(slug, parent, number, messages))
-    env = {name: value for name, value in os.environ.items() if name != "CI"}
-    unit = f"{config.NAME}-{slug.replace('/', '-')}-changelog-{time.time_ns()}"
-    cmd = agents.clearing(agents.command(preset, prompt_path), tmp)
-    agents.start(cmd, tmp, log, env, spawn=spawn, unit=unit, tmp=tmp, limit=LIMIT, heading=agents.heading("changelog", preset), render=agents.renderer(preset))
+    return start(slug, parent, number, messages, preset, spawn)
+
+
+def start(slug: str, parent: str, number: int, messages: List[str], preset: agents.Preset, spawn: Callable[..., Any]) -> str:
+    """Stage the output away from status. Only a successful run can publish to the directory for its own PR."""
+    result = summary_path(slug, number)
+    os.makedirs(os.path.dirname(result), mode=0o700, exist_ok=True)
+    root = config.work_dir()
+    os.makedirs(root, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="fork-changelog-", dir=root)  # clear_stale also picks it up after a crash
+    log = agents.named(slug, ".changelog.log")
+    prompt_path, staged = os.path.join(work, "prompt.md"), os.path.join(work, "summary.md")
+    try:
+        agents.write_private(prompt_path, prompt(slug, parent, number, messages, staged))
+        env = {name: value for name, value in os.environ.items() if name != "CI"}
+        unit = f"{config.NAME}-{slug.replace('/', '-')}-changelog-{time.time_ns()}"
+        cmd = agents.command(preset, prompt_path)
+        move = f"mv -T -- {shlex.quote(staged)} {shlex.quote(result)}"
+        cmd = agents.clearing(f"(\n{cmd}\n) && if test -s {shlex.quote(staged)}; then {move}; fi", work)
+        agents.start(cmd, work, log, env, spawn=spawn, unit=unit, tmp=os.path.join(work, "tmp"), limit=LIMIT,
+                     heading=agents.heading("changelog", preset), render=agents.renderer(preset))
+    except (OSError, agents.Error):
+        agents.remove(work)
+        raise
     return f"started {agents.label(preset)} on the changelog, writing to {log}"
 
 
-def prompt(slug: str, parent: str, number: int, messages: List[str]) -> str:
+def prompt(slug: str, parent: str, number: int, messages: List[str], staged: str) -> str:
     told = "\n\n".join(f"{index}. {message[:BODY]}" for index, message in enumerate(messages[:TOLD], 1))
     more = f"\n\n…and {len(messages) - TOLD} older ones." if len(messages) > TOLD else ""
     return (
@@ -93,7 +117,7 @@ def prompt(slug: str, parent: str, number: int, messages: List[str]) -> str:
         f"Write 2 to 5 bullets on what changed upstream, for the person who owns the fork: plain words on what they "
         f"would notice or need to know, not a list of commits or files. Keep each bullet to one short sentence of at "
         f"most 20 words, and the most important first. Write them, and nothing else, to "
-        f"{summary_path(slug)}, each line beginning with \"- \". Change no other file and run nothing else.\n\n"
+        f"{staged}, each line beginning with \"- \". Change no other file and run nothing else.\n\n"
         f"# Upstream's commits\n\n{told}{more}\n"
     )
 
@@ -103,9 +127,10 @@ def shown(slug: str) -> Optional[Dict[str, Any]]:
     try:
         with open(record_path(slug)) as f:
             record = json.load(f)
-        lines = list(record["lines"]) or lines_of(summary_path(slug))
+        number = int(record["pr"])
+        lines = list(record["lines"]) or lines_of(summary_path(slug, number))
         return {
-            "pr": int(record["pr"]), "url": str(record["url"]), "mergedAt": str(record["mergedAt"]), "lines": lines,
+            "pr": number, "url": str(record["url"]), "mergedAt": str(record["mergedAt"]), "lines": lines,
             "titles": [] if lines else list(record["titles"]), "more": 0 if lines else int(record["more"]),
         }  # fmt: skip
     except (OSError, ValueError, KeyError, TypeError):
