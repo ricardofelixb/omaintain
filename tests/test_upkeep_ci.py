@@ -117,6 +117,15 @@ class Phase(Ci):
         self.assertEqual(self.judged, [])
         self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
 
+    def test_a_clean_review_of_a_head_whose_checks_passed_merges_in_the_same_step(self):
+        state = self.in_checks()
+        upkeep.save(SLUG, {**state, "phase": "needs-you", "reason": upkeep.LIMIT})
+        upkeep.manage_stop(SLUG, dismiss=False, say=self.say, clock=lambda: self.clock)
+        self.review_ends("VERDICT: clean\n")
+        self.verdict = "passed"  # its checks ran on the head the reviewer passed again
+        state = self.tick()  # the reviewer's exit: no hourly run in between
+        self.assertEqual((state["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
+
     def test_pending_checks_wait(self):
         self.in_checks()
         state = self.tick()

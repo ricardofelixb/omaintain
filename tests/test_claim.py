@@ -695,6 +695,15 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
         self.assertEqual((self.loop(), worktree.exists(), len(self.comments)), (None, False, 1))  # merged: the loop is over
 
+    def test_a_clean_review_whose_checks_passed_merges_at_its_exit_not_the_next_hourly_run(self):
+        head = self.reviewing()
+        self.verdict("VERDICT: clean\n")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)  # what the reviewer's exit wakes
+        self.assertEqual(self.readies(), [("pr", "ready", "1")])
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+        self.assertIsNone(self.loop())
+
     def test_findings_go_back_to_the_resolver_in_the_same_clone(self):
         head = self.reviewing()
         self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
