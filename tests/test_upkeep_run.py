@@ -185,8 +185,10 @@ class Step(unittest.TestCase):
         state, actions = upkeep.step(implementing(launches=1), bug, self.LATER)
         self.assertEqual((state["phase"], actions, state["sent"]), ("implementing", [{"do": "again"}], ["tests"]))
         self.assertEqual(upkeep.step(state, bug, self.LATER)[1], [{"do": "review"}])
-        fixing = implementing(phase="fixing", launches=3, reviewed="c" * 40, bugs=["BUG: the last folder was skipped"])
+        fixing = implementing(phase="fixing", launches=3, reviewed="c" * 40, bugs=1)
         self.assertEqual(upkeep.step(fixing, bug, self.LATER)[1], [{"do": "review"}])  # the bug the review saw
+        reworded = {**bug, "summary": "Fix the folder pick\n\nBUG: the final folder was skipped"}
+        self.assertEqual(upkeep.step(fixing, reworded, self.LATER)[1], [{"do": "review"}])  # the same bug, said anew
         more = {**bug, "summary": bug["summary"] + "\nBUG: the first folder ran twice"}
         self.assertEqual(upkeep.step(fixing, more, self.LATER)[1], [{"do": "again"}])  # a fix round's new bug fix
         self.assertEqual(upkeep.step(implementing(launches=1), {**bug, "tests_first": True}, self.LATER)[1], [{"do": "review"}])
@@ -526,6 +528,23 @@ class After(Remote):
         self.assertEqual(self.advance()["phase"], "reviewing")
         self.assertEqual(self.git(clone, "log", "--format=%s", "main..HEAD").splitlines(), ["Fix the pick", "test: the last folder"])
         self.assertIn("# The agent's self-audit\n\nChecked the diff.", (Path(upkeep.tmp_dir(SLUG)) / "prompt.md").read_text())
+
+    def test_a_fix_round_that_rewords_its_bug_line_goes_to_review_and_one_with_a_new_bug_goes_back(self):
+        self.start()
+        clone = upkeep.clone_path(SLUG)
+        (Path(clone) / "tests/t.py").write_text("assert pick() == 'last'\n")
+        self.git(clone, "commit", "-q", "-m", "test: the last folder", "--", "tests/t.py")
+        self.finish(summary="Fix the pick\n\nBUG: the last folder was skipped\n")
+        self.assertEqual(self.advance()["phase"], "reviewing")
+        self.review_ends("VERDICT: findings\n\n1. Trim the helper.\n")
+        self.assertEqual(self.advance()["phase"], "fixing")
+        self.finish(summary="Fix the pick\n\nBUG: the final folder was skipped\n")  # a cleanup, the bug said anew
+        self.assertEqual(self.advance()["phase"], "reviewing")
+        self.review_ends("VERDICT: findings\n\n1. The first folder runs twice.\n")
+        self.assertEqual(self.advance()["phase"], "fixing")
+        self.finish(summary="Fix the pick\n\nBUG: the final folder was skipped\nBUG: the first folder ran twice\n")
+        state = self.advance()
+        self.assertEqual((state["phase"], state["sent"]), ("fixing", ["tests"]))  # a new bug wants its own test first
 
     def test_only_a_first_commit_of_tests_alone_since_the_start_counts_as_the_test_first(self):
         self.start()
