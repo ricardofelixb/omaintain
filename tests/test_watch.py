@@ -23,7 +23,10 @@ ATTACH = ("err Listening for events.", "err Changes made before this point are n
 FAKE_GH = r"""#!/bin/sh
 # gh event listen as $WATCH_SCRIPT says, one step a line: "err TEXT", "out TEXT", "sleep N", "hang N", "exit N"
 if [ "$1 $2" = "api event-subscriptions" ]; then
-  echo '{"subscriptions":[{"id":"sub_1","resource_url":"https://github.com/me/app/pull/12"},{"id":"sub_2","resource_url":"https://github.com/me/app/pull/9"}]}'
+  ours='"event_types":["com.github.pull_request.head.changed.v1","com.github.pull_request.state.changed.v1","com.github.pull_request.check_suite.status.changed.v1"]'
+  echo '{"subscriptions":[{"id":"sub_1","resource_url":"https://github.com/me/app/pull/12",'"$ours"'},
+    {"id":"sub_2","resource_url":"https://github.com/me/app/pull/9",'"$ours"'},
+    {"id":"sub_3","resource_url":"https://github.com/me/app/pull/12","event_types":["com.github.pull_request.review.submitted.v1"]}]}'
   exit 0
 fi
 [ "$1" = api ] && { echo "$@" >> "$WATCH_ARGS"; exit 0; }
@@ -103,6 +106,11 @@ class Watch(unittest.TestCase):
         watch.keep("upkeep", SLUG, 12, self.said.append)
         self.assertEqual(len(self.started), 1)
 
+    def test_each_attach_reads_the_pr_once(self):
+        self.script(*ATTACH, "sleep 0.5", *ATTACH, "sleep 0.5", "exit 8")  # gh reconnected: what came meanwhile isn't replayed
+        self.assertEqual(self.listen(), "timeout")
+        self.assertEqual(self.wakes, 2)
+
     def test_a_listener_that_cant_listen_is_never_started_again_for_that_pr(self):
         self.script("err Event subscriptions are in preview and not enabled for this account: HTTP 403", "exit 1")
         self.assertEqual(self.listen(), "failed")
@@ -143,6 +151,9 @@ class Watch(unittest.TestCase):
         self.live.append(self.started[-1][1])
         watch.keep("upkeep", SLUG, 13, self.said.append)  # a new PR: the old one's goes
         self.assertEqual(self.live, [watch.name("fork", SLUG, 3)])
+        args = (self.base / "args").read_text()
+        self.assertIn("api -X DELETE event-subscriptions/sub_1\n", args)  # the stopped watcher's subscription goes
+        self.assertNotIn("sub_3", args)  # another tool's on the same PR stays
         self.live.append(watch.name("upkeep", SLUG, 13))
         watch.keep("upkeep", SLUG, None, self.said.append)
         self.assertEqual(self.live, [watch.name("fork", SLUG, 3)])
@@ -158,6 +169,7 @@ class Watch(unittest.TestCase):
         self.assertNotIn(("stop", unit), self.calls)  # it leaves on its own
         self.assertIn("api -X DELETE event-subscriptions/sub_1\n", (self.base / "args").read_text())  # and its subscription goes
         self.assertNotIn("sub_2", (self.base / "args").read_text())
+        self.assertNotIn("sub_3", (self.base / "args").read_text())
 
     def test_sweep_stops_the_watchers_of_repos_switched_off(self):
         self.live += [watch.name("upkeep", SLUG, 12), watch.name("fork", "me/fork", 3)]
@@ -196,6 +208,35 @@ class Watch(unittest.TestCase):
         self.assertIsNone(job.waiting)
         job.settle(sync.PR(5, "abc", sync.TITLE), "pending", [])
         self.assertEqual(job.waiting, 5)
+
+    def run_fork(self, merged, waiting):
+        class Job:
+            def __init__(self, *args):
+                self.merged, self.waiting, self.agent = False, None, None
+
+            def tend(self):
+                self.merged, self.waiting = merged, waiting
+
+        answer = {"state": "ok", "login": "me", "forks": [{"slug": SLUG, "parent": "them/app", "archived": False}]}
+        with mock.patch.object(sync, "Job", Job), mock.patch.object(sync.github, "fork_list", lambda _: answer), \
+                mock.patch.object(sync, "update_copies", lambda *a: []), mock.patch.object(sync, "Report", mock.MagicMock()), \
+                mock.patch.object(sync.review, "sweep", lambda: None), mock.patch.object(watch, "keep") as keep:
+            sync.run_forks([SLUG], False, self.said.append)
+        return keep
+
+    def test_a_fork_run_that_couldnt_read_its_prs_leaves_the_watcher_be(self):
+        self.assertFalse(self.run_fork(False, None).called)
+        self.assertEqual(self.run_fork(True, 5).call_args.args[:3], ("fork", SLUG, 5))
+        self.assertEqual(self.run_fork(True, None).call_args.args[:3], ("fork", SLUG, None))
+
+    def test_a_clean_fork_review_watches_its_readied_pr(self):
+        from support import load_entry
+
+        entry = load_entry()
+        clean = {"phase": "clean", "facts": {"pr": 5}}
+        with mock.patch.object(entry.review, "advance", lambda *a, **kw: clean), mock.patch.object(entry.config, "anything_on", lambda: True):
+            self.assertEqual(entry.step(SLUG), 0)
+        self.assertEqual([unit for _, unit, _ in self.started], [watch.name("fork", SLUG, 5)])
 
 
 if __name__ == "__main__":
