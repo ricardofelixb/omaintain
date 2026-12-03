@@ -28,7 +28,11 @@ class Run(NamedTuple):
 
 
 class Failed(Exception):
-    """A read that went wrong; the message is the warning."""
+    """A read that went wrong; the message is the warning, `output` gh's whole answer."""
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
 
 
 def now() -> datetime.datetime:
@@ -41,7 +45,7 @@ def required_checks(slug: str, base: str) -> Set[str]:
     endpoint = f"repos/{slug}/branches/{base}/protection/required_status_checks"
     code, out = github.gh(slug, "api", endpoint, "--jq", ".contexts // [] | .[]", json_out=True)
     if code and "HTTP 404" not in out and not NO_PLAN.search(out):
-        raise Failed(f"reading the required checks of {base} failed (exit {code}): {github.last(out)}")
+        raise Failed(f"reading the required checks of {base} failed (exit {code}): {github.last(out)}", out)
     return set() if code else {line.strip() for line in out.splitlines() if line.strip()}
 
 
@@ -56,7 +60,7 @@ def check_runs(slug: str, sha: str) -> List[Run]:
     endpoint = f"repos/{slug}/commits/{sha}/check-runs?per_page=100"
     code, out = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq, json_out=True)
     if code:
-        raise Failed(f"reading the check runs of {sha[:7]} failed (exit {code}): {github.last(out)}")
+        raise Failed(f"reading the check runs of {sha[:7]} failed (exit {code}): {github.last(out)}", out)
     newest: Dict[str, Tuple[int, Run]] = {}
     for number, line in enumerate(out.splitlines()):
         ident, status, conclusion, name = (line.strip().split(" ", 3) + ["", "", ""])[:4]
@@ -73,7 +77,7 @@ def statuses(slug: str, sha: str, contexts: Set[str]) -> List[Run]:
     endpoint = f"repos/{slug}/commits/{sha}/status?per_page=100"
     code, posted = github.gh(slug, "api", "--paginate", endpoint, "--jq", jq, json_out=True)
     if code:
-        raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}")
+        raise Failed(f"reading the statuses of {sha[:7]} failed (exit {code}): {github.last(posted)}", posted)
     as_run = {"success": ("completed", "success"), "pending": ("in_progress", "null")}
     lines = (line.partition(" ") for line in posted.splitlines() if line.strip())
     return [Run(*as_run.get(state, ("completed", "failure")), name) for state, _, name in lines if name in contexts]
@@ -94,7 +98,7 @@ def relevant(slug: str, sha: str, required: Set[str], agent: bool = False, cla: 
 def workflows(slug: str) -> int:
     code, out = github.gh(slug, "api", f"repos/{slug}/actions/workflows", "--jq", ".total_count", json_out=True)
     if code or not out.strip().isdigit():
-        raise Failed(f"reading the workflows of {slug} failed (exit {code}): {github.last(out)}")
+        raise Failed(f"reading the workflows of {slug} failed (exit {code}): {github.last(out)}", out)
     return int(out.strip())
 
 
