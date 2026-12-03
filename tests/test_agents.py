@@ -778,6 +778,7 @@ class Quota(unittest.TestCase):
             "working\nYou have exhausted your capacity on this model. Your quota will reset after 2h30m15s.\n": at(2026, 12, 3, 9, 36, 15),
             "working\nClaude AI usage limit reached|1764738600\n": None,
             "Error: build failed\n": None,
+            "[assistant] You've hit your 5-hour limit · resets 7:20am (PST)\n": None,  # a zone it can't read: the next hourly run
         }  # fmt: skip
         for log, when in logs.items():
             self.assertEqual(agents.resets(log, now), when, log)

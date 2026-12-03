@@ -126,6 +126,15 @@ class Phase(Ci):
         state = self.tick()  # the reviewer's exit: no hourly run in between
         self.assertEqual((state["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
 
+    def test_a_clean_review_that_publishes_a_head_whose_checks_passed_merges_in_the_same_step(self):
+        self.tend()
+        self.agent_ends()
+        self.assertEqual(self.tick()["phase"], "reviewing")
+        self.review_ends("VERDICT: clean\n")
+        self.verdict = "passed"  # the head's checks ran before the PR opened
+        state = self.tick()
+        self.assertEqual((state["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
+
     def test_pending_checks_wait(self):
         self.in_checks()
         state = self.tick()

@@ -178,6 +178,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.started, [(mock.ANY, poller, poller)])
         self.assertIn("watch --poll upkeep me/app 12", self.started[0][0])
         self.assertEqual(watch.parse(poller), ("upkeep", SLUG, 12))
+        self.assertEqual(watch.parse(watch.poller("fork", "me/foo.service", 3)), ("fork", "me/foo.service", 3))
         self.live.append(poller)
         watch.keep("upkeep", SLUG, 12, self.said.append, poll=True)
         self.assertEqual(len(self.started), 1)  # it runs: not a second one
