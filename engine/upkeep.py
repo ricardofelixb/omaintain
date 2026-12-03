@@ -954,6 +954,10 @@ def advance(
                 if "waiting for the agent" not in review.tail(log, 200):  # said once, not at each tick
                     agents.note(log, "[engine] waiting for the agent: the machine's one agent slot is taken")
                 say("upkeep: waiting for the agent")
+                if state["phase"] == "checks" and state.get("reason") and not after["reason"]:  # the read succeeded
+                    state = {key: value for key, value in state.items() if key != "unread"}
+                    state["reason"] = ""
+                    save(slug, state)
                 return state
             if before:
                 agents.note(log, f"[engine] {told(after)}")
