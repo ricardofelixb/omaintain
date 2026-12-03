@@ -198,10 +198,10 @@ SAID = ("assistant", "result")  # what Claude Code itself says, not its tools
 ENDS = ("tool result", "tool", "thinking", "user", "session", "=====")  # what came before its last words
 
 
-def last_words(log: str) -> str:
+def last_words(log: str, lines: int = 1) -> str:
     """What the harness itself said last in a run's log: in Claude Code's rendered events, its text and final result
     after its last tool call, thought or tool result, each block a marked line at the margin (runlog.py indents what is under
-    it, so a quoted mark is no block); in a plain harness's output, the last line."""
+    it, so a quoted mark is no block); in a plain harness's output, its last `lines` lines."""
     blocks: List[List[str]] = []  # [kind, text]: a marked line with the lines under it
     for line in log.splitlines():
         found = MARK.match(line)
@@ -211,7 +211,7 @@ def last_words(log: str) -> str:
             blocks[-1][1] += "\n" + line
     if not any(kind in SAID + ENDS for kind, _ in blocks):
         kept = [line for kind, text in blocks if kind == "" for line in text.splitlines() if line.strip()]
-        return kept[-1] if kept else ""
+        return "\n".join(kept[-lines:])
     said: List[str] = []
     for kind, text in reversed(blocks):
         if kind in ENDS:
