@@ -1125,7 +1125,7 @@ def advance(
             agents.note(log, f"[engine] {state['phase']}: the agent exited with code {seen['code']}")
             if state["phase"] == "reviewing":
                 agents.note(log, f"[engine] verdict file:\n{seen['verdict'] or '(none)'}")
-        was = state.get("unread")
+        was, reviewed = state.get("unread"), state["phase"] == "reviewing"
         after, actions = step(state, {**seen, "merge": merging}, at)
         if seen.get("error") and (after["phase"] == "needs-you" or after.get("unread") != was):  # a read failing alike, once
             agents.note(log, f"[engine] {seen['error']}")
@@ -1144,6 +1144,10 @@ def advance(
             if before:
                 agents.note(log, f"[engine] {told(after)}")
             state = perform(slug, after, actions, at, start)
+            if reviewed and state["phase"] == "checks" and not actions:  # clean, and nothing new to push
+                checked = look(slug, state, at, stop)
+                if checked.get("checks") == "passed":  # its checks passed already: it merges now, not at the next run
+                    state = perform(slug, *step(state, {**checked, "merge": merging}, at), at, start)
         if state["phase"] not in ACTIVE:
             agents.remove(tmp_dir(slug))  # the run that ended leaves no scratch files
         if state["phase"] in RELEASED:

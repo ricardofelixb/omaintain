@@ -590,8 +590,9 @@ def step(slug: str) -> int:
         say = lambda line: print(line, flush=True)  # noqa: E731
         state = review.advance(slug, say, wait=review.WAKE_WAIT)
         pr = (state or {}).get("facts", {}).get("pr")
-        if state and state.get("phase") == "clean" and pr:  # readied: its checks run now, and the next run merges it
-            watch.keep("fork", slug, int(pr), say)
+        if state and state.get("phase") == "clean" and pr and slug in config.enabled_slugs():
+            with schedule.run_lock(wait=True):  # readied: a PR whose checks passed merges now; one whose checks run is watched
+                tend(False, slug, False, wait=review.WAKE_WAIT)
         if not config.anything_on():
             sweep(wait=True)  # what a run that outlived its fork's switch left goes at its exit, and the timer with the last of it
     except (OSError, ValueError, config.ConfigError) as error:
