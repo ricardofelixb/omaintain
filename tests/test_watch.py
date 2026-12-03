@@ -7,6 +7,7 @@ back to the hourly run without being started again."""
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -14,12 +15,18 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, config, schedule, sync, upkeep, watch
+from engine import agents, config, sync, upkeep, watch
+from support import ROOT  # noqa: F401  (the stand-ins on the PATH)
 
 SLUG = "me/app"
 ATTACH = ("err Listening for events.", "err Changes made before this point are not reported; read the current state now.")
 FAKE_GH = r"""#!/bin/sh
-# gh event listen as $WATCH_SCRIPT says, one step a line: "err TEXT", "out TEXT", "sleep N", "exit N"
+# gh event listen as $WATCH_SCRIPT says, one step a line: "err TEXT", "out TEXT", "sleep N", "hang N", "exit N"
+if [ "$1 $2" = "api event-subscriptions" ]; then
+  echo '{"subscriptions":[{"id":"sub_1","resource_url":"https://github.com/me/app/pull/12"},{"id":"sub_2","resource_url":"https://github.com/me/app/pull/9"}]}'
+  exit 0
+fi
+[ "$1" = api ] && { echo "$@" >> "$WATCH_ARGS"; exit 0; }
 [ "$1 $2" = "event listen" ] || exit 2
 [ "$3" = "--help" ] && exit "${WATCH_HELP:-0}"
 echo "$@" >> "$WATCH_ARGS"
@@ -28,6 +35,7 @@ while IFS= read -r line; do
     err\ *) echo "${line#err }" >&2 ;;
     out\ *) echo "${line#out }" ;;
     sleep\ *) sleep "${line#sleep }" ;;
+    hang\ *) exec sleep "${line#hang }" ;;
     exit\ *) exit "${line#exit }" ;;
   esac
 done < "$WATCH_SCRIPT"
@@ -52,11 +60,12 @@ class Watch(unittest.TestCase):
         self.addCleanup(patch.stop)
         for name in ("GH_HOST", watch.OWN, "WATCH_HELP"):
             os.environ.pop(name, None)
-        watch.leaving = False
+        watch.leaving, watch.own = False, ""
         self.addCleanup(setattr, watch, "leaving", False)
+        self.addCleanup(setattr, watch, "own", "")
         self.live, self.calls, self.started, self.said, self.wakes = [], [], [], [], 0
         for target, name, stand_in in (
-            (schedule, "systemctl", self.systemctl),
+            (watch, "systemctl", self.systemctl),
             (agents, "user_session", lambda: True),
             (agents, "start", lambda cmd, where, log, env, **kw: self.started.append((cmd, kw["unit"], env.get(watch.OWN)))),
         ):
@@ -142,11 +151,13 @@ class Watch(unittest.TestCase):
         unit = watch.name("upkeep", SLUG, 12)
         os.environ[watch.OWN] = unit
         self.live.append(unit)
-        self.script(*ATTACH, "sleep 20", "exit 0")
+        self.script(*ATTACH, "hang 20")
         began = time.monotonic()
         self.assertEqual(self.listen(wake=lambda: watch.keep("upkeep", SLUG, None, self.said.append)), "left")
         self.assertLess(time.monotonic() - began, 10)
         self.assertNotIn(("stop", unit), self.calls)  # it leaves on its own
+        self.assertIn("api -X DELETE event-subscriptions/sub_1\n", (self.base / "args").read_text())  # and its subscription goes
+        self.assertNotIn("sub_2", (self.base / "args").read_text())
 
     def test_sweep_stops_the_watchers_of_repos_switched_off(self):
         self.live += [watch.name("upkeep", SLUG, 12), watch.name("fork", "me/fork", 3)]
@@ -163,6 +174,22 @@ class Watch(unittest.TestCase):
         with mock.patch.object(watch, "keep") as keep:
             upkeep.watched(SLUG, {"phase": "checks", "pr": {"number": 12}}, self.said.append)
         self.assertEqual(keep.call_args.args[:3], ("upkeep", SLUG, None))
+
+    def test_a_wake_on_a_draft_the_owner_merged_ends_the_wait_and_its_watcher(self):
+        config.set_upkeep_enabled(SLUG, True)
+        unit = watch.name("upkeep", SLUG, 12)
+        upkeep.save(SLUG, {"phase": "draft", "pr": {"number": 12}, "reason": ""})
+        self.live.append(unit)
+        merged = mock.patch.object(upkeep, "pr_view", lambda slug, number: {"state": "MERGED"})
+        with merged, mock.patch.object(upkeep.review, "WAKE_WAIT", 5):
+            with upkeep.lock(SLUG) as mine:
+                self.assertTrue(mine)  # another step holds the repo: the wake waits for it, not lost
+                waker = threading.Thread(target=upkeep.wake, args=(SLUG, self.said.append))
+                waker.start()
+                time.sleep(0.5)
+            waker.join(10)
+        self.assertEqual(upkeep.load(SLUG)["phase"], "merged")
+        self.assertEqual(self.live, [])
 
     def test_a_sync_pr_waiting_on_its_checks_is_watched(self):
         job = sync.Job(sync.Fork(SLUG, "them/app"), str(self.base), True, self.said.append, self.said.append)

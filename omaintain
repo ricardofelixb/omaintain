@@ -85,7 +85,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from engine import agents, config, copies, github, merge_report, review, runner, schedule, skills, status, sync, tailnet, upkeep  # noqa: E402
+from engine import agents, config, copies, github, merge_report, review, runner, schedule, skills, status, sync, tailnet, upkeep, watch  # noqa: E402
 
 
 def tuning(command: argparse.ArgumentParser) -> None:
@@ -137,6 +137,10 @@ def parser() -> argparse.ArgumentParser:
     reviewing.add_argument("--custom", metavar="COMMAND", help="a command that starts the reviewer")
     tuning(reviewing)
     commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
+    watching = commands.add_parser("watch", allow_abbrev=False, help="wake the step of a repo when the PR it waits on changes")
+    watching.add_argument("kind", choices=("fork", "upkeep"))
+    watching.add_argument("slug")
+    watching.add_argument("number", type=int)
     commands.add_parser("retry", allow_abbrev=False, help="restart a stopped or dismissed review loop").add_argument("slug")
     commands.add_parser("dismiss", allow_abbrev=False, help="clear a stopped review until upstream moves").add_argument("slug")
     upkeep = commands.add_parser("upkeep", allow_abbrev=False, help="upkeep of the repos you can push to")
@@ -265,6 +269,7 @@ def sweep(wait: bool = False) -> None:
 def settle() -> None:
     """With no fork on, under the run lock: sweep, and drop the timer once nothing is left for a run to sweep."""
     review.sweep()
+    watch.sweep()
     schedule.rest()
 
 
@@ -519,6 +524,25 @@ def upkeep_step(slug: str) -> int:
     return 0
 
 
+def watch_pr(kind: str, slug: str, number: int) -> int:
+    """`watch`: the unit that listens for the events of the PR a repo waits on and wakes the repo's step at each, and
+    once attached; a fork's step is a run of that fork alone, after the run that may be going."""
+    say = lambda line: print(github.redact(str(line)), flush=True)  # noqa: E731
+
+    def wake() -> None:
+        if kind == "upkeep":
+            return upkeep.wake(slug, say)
+        if slug not in config.enabled_slugs():
+            watch.leaving = True
+            return None
+        with schedule.run_lock(wait=True):
+            tend(False, slug, False)
+        return None
+
+    watch.listen(kind, slug, number, wake, say)
+    return 0
+
+
 def tend_upkeep(only: Optional[str] = None, force: bool = False) -> int:
     """After the forks: start at most one due repo of upkeep, or the one named (`force`: due or not). Warnings are 1."""
     return 1 if upkeep.tend(lambda line: print(line, flush=True), only=only, force=force) else 0
@@ -637,6 +661,7 @@ def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> in
     warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now, verbose)
     if not dry and not only:  # before the schedule is decided: its sweep may remove the last of what the timer stays for
         warnings += upkeep.tend(lambda line: print(line, flush=True))
+        watch.sweep()
     if not dry:
         try:
             if schedule.wanted():
@@ -983,6 +1008,8 @@ def main(argv: List[str]) -> int:
         return manage_upkeep(args)
     if args.command == "step":
         return step(args.slug)
+    if args.command == "watch":
+        return watch_pr(args.kind, args.slug, args.number)
     if args.command == "skills":
         return manage_skills(args.action, args.json)
     if args.command == "instructions":

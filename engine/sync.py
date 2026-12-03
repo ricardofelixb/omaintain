@@ -37,7 +37,7 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, checks, ci, config, copies, github, review, runner, schedule, seen, tags
+from engine import agents, checks, ci, config, copies, github, review, runner, schedule, seen, tags, watch
 from engine.ci import GRACE, Failed, Run  # noqa: F401  (GRACE: the fork tests read sync.GRACE)
 
 REPORT_VERSION = 1
@@ -107,6 +107,7 @@ class Job:
         self.identity: Dict[str, str] = {}
         self.required_checks: Optional[Set[str]] = None  # read once, when first needed
         self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
+        self.waiting: Optional[int] = None  # the PR that waits for its checks, watched (see watch)
         self.request_serviced = False  # the sync finished or a resolver took the request
         self.loop_said = False  # this run said the review loop needs the user
 
@@ -659,6 +660,7 @@ class Job:
             ran = "its required checks didn't all run" if self.required() else "no checks ran, though it has workflows"
             self.warn(f"sync PR #{number}: {ran}")
         elif state == "pending":
+            self.waiting = number
             self.log(f"sync PR #{number} waits for its checks")
         elif not self.current(pr):
             self.log(f"sync PR #{number} waits: it lacks the newest commits of {self.base}")
@@ -976,6 +978,8 @@ def run_forks(
                     job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, sync_now, config.settings(), slot, verbose)
                     try:
                         job.tend()
+                        if not dry:
+                            watch.keep("fork", slug, job.waiting, tell)
                     finally:
                         report.sync_result(job)
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run
