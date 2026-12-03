@@ -28,10 +28,13 @@ CLAUDE.md and the like on the fork's default branch), read and follow them.
 - Never resolve a whole file with `--ours` or `--theirs`. Edit each conflict by hand.
 - Before editing a conflict, learn what both sides meant: `git log -p --merge -- <file>` shows the commits of each
   side that touch it.
-- Upstream's code is the base. Carry the fork's change onto it, so that it does the same thing there as it did before,
-  even when upstream moved or renamed the code around it.
-- When upstream now does the same thing as a fork change, upstream's wins. Drop the fork's version and name the upstream
-  commit in your report.
+- Upstream's code is the base. Carry each fork change upstream hasn't taken onto it, so that it does the same thing
+  there as it did before, even when upstream moved or renamed the code around it.
+- When upstream took a fork feature or fix, or ships its own version of it, upstream's wins:
+  use upstream's behavior, even where it differs from the fork's (other defaults, names or options),
+  delete the fork's superseded copy (its code, tests, settings and docs), and name the upstream commit in your report.
+  Add no setting or migration to keep the fork's old behavior. Only that feature's copy goes: the fork's other changes
+  stay.
 - Otherwise keep both edits, combined where they touch the same lines.
 - Lockfiles are taken from upstream and regenerated with the repo's package manager, never merged by hand.
 

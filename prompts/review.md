@@ -31,9 +31,13 @@ judge each one, and dig further with the commands below wherever the report does
 2. No file both sides had changed was taken whole from one side. The report flags a conflicting file that equals one
    side whole: `git diff --quiet <merge>^1 <merge> -- <file>` and `git diff --quiet <merge>^2 <merge> -- <file>` must
    both report a difference.
-3. No fork change was dropped. Each change the report lists as dropped, and each hunk of `git diff <merge-base> <merge>^1`
-   inside a conflict, is still in the merge, or upstream now does the same thing and the other agent's report names the
-   upstream commit that does it.
+3. No fork change was dropped that upstream didn't take. Each change the report lists as dropped, and each hunk of
+   `git diff <merge-base> <merge>^1` inside a conflict, is still in the merge, or upstream took that feature or fix, or
+   ships its own version of it, and the other agent's report names the upstream commit. Then
+   check the merge against that commit, not against the fork's old behavior: the commit does take the feature, the
+   merge uses upstream's behavior even where it differs from the fork's, and the fork's superseded copy is gone. The
+   fork behavior, defaults or settings deleted for it are right, not a finding; bringing them back, or a setting or
+   migration to keep them, is.
 4. The repo's quick checks pass (its linters and fast tests): the report runs them in this worktree. A check that also
    fails on upstream is a finding like any other, as the other agent fixes every failing check, whoever broke it.
 5. Each fix of a failing check is a real fix. Those commits are part of what you review, also when the failure was
