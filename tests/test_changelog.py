@@ -4,6 +4,8 @@ else upstream's commit titles."""
 # pyright: basic
 
 import datetime
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -56,6 +58,26 @@ class Changelog(SyncCase):
         self.assertEqual((shown["pr"], shown["lines"], shown["titles"]), (1, [], ["change a.txt"]))
         old.write_text("- Upstream reworked a.txt.\n- Nothing else changed.\n")  # the run wrote its lines
         self.assertEqual(changelog.shown("me/app")["lines"], ["Upstream reworked a.txt.", "Nothing else changed."])
+
+    def test_a_failed_summary_run_leaves_commit_titles_even_if_it_wrote_a_file(self):
+        writer = self.base / "write_summary.py"
+        writer.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "prompt = Path(sys.argv[1]).read_text()\n"
+            "output = prompt.split('and nothing else, to ', 1)[1].split(', each line', 1)[0]\n"
+            "Path(output).write_text('- A partial summary.\\n')\n"
+            "sys.exit(1)\n"
+        )
+        config.set_agent({agents.CUSTOM: shlex.join([sys.executable, str(writer)]) + " {prompt}"})
+        head = self.open_sync_pr()
+        with mock.patch.dict("os.environ", {"INVOCATION_ID": ""}):
+            self.merge_pr(head)
+        ((args, kwargs),) = self.spawned
+        done = subprocess.run(args[0], cwd=kwargs["cwd"], env=kwargs["env"], capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(changelog.shown("me/app")["lines"], [])
+        self.assertEqual(changelog.shown("me/app")["titles"], ["change a.txt"])
 
     def test_with_no_agent_to_run_the_page_shows_upstreams_commit_titles(self):
         for name in "bcdefgh":
