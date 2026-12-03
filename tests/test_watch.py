@@ -22,13 +22,6 @@ SLUG = "me/app"
 ATTACH = ("err Listening for events.", "err Changes made before this point are not reported; read the current state now.")
 FAKE_GH = r"""#!/bin/sh
 # gh event listen as $WATCH_SCRIPT says, one step a line: "err TEXT", "out TEXT", "sleep N", "hang N", "exit N"
-if [ "$1 $2" = "api event-subscriptions" ]; then
-  ours='"event_types":["com.github.pull_request.head.changed.v1","com.github.pull_request.state.changed.v1","com.github.pull_request.check_suite.status.changed.v1"]'
-  echo '{"subscriptions":[{"id":"sub_1","resource_url":"https://github.com/me/app/pull/12",'"$ours"'},
-    {"id":"sub_2","resource_url":"https://github.com/me/app/pull/9",'"$ours"'},
-    {"id":"sub_3","resource_url":"https://github.com/me/app/pull/12","event_types":["com.github.pull_request.review.submitted.v1"]}]}'
-  exit 0
-fi
 [ "$1" = api ] && { echo "$@" >> "$WATCH_ARGS"; exit 0; }
 [ "$1 $2" = "event listen" ] || exit 2
 [ "$3" = "--help" ] && exit "${WATCH_HELP:-0}"
@@ -151,9 +144,7 @@ class Watch(unittest.TestCase):
         self.live.append(self.started[-1][1])
         watch.keep("upkeep", SLUG, 13, self.said.append)  # a new PR: the old one's goes
         self.assertEqual(self.live, [watch.name("fork", SLUG, 3)])
-        args = (self.base / "args").read_text()
-        self.assertIn("api -X DELETE event-subscriptions/sub_1\n", args)  # the stopped watcher's subscription goes
-        self.assertNotIn("sub_3", args)  # another tool's on the same PR stays
+        self.assertFalse((self.base / "args").exists())  # no subscription deleted: it may be another client's too
         self.live.append(watch.name("upkeep", SLUG, 13))
         watch.keep("upkeep", SLUG, None, self.said.append)
         self.assertEqual(self.live, [watch.name("fork", SLUG, 3)])
@@ -167,9 +158,8 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.listen(wake=lambda: watch.keep("upkeep", SLUG, None, self.said.append)), "left")
         self.assertLess(time.monotonic() - began, 10)
         self.assertNotIn(("stop", unit), self.calls)  # it leaves on its own
-        self.assertIn("api -X DELETE event-subscriptions/sub_1\n", (self.base / "args").read_text())  # and its subscription goes
-        self.assertNotIn("sub_2", (self.base / "args").read_text())
-        self.assertNotIn("sub_3", (self.base / "args").read_text())
+        # its subscription is left to expire: GitHub hands the same one to any client of this PR and these events
+        self.assertNotIn("event-subscriptions", (self.base / "args").read_text())
 
     def test_sweep_stops_the_watchers_of_repos_switched_off(self):
         self.live += [watch.name("upkeep", SLUG, 12), watch.name("fork", "me/fork", 3)]
@@ -208,6 +198,28 @@ class Watch(unittest.TestCase):
         self.assertIsNone(job.waiting)
         job.settle(sync.PR(5, "abc", sync.TITLE), "pending", [])
         self.assertEqual(job.waiting, 5)
+
+    def test_names_with_dots_parse_back(self):
+        for slug in ("me/foo.service-api", "me/a.b-c"):
+            unit = watch.name("fork", slug, 12)
+            for found in (unit, f"{unit}.log", f"{unit}.failed"):
+                self.assertEqual(watch.parse(found), ("fork", slug, 12), found)
+
+    def test_a_sync_pr_whose_review_cant_be_read_keeps_its_watcher(self):
+        job = sync.Job(sync.Fork(SLUG, "them/app"), str(self.base), True, self.said.append, self.said.append)
+        pr = sync.PR(5, "abc", sync.TITLE)
+        stand_ins = {
+            "prs": lambda: [pr], "rev": lambda sha: sha, "claimed": lambda sha: False, "claimed_since": lambda sha: 0.0,
+            "review_claim": lambda sha: ("loop", "me/app"), "track": lambda *a, **kw: None, "review_mark": lambda *a: None,
+        }  # fmt: skip
+        for method, stand_in in stand_ins.items():
+            setattr(job, method, stand_in)
+        job.merge()
+        self.assertFalse(job.merged)  # whether it waits is unknown: run_forks leaves its watcher be
+        job.review_mark = lambda *a: ("clean", "abc")
+        job.checks = lambda sha, agent: ("pending", [])
+        job.merge()
+        self.assertEqual((job.merged, job.waiting), (True, 5))
 
     def run_fork(self, merged, waiting):
         class Job:
