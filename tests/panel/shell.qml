@@ -205,8 +205,12 @@ ShellRoot {
       const fork = {slug: reviewSlug, enabled: true, review: {phase: "needs-you"}, needsYou: [
         {kind: "warning", text: "sync PR has no checks"}, {kind: "review", text: "review stopped"}
       ]}
-      expect(Model.needsRows([fork]).map(function(row) { return row.stoppedReview }), [false, true],
-        "offer the actions only on the stopped review warning")
+      expect(Model.needsText(fork), "sync PR has no checks · review stopped", "a fork's row says all it needs you for on one line")
+      const stuck = {slug: "owner/stuck", enabled: true, pr: {number: 4}, needsYou: [{kind: "agent-stuck", text: "upstream sync conflicts in a: the agent didn't resolve them"}]}
+      expect([Model.needsText(stuck), Model.needsText(Object.assign({}, stuck, {enabled: false})), Model.needsText({enabled: true})],
+        ["the agent stopped before resolving upstream's conflicts", "", ""], "an agent that stopped says so; a fork off or fine says nothing")
+      expect([Model.summary("ok", [fork, stuck, {slug: "owner/fine", enabled: true, needsYou: []}]), Model.summary("ok", [{enabled: false}])],
+        ["3 of 3 forks switched on · 2 need you", "0 of 1 fork switched on"], "the hero counts the forks that need you")
       forks.savedForks = [fork]
       since = calls().length
       forks.actOnReview("retry", reviewSlug)
@@ -218,7 +222,7 @@ ShellRoot {
     function() {
       expect(calls().slice(since), ["retry owner/pending", "status --json"], "retry addresses the fork and refreshes")
       expect(forks.reviewActionNote, "", "retry completion does not claim success")
-      expect(warnings(), ["owner/pending: sync PR has no checks", "owner/pending: review stopped"],
+      expect(warnings(), ["owner/pending: sync PR has no checks · review stopped"],
         "retry completion does not clear the stopped review")
       gate("failure")
       forks.actOnReview("dismiss", reviewSlug)
@@ -257,7 +261,7 @@ ShellRoot {
       expect(forks.login, "current", "apply the fresh status")
       expect(forks.reviewActionNote, "owner/pending: Review dismissed.", "refresh does not erase dismissal feedback")
       expect(shownForks.some(function(rows) {
-        return Model.needsRows(rows).some(function(row) { return row.kind === "review" })
+        return rows.some(function(fork) { return (fork.needsYou || []).some(function(need) { return need.kind === "review" }) })
       }), false, "an old status response must not bring the dismissed warning back")
       expect(warnings(), ["owner/pending: sync PR has no checks"], "retain the unrelated warning after refresh")
       expect(forks.canManageReview(reviewSlug), false, "no actions once the stopped review is gone")
@@ -342,12 +346,8 @@ ShellRoot {
       const repos = [{slug: "me/api", enabled: true, run: {phase: "needs-you", reason: "PR #7: the checks keep failing", pr: {number: 7}}},
                      {slug: "me/off", enabled: false, run: {phase: "needs-you", reason: "old"}},
                      {slug: "me/ok", enabled: true, run: {phase: "draft", pr: {number: 2}}}]
-      expect(Model.upkeepNeeds({repos: repos}, "me"), [{slug: "me/api", kind: "upkeep", text: "api: PR #7: the checks keep failing",
-        url: "https://github.com/me/api/pull/7"}], "only a repo that is on and needs you is a needs-you row")
-      expect([Model.upkeepNeeds({repos: repos}, "team")[0].text, Model.upkeepNeeds({repos: repos}, "")[0].text],
-        ["me/api: PR #7: the checks keep failing", "me/api: PR #7: the checks keep failing"],
-        "a repo is named alone when it is the signed-in login's, else with its owner")
-      expect([Model.upkeepNeeds(null), Model.upkeepNeeds({})], [[], []], "no rows before the first listing")
+      expect(Model.needsYouCount(repos), 1, "only a repo that is on and needs you counts")
+      expect([Model.needsYouCount(undefined), Model.needsYouCount([])], [0, 0], "none before the first listing")
       expect([Model.upkeepSummary("ok", repos), Model.upkeepSummary("ok", []), Model.upkeepSummary("", [])],
         ["2 of 3 repos switched on · 1 needs you", "no repos on GitHub you can push to", "the repos you can push to on GitHub"],
         "the hero counts the repos on and those that need you")
@@ -563,7 +563,8 @@ ShellRoot {
   }
 
   function warnings() {
-    return Model.needsRows(forks.forks).map(function(row) { return row.text })
+    return forks.forks.filter(function(fork) { return Model.needsText(fork) !== "" })
+      .map(function(fork) { return fork.slug + ": " + Model.needsText(fork) })
   }
   function expect(got, wanted, what) {
     if (JSON.stringify(got) !== JSON.stringify(wanted))
