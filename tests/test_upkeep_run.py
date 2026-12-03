@@ -124,7 +124,7 @@ def implementing(**more):
 
 
 def seen(**more):
-    return {"done": True, "code": 0, "log": "", "changed": True, "error": "", "merge": False, **more}
+    return {"done": True, "code": 0, "log": "AUDIT: checked\n", "changed": True, "error": "", "merge": False, **more}
 
 
 class Step(unittest.TestCase):
@@ -168,6 +168,26 @@ class Step(unittest.TestCase):
     def test_a_change_goes_to_review_and_is_not_published(self):
         state, actions = upkeep.step(implementing(launches=1), seen(), self.LATER)
         self.assertEqual((state["phase"], actions), ("reviewing", [{"do": "review"}]))
+
+    def test_a_change_with_no_self_audit_goes_back_once_before_the_first_review(self):
+        state, actions = upkeep.step(implementing(launches=1), seen(log="done\n"), self.LATER)
+        self.assertEqual((state["phase"], actions, state["sent"]), ("implementing", [{"do": "again"}], ["audit"]))
+        state, actions = upkeep.step(state, seen(log="done\n"), self.LATER)
+        self.assertEqual((state["phase"], actions, "sent" in state), ("reviewing", [{"do": "review"}], False))
+        fixed = implementing(phase="fixing", launches=3, reviewed="c" * 40)
+        self.assertEqual(upkeep.step(fixed, seen(log="done\n"), self.LATER)[1], [{"do": "review"}])  # reviewed once: no gate
+        state, actions = upkeep.step(implementing(launches=upkeep.MAX_LAUNCHES), seen(log="done\n"), self.LATER)
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", upkeep.LIMIT))
+
+    def test_a_bug_fix_without_a_test_only_commit_first_goes_back_once(self):
+        bug = seen(summary="Fix the folder pick\n\nBUG: the last folder was skipped", tests_first=False)
+        state, actions = upkeep.step(implementing(launches=1), bug, self.LATER)
+        self.assertEqual((state["phase"], actions, state["sent"]), ("implementing", [{"do": "again"}], ["tests"]))
+        self.assertEqual(upkeep.step(state, bug, self.LATER)[1], [{"do": "review"}])
+        fixing = implementing(phase="fixing", launches=3, reviewed="c" * 40)
+        self.assertEqual(upkeep.step(fixing, bug, self.LATER)[1], [{"do": "again"}])  # a fix round's bug fix too
+        self.assertEqual(upkeep.step(implementing(launches=1), {**bug, "tests_first": True}, self.LATER)[1], [{"do": "review"}])
+        self.assertEqual(upkeep.step(implementing(launches=1), seen(summary="Merge two helpers"), self.LATER)[1], [{"do": "review"}])
 
     def test_a_clean_verdict_publishes_a_draft_when_merge_is_off_and_open_when_on(self):
         clean = seen(verdict="VERDICT: clean\n")
@@ -247,7 +267,7 @@ class Remote(unittest.TestCase):
     def tend(self, at=T0, **kwargs):
         return upkeep.tend(self.say, spawn=self.spawn, clock=lambda: at, **kwargs)
 
-    def finish(self, code=0, edit=True, summary=SAYS, log="done\n", slug=SLUG):
+    def finish(self, code=0, edit=True, summary=SAYS, log="done\nAUDIT: checked\n", slug=SLUG):
         """What the agent leaves: edits in its clone, a summary, a log and its exit code, as its wrapper writes it."""
         state = upkeep.load(slug)
         if edit:
@@ -489,6 +509,26 @@ class After(Remote):
         state = self.reviewed()
         self.assertEqual(state["phase"], "draft")
         self.assertEqual(self.git(self.remote, "diff", "--name-only", f"main..{state['branch']}").split(), ["engine/a.py"])
+
+    def test_a_bug_fix_with_its_test_committed_alone_first_goes_to_review(self):
+        self.start()
+        clone = upkeep.clone_path(SLUG)
+        (Path(clone) / "tests/t.py").write_text("assert pick() == 'last'\n")
+        self.git(clone, "commit", "-q", "-m", "test: the last folder", "--", "tests/t.py")
+        self.finish(summary="Fix the pick\n\nBUG: the last folder was skipped\n")
+        self.assertEqual(self.advance()["phase"], "reviewing")
+        self.assertEqual(self.git(clone, "log", "--format=%s", "main..HEAD").splitlines(), ["Fix the pick", "test: the last folder"])
+
+    def test_a_bug_fix_with_no_test_commit_or_no_audit_goes_back_to_the_agent_with_why(self):
+        self.start()
+        self.finish(summary="Fix the pick\n\nBUG: the last folder was skipped\n", log="done\n")
+        for gate in ("audit", "tests"):
+            state = self.advance()
+            self.assertEqual((state["phase"], state["sent"][-1], len(self.starts)), ("implementing", gate, 1))
+            self.assertIn(upkeep.NOTES[gate], (Path(upkeep.tmp_dir(SLUG)) / "prompt.md").read_text())
+            self.starts.clear()
+            self.finish(summary="Fix the pick\n\nBUG: the last folder was skipped\n", log="done\n", edit=False)
+        self.assertEqual(self.advance()["phase"], "reviewing")  # each rule sends it back once
 
     def test_nothing_changed_means_no_branch_no_pr_and_the_folder_in_the_state(self):
         self.start()
