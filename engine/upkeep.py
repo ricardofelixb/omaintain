@@ -1145,7 +1145,7 @@ def advance(
             if before:
                 agents.note(log, f"[engine] {told(after)}")
             state = perform(slug, after, actions, at, start)
-            if reviewed and state["phase"] == "checks" and not actions:  # clean, and nothing new to push
+            if reviewed and state["phase"] == "checks" and all(action["do"] in ("publish", "push") for action in actions):  # clean
                 checked = look(slug, state, at, stop)
                 if checked.get("checks") == "passed":  # its checks passed already: it merges now, not at the next run
                     state = perform(slug, *step(state, {**checked, "merge": merging}, at), at, start)

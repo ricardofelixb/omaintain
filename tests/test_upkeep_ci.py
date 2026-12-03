@@ -95,6 +95,7 @@ class Ci(Remote):
         self.review_ends("VERDICT: clean\n")
         state = self.tick()
         self.starts.clear()  # the reviewer's
+        self.published, self.judged = self.judged, []  # the read at its publication
         return state
 
     def in_fixing(self, failed=("test",)):
@@ -114,7 +115,7 @@ class Phase(Ci):
         state = self.in_checks()
         self.assertEqual((state["phase"], state["pr"]["number"], state["ci_launches"], state["ci"]), ("checks", 12, 0, {"failed": []}))
         self.assertNotIn("--draft", self.calls("pr", "create")[0])
-        self.assertEqual(self.judged, [])
+        self.assertEqual(self.published, [(SLUG, self.head(), False)])  # read at once: they may have passed already
         self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
 
     def test_a_clean_review_of_a_head_whose_checks_passed_merges_in_the_same_step(self):
