@@ -314,6 +314,8 @@ class Remote(unittest.TestCase):
         with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
             out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
+        ended = (T0 + datetime.timedelta(minutes=20)).timestamp()  # on the test's clock, which a usage limit's reset reads
+        os.utime(state["run"]["done"], (ended, ended))
 
     def review_ends(self, verdict="VERDICT: clean\n", code=0, log="done\n", slug=SLUG):
         """What the reviewer leaves: its verdict file (none when `verdict` is None), a log and its exit code."""

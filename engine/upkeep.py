@@ -245,6 +245,18 @@ def tests_first(where: str, start: str) -> bool:
     return bool(commits) and all(TEST.search(name) for name in commits[0])
 
 
+def resume(state: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """The run a usage limit stopped starts again, as a launch of its own."""
+    stopped = state.pop("retry")["phase"]
+    if stopped != "fixing-ci":
+        return go(state, stopped, RETRIED[stopped])
+    if state.get("ci_launches", 0) >= MAX_LAUNCHES:
+        state.update(phase="needs-you", reason=LIMIT)
+        return state, []
+    state.update(phase=stopped, reason="")
+    return state, [{"do": "ci-fix"}]
+
+
 def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The next state and what to do, from what the engine saw after the agent or the reviewer: whether it is done, its
     exit code and log, whether anything changed, the verdict's text, a git error, and whether the repo merges. The state
@@ -253,14 +265,7 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
     state = dict(state)
     phase = state.get("phase")
     if retry_due(state, now):  # the usage limit that stopped it reset: the run it stopped starts again, as a launch
-        stopped = state.pop("retry")["phase"]
-        if stopped != "fixing-ci":
-            return go(state, stopped, RETRIED[stopped])
-        if state.get("ci_launches", 0) >= MAX_LAUNCHES:
-            state.update(phase="needs-you", reason=LIMIT)
-            return state, []
-        state.update(phase=stopped, reason="")
-        return state, [{"do": "ci-fix"}]
+        return resume(state)
     if phase not in LIVE or not seen.get("done"):
         return state, []
     state["at"] = stamp(now)
@@ -276,8 +281,12 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         limit = agents.quota(seen.get("log") or "")
         reason = limit or f"{who} stopped with an error"
         if limit:  # retried past the reset; on the next hourly run when the harness doesn't say when
-            reset = agents.resets(seen["log"], now) or now + datetime.timedelta(minutes=1)
+            ended = datetime.datetime.fromtimestamp(seen["ended"], datetime.timezone.utc) if seen.get("ended") else now
+            reset = agents.resets(seen["log"], ended) or now + datetime.timedelta(minutes=1)
             state["retry"] = {"at": stamp(reset), "phase": phase}
+            if reset <= now:  # seen late, after the reset
+                state.update(phase="needs-you", reason=reason)
+                return resume(state)
     elif phase == "fixing-ci":  # what it changed is pushed; nothing changed is a flaky check, which gets its rerun
         state.update(phase="checks", reason="")
         return state, [{"do": "push" if seen.get("changed") else "rerun"}]
@@ -670,7 +679,7 @@ def tend(
             sweep(at)
         for slug in [only] if only else on:
             state = load(slug)
-            if state and state.get("phase") in LIVE:
+            if state and (state.get("phase") in LIVE or (state.get("phase") == "needs-you" and state.get("retry"))):  # a usage limit's stop keeps its run to retry
                 continue
             label = holding[slug] if slug in holding else waits(slug, state, warn)  # its reviewer may have opened the PR since
             if label:  # one open PR per repo: the next run waits for the user to merge or close it
@@ -712,7 +721,7 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
     done, code = review.finished(run_)
     seen: Dict[str, Any] = {
         "done": done, "code": code, "log": review.tail(run_.get("log", ""), begins=run_.get("from", 0)) if done else "", "changed": False, "error": "", "verdict": None,
-        "stop": stop,
+        "stop": stop, "ended": review.ended(run_),
     }  # fmt: skip
     if done and state.get("phase") == "reviewing":
         seen["verdict"] = review.read_verdict(state.get("verdict") or "")
