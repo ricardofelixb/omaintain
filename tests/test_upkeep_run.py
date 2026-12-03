@@ -640,10 +640,11 @@ class After(Remote):
         self.start()
         self.finish(code=1, log="[assistant] You've hit your weekly limit · resets Dec 10, 1pm (UTC)\n")
         self.assertEqual(self.advance()["phase"], "needs-you")
-        self.tend(T0 + datetime.timedelta(days=7))  # the next slot, before the reset
-        state = upkeep.load(SLUG)
-        self.assertEqual((state["phase"], state["launches"], self.starts), ("needs-you", 1, []))
-        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
+        for days in (7, 7 + 1 / 24):  # the next slot, then a run past what a stopped run's clone is kept for, before the reset
+            self.tend(T0 + datetime.timedelta(days=days))
+            state = upkeep.load(SLUG)
+            self.assertEqual((state["phase"], state["launches"], self.starts), ("needs-you", 1, []))
+            self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))  # the retry runs in it
         self.tend(datetime.datetime(2026, 12, 10, 13, 5, tzinfo=UTC))
         self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["launches"], len(self.starts)), ("implementing", 2, 1))
 
