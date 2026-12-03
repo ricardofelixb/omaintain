@@ -229,6 +229,16 @@ class Watch(unittest.TestCase):
         job.merge()
         self.assertEqual((job.merged, job.waiting), (True, 5))
 
+    def test_a_sync_draft_readied_after_its_agent_waits_for_its_checks(self):
+        job = sync.Job(sync.Fork(SLUG, "them/app"), str(self.base), False, self.said.append, self.said.append)
+        pr = sync.PR(5, "abc", sync.TITLE, draft=True)
+        stand_ins = {"prs": lambda: [pr], "rev": lambda sha: sha, "claimed": lambda sha: False, "claimed_since": lambda sha: None}
+        for method, stand_in in stand_ins.items():
+            setattr(job, method, stand_in)
+        with mock.patch.object(sync.github, "gh", lambda *args, **kw: (0, "")):
+            job.merge()
+        self.assertEqual((job.merged, job.waiting), (True, 5))  # its checks start now: watched
+
     def run_fork(self, merged, waiting):
         class Job:
             def __init__(self, *args):
