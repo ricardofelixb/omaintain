@@ -1,0 +1,175 @@
+"""The watcher of a PR the engine waits on: `gh event listen` stubbed by a script on the PATH, the user's units by a
+stand-in `systemctl`. A read at attach and one per event, one watcher per PR, and a listener that can't listen falls
+back to the hourly run without being started again."""
+
+# pyright: basic
+
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+from engine import agents, config, schedule, sync, upkeep, watch
+
+SLUG = "me/app"
+ATTACH = ("err Listening for events.", "err Changes made before this point are not reported; read the current state now.")
+FAKE_GH = r"""#!/bin/sh
+# gh event listen as $WATCH_SCRIPT says, one step a line: "err TEXT", "out TEXT", "sleep N", "exit N"
+[ "$1 $2" = "event listen" ] || exit 2
+[ "$3" = "--help" ] && exit "${WATCH_HELP:-0}"
+echo "$@" >> "$WATCH_ARGS"
+while IFS= read -r line; do
+  case "$line" in
+    err\ *) echo "${line#err }" >&2 ;;
+    out\ *) echo "${line#out }" ;;
+    sleep\ *) sleep "${line#sleep }" ;;
+    exit\ *) exit "${line#exit }" ;;
+  esac
+done < "$WATCH_SCRIPT"
+"""
+
+
+class Watch(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        bin_ = self.base / "bin"
+        bin_.mkdir()
+        (bin_ / "gh").write_text(FAKE_GH)
+        (bin_ / "gh").chmod(0o755)
+        env = {
+            "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}", "XDG_CONFIG_HOME": str(self.base / "config"),
+            "XDG_STATE_HOME": str(self.base / "state"), "WATCH_SCRIPT": str(self.base / "script"), "WATCH_ARGS": str(self.base / "args"),
+        }  # fmt: skip
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in ("GH_HOST", watch.OWN, "WATCH_HELP"):
+            os.environ.pop(name, None)
+        watch.leaving = False
+        self.addCleanup(setattr, watch, "leaving", False)
+        self.live, self.calls, self.started, self.said, self.wakes = [], [], [], [], 0
+        for target, name, stand_in in (
+            (schedule, "systemctl", self.systemctl),
+            (agents, "user_session", lambda: True),
+            (agents, "start", lambda cmd, where, log, env, **kw: self.started.append((cmd, kw["unit"], env.get(watch.OWN)))),
+        ):
+            patcher = mock.patch.object(target, name, stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def systemctl(self, *args):
+        self.calls.append(args)
+        if args[0] == "list-units":
+            return 0, "".join(f"{unit} loaded active running {unit}\n" for unit in self.live)
+        if args[0] == "stop":
+            self.live.remove(args[1])
+        return 0, ""
+
+    def script(self, *steps):
+        (self.base / "script").write_text("".join(f"{step}\n" for step in steps))
+
+    def wake(self):
+        self.wakes += 1
+
+    def listen(self, number=12, wake=None):
+        return watch.listen("upkeep", SLUG, number, wake or self.wake, self.said.append)
+
+    def test_attach_reads_the_pr_and_each_event_wakes_the_step(self):
+        self.script(*ATTACH, "sleep 0.5", 'out {"event":"com.github.pull_request.check_suite.status.changed.v1"}', "sleep 0.5", "exit 8")
+        self.assertEqual(self.listen(), "timeout")
+        self.assertEqual(self.wakes, 2)  # once attached, once for the event
+        args = (self.base / "args").read_text()
+        self.assertIn(f"--resource https://github.com/{SLUG}/pull/12", args)
+        self.assertIn("--follow", args)
+        for event in watch.EVENTS:
+            self.assertIn(event, args)
+        self.assertFalse(os.path.exists(watch.marked(watch.name("upkeep", SLUG, 12))))  # the next hourly run starts it again
+        watch.keep("upkeep", SLUG, 12, self.said.append)
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_listener_that_cant_listen_is_never_started_again_for_that_pr(self):
+        self.script("err Event subscriptions are in preview and not enabled for this account: HTTP 403", "exit 1")
+        self.assertEqual(self.listen(), "failed")
+        self.assertEqual(self.wakes, 0)
+        self.assertIn("not enabled for this account", self.said[-1])
+        watch.keep("upkeep", SLUG, 12, self.said.append)
+        self.assertEqual(self.started, [])
+        watch.keep("upkeep", SLUG, 13, self.said.append)  # the next PR tries once more
+        self.assertEqual([unit for _, unit, _ in self.started], [watch.name("upkeep", SLUG, 13)])
+
+    def test_a_listener_that_ends_after_attach_is_started_again_by_the_next_run(self):
+        self.script(*ATTACH, "err subscription expired", "exit 1")
+        self.assertEqual(self.listen(), "ended")
+        watch.keep("upkeep", SLUG, 12, self.said.append)
+        self.assertEqual(len(self.started), 1)
+
+    def test_a_gh_without_events_or_another_host_falls_back_to_the_hourly_run(self):
+        os.environ["WATCH_HELP"] = "1"
+        watch.keep("upkeep", SLUG, 12, self.said.append)
+        watch.keep("upkeep", SLUG, 12, self.said.append)
+        self.assertEqual((self.started, len(self.said)), ([], 1))  # said once, never retried
+        del os.environ["WATCH_HELP"]
+        os.environ["GH_HOST"] = "ghe.example.com"
+        watch.keep("fork", SLUG, 7, self.said.append)
+        self.assertEqual(self.started, [])
+        self.assertIn("ghe.example.com", self.said[-1])
+
+    def test_one_watcher_per_pr_and_none_once_the_state_leaves(self):
+        watch.keep("upkeep", SLUG, 12, self.said.append)
+        unit = watch.name("upkeep", SLUG, 12)
+        self.assertEqual(self.started, [(mock.ANY, unit, unit)])
+        self.assertIn("watch upkeep me/app 12", self.started[0][0])
+        self.live.append(unit)
+        watch.keep("upkeep", SLUG, 12, self.said.append)
+        self.assertEqual(len(self.started), 1)  # it runs: not a second one
+        watch.keep("fork", SLUG, 3, self.said.append)  # the fork of the same name has its own
+        self.assertEqual(self.live, [unit])
+        self.live.append(self.started[-1][1])
+        watch.keep("upkeep", SLUG, 13, self.said.append)  # a new PR: the old one's goes
+        self.assertEqual(self.live, [watch.name("fork", SLUG, 3)])
+        self.live.append(watch.name("upkeep", SLUG, 13))
+        watch.keep("upkeep", SLUG, None, self.said.append)
+        self.assertEqual(self.live, [watch.name("fork", SLUG, 3)])
+
+    def test_the_watcher_whose_step_ends_the_wait_stops_listening(self):
+        unit = watch.name("upkeep", SLUG, 12)
+        os.environ[watch.OWN] = unit
+        self.live.append(unit)
+        self.script(*ATTACH, "sleep 20", "exit 0")
+        began = time.monotonic()
+        self.assertEqual(self.listen(wake=lambda: watch.keep("upkeep", SLUG, None, self.said.append)), "left")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertNotIn(("stop", unit), self.calls)  # it leaves on its own
+
+    def test_sweep_stops_the_watchers_of_repos_switched_off(self):
+        self.live += [watch.name("upkeep", SLUG, 12), watch.name("fork", "me/fork", 3)]
+        watch.sweep()
+        self.assertEqual(self.live, [])
+
+    def test_upkeep_watches_a_pr_waiting_on_its_checks_or_its_owner(self):
+        config.set_upkeep_enabled(SLUG, True)
+        for phase, watched in (("checks", 12), ("draft", 12), ("merged", None), ("reviewing", None)):
+            with mock.patch.object(watch, "keep") as keep:
+                upkeep.watched(SLUG, {"phase": phase, "pr": {"number": 12}}, self.said.append)
+            self.assertEqual(keep.call_args.args[:3], ("upkeep", SLUG, watched), phase)
+        config.set_upkeep_enabled(SLUG, False)
+        with mock.patch.object(watch, "keep") as keep:
+            upkeep.watched(SLUG, {"phase": "checks", "pr": {"number": 12}}, self.said.append)
+        self.assertEqual(keep.call_args.args[:3], ("upkeep", SLUG, None))
+
+    def test_a_sync_pr_waiting_on_its_checks_is_watched(self):
+        job = sync.Job(sync.Fork(SLUG, "them/app"), str(self.base), True, self.said.append, self.said.append)
+        self.assertIsNone(job.waiting)
+        job.settle(sync.PR(5, "abc", sync.TITLE), "pending", [])
+        self.assertEqual(job.waiting, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
