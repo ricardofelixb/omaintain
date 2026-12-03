@@ -686,7 +686,7 @@ def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False, wait:
         except (schedule.Error, config.ConfigError, OSError) as error:
             print(f"WARN schedule: {github.redact(str(error))}", flush=True)
             return 1
-    return 1 if warnings else 0
+    return 1 if any(not status.standing(warning) for warning in warnings) else 0  # a fork waiting for its owner is no failed run
 
 
 def refresh_schedule() -> None:
