@@ -395,7 +395,7 @@ Panel {
                 color: upkeepRow.needsYou ? root.urgent : root.dim  // a run that needs the user is the urgent one
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
+                elide: Model.upkeepActive(upkeepRow.repo) ? Text.ElideMiddle : Text.ElideRight  // a long folder, not the phase
               }
 
               RowActions {

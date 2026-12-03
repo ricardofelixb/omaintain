@@ -744,7 +744,8 @@ function nextRunText(schedule, nowMs) {
   return ""
 }
 
-// The one line under an upkeep repo's name, from the state of its last loop; nothing for a repo that is off.
+// The one line under an upkeep repo's name, from the state of its last loop; nothing for a repo that is off. A loop at
+// work leads with its PR once it has one, else its folder, and ends with its phase (the panel elides its middle).
 function upkeepLine(repo, schedule, nowMs) {
   if (!repo || !repo.enabled) return ""
   var run = repo.run
@@ -756,7 +757,7 @@ function upkeepLine(repo, schedule, nowMs) {
   if (run.phase === "draft" || run.phase === "merged" || run.phase === "closed") return (pr ? pr + " · " : "") + run.phase
   if (run.phase === "nothing") return "nothing worth changing in " + run.folder
   if (run.phase === "needs-you") return run.reason || "upkeep needs you"
-  if (run.phase in UPKEEP_PHASES) return "working on " + run.folder + " · " + UPKEEP_PHASES[run.phase]
+  if (run.phase in UPKEEP_PHASES) return (pr || "working on " + run.folder) + " · " + UPKEEP_PHASES[run.phase]
   return ""
 }
 
