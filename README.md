@@ -13,9 +13,10 @@ commits as a merge commit. You never clone or list anything yourself.
   report, so it changes when a run ends, not when GitHub does.
 - A fork or upkeep repo that needs you says why in red on its own row, cut to one line (the run's log has the rest),
   with Log, Open PR and, for a stopped review, Retry and Dismiss at the end of that line; the title counts them. Each
-  other switched-on fork shows "up to date" or "N commits behind", the state of its sync PR's checks and the time of the last run. A
-  click on its row opens a strip under it, and another closes it: its sync PR (it opens in the browser), a "Sync now"
-  button, its copies, the command to run after an update, and the fork's own Release tags and Local checks switches.
+  other switched-on fork shows "Up to date" or "N commits behind upstream" when the count is known, along with any
+  sync PR and check status. A click on its row opens a strip under it, and another closes it: its sync PR (it opens in
+  the browser), a "Sync now" button, its copies, the command to run after an update, and the fork's own Release tags and
+  Local checks switches.
   Switched-off forks are listed below with their switch
   and how far behind upstream each is.
   GitHub is read when the panel opens or after an action, not on a timer. One read gets every fork's tip and its
