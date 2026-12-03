@@ -22,12 +22,17 @@ ShellRoot {
       expect([Model.checkText(Object.assign({}, checked, {localChecks: false})), Model.checkText(Object.assign({}, checked, {check: null})),
               Model.checkText(Object.assign({}, checked, {check: {sha: "0123456", state: "", log: ""}}))], ["", "", ""],
         "nothing shows with local checks off, before the first one, or for one that is to run again")
-      const needed = Object.assign({}, checked, {needsYou: [{kind: "checks-failed", text: "sync PR #1 checks failed: local checks"}]})
-      expect([Model.checkNeeded(needed), Model.needsLog(needed), Model.checkNeeded(checked), Model.needsLog(checked)],
-        [true, checked.check.log, false, ""], "a failed check the PR's needs already say is on the needs line, its log too")
+      const needed = Object.assign({}, checked, {pr: {number: 1, head: checked.check.sha},
+        needsYou: [{kind: "checks-failed", text: "sync PR #1 checks failed: local checks"}]})
+      expect([Model.checkNeeded(needed), Model.needsLogs(needed), Model.checkNeeded(checked), Model.needsLogs(checked)],
+        [true, {log: checked.check.log, checkLog: ""}, false, {log: "", checkLog: ""}],
+        "the PR's failed check is on the needs line, its log as the line's Log")
+      const tagCheck = Object.assign({}, needed, {pr: {number: 1, head: "a-older-pr-head"}})
+      expect([Model.checkNeeded(tagCheck), Model.needsLogs(tagCheck)], [false, {log: "", checkLog: ""}],
+        "a later check of another commit, as a tag's, keeps its own row and log")
       const stoppedToo = Object.assign({}, needed, {agent: {working: false, log: "/state/agents/me-app.log"}})
-      expect([Model.checkNeeded(stoppedToo), Model.needsLog(stoppedToo)], [false, "/state/agents/me-app.log"],
-        "with a stopped agent the line opens the agent's log and the check keeps its own row")
+      expect([Model.checkNeeded(stoppedToo), Model.needsLogs(stoppedToo)], [true, {log: "/state/agents/me-app.log", checkLog: checked.check.log}],
+        "with a stopped agent too the line has both logs, the check's as Check log")
       const timedOut = Object.assign({}, checked, {check: Object.assign({}, checked.check, {timedOut: true})})
       expect([Model.checkText(timedOut), Model.checkLog(timedOut)], ["local checks timed out on 0123456", checked.check.log],
         "a check that timed out says so and opens its log")
