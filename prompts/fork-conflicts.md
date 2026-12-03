@@ -91,6 +91,12 @@ push it, and name the choice and why in your report and, in a later round, in th
 and the loop runs until the review is clean. A check that was already red before the merge, or is red on upstream too,
 is no reason to leave it: fix it.
 
+## The changelog
+
+Once the merge is pushed, write the changelog file the facts name: 2 to 5 short bullets, each a line that begins
+with "- ", on what upstream changed in this sync. Write it for the person who owns the fork: plain words on what they
+would notice or need to know, not a list of commits, files or conflicts. The fork's page shows it once the PR merges.
+
 ## The report
 
 End with a short report that has:
