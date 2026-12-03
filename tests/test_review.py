@@ -23,8 +23,8 @@ CLAIM, PUSH1, PUSH2, OTHER = "c" * 40, "1" * 40, "2" * 40, "9" * 40
 FACTS = {"base": "main", "theirs": "main", "sha": "u" * 40, "files": ["src/app.ts"], "parent": "up/app", "pr": 1}
 
 
-def seen(done=True, head=CLAIM, verdict=None, log="AUDIT: checked the diff\n", code=0, reply=None):
-    return {"done": done, "code": code if done else None, "head": head, "verdict": verdict, "log": log, "reply": reply}
+def seen(done=True, head=CLAIM, verdict=None, log="", code=0, reply=None, audit="checked the diff"):
+    return {"done": done, "code": code if done else None, "head": head, "verdict": verdict, "log": log, "reply": reply, "audit": audit}
 
 
 def todo(actions):
@@ -144,24 +144,19 @@ class Step(unittest.TestCase):
 
     def test_a_first_resolver_with_no_self_audit_goes_back_once_then_to_the_reviewer(self):
         state = self.claimed()
-        back, actions = review.step(state, seen(head=PUSH1, log="[assistant] Merged and pushed.\n"), T0 + HOUR)
+        said = "[tool result] AUDIT: an old checklist\n[assistant] Merged and pushed.\n"  # its output is no audit
+        back, actions = review.step(state, seen(head=PUSH1, log=said, audit=None), T0 + HOUR)
         self.assertEqual((back["phase"], back["round"], back["launches"], todo(actions)), ("resolving", 1, 2, ["start-resolver"]))
         self.assertTrue(back["unaudited"])
-        reviewed = self.resolved(back, PUSH1)  # still no audit: asked once, the reviewer takes it
+        reviewed, actions = review.step(back, seen(head=PUSH1, audit=" \n"), T0 + HOUR)  # still none: asked once
+        self.assertEqual((todo(actions), reviewed["audit"]), (["start-reviewer"], ""))  # the reviewer takes it
         self.assertNotIn("unaudited", reviewed)
-        said = "[assistant] Done.\n    **AUDIT:** checked scope and tests\n"
-        self.assertEqual(todo(review.step(state, seen(head=PUSH1, log=said), T0 + HOUR)[1]), ["start-reviewer"])
-        later, actions = review.step(self.answered(), seen(head=PUSH2, log="pushed\n"), T0 + 3 * HOUR)
+        later, actions = review.step(self.answered(), seen(head=PUSH2, audit=None), T0 + 3 * HOUR)
         self.assertEqual(todo(actions), ["start-reviewer"])  # after the first review the reviewer judges alone
-
-    def test_the_audit_is_read_from_the_runs_last_words(self):
-        self.assertTrue(review.audited("working\nAUDIT:\n- scope: one file\n- tests: added one\n"))  # a plain harness's last lines
-        self.assertFalse(review.audited("[tool] cat notes.md\n[tool result] AUDIT: an old one\n[assistant] Pushed.\n"))
-        self.assertFalse(review.audited("Pushed; nothing audited.\n"))
 
     def test_the_audit_send_back_counts_toward_the_launch_limit(self):
         state = {**self.claimed(), "launches": review.LAUNCHES}
-        done, actions = review.step(state, seen(head=PUSH1, log="pushed\n"), T0 + HOUR)
+        done, actions = review.step(state, seen(head=PUSH1, audit=None), T0 + HOUR)
         self.assertEqual((done["phase"], done["reason"]), ("needs-you", "limit"))
 
     def test_an_agent_that_fails_without_a_push_needs_the_user(self):
@@ -474,6 +469,11 @@ class Prompts(unittest.TestCase):
         self.assertNotIn("answer to them", review.reviewer_prompt("me/app", {**state, "answer": ""}, "m" * 40, "/v"))
         first = review.reviewer_prompt("me/app", {**state, "round": 1, "findings": ""}, "m" * 40, "/v")
         self.assertIn("# The other agent's answer on why it pushed no merge\n\n1. X is upstream's", first)
+
+    def test_the_reviewer_gets_the_resolvers_self_audit_or_none(self):
+        state = {**review.begin(CLAIM, FACTS), "round": 1, "reviewed": PUSH1, "audit": "Scope: README only."}
+        self.assertIn("# The other agent's self-audit\n\nScope: README only.", review.reviewer_prompt("me/app", state, "m" * 40, "/v"))
+        self.assertIn("# The other agent's self-audit\n\n(none)", review.reviewer_prompt("me/app", {**state, "audit": ""}, "m" * 40, "/v"))
 
     def facts_of(self, conventions=False):
         state = {**review.begin(CLAIM, FACTS), "round": 2, "reviewed": PUSH2, "findings": "1. earlier finding"}
