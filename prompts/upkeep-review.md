@@ -23,7 +23,7 @@ Read the change with the `git diff <base>..HEAD` command named below, and judge 
 
 1. Behavior: the change keeps the code's behavior. A changed result, default, error, order, timing or public name is a
    finding, unless the summary has a `BUG:` line naming it as a bug fix.
-2. Size: the code did not grow (a bug fix's test aside). More lines after the change than before, with no reason, is a finding.
+2. Size: the code did not grow (a labeled bug fix and its test aside). More lines after the change than before, with no reason, is a finding.
 3. Focus: every edit is inside the one or two spots the agent chose or the code they connect to (what they import,
    what calls them, sibling files with the same patterns). An unrelated edit is a finding.
 4. Comments: no comment-only cuts. An edit that only removes comments is a finding.
