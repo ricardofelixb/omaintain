@@ -234,6 +234,22 @@ class Loop(Remote):
         self.assertEqual(self.git(clone, "diff", "--name-only", f"{state['base']}..HEAD").split(), ["engine/a.py"])
         self.assertEqual(self.git(clone, "log", "-1", "--format=%s"), SAYS[:72])
 
+    def test_the_log_has_a_long_verdict_whole_and_the_state_its_capped_findings(self):
+        self.start()
+        state = self.to_findings("1. " + "x" * review.FINDINGS_MAX + "\n2. engine/b.py: x")
+        self.assertEqual(len(state["findings"]), review.FINDINGS_MAX)
+        self.assertIn("2. engine/b.py: x", Path(state["log"]).read_text())
+
+    def test_dependencies_the_agent_installed_are_not_committed_where_the_repo_ignores_nothing(self):
+        self.start()
+        state = self.agent_ends()
+        installed = Path(upkeep.clone_path(SLUG)) / "node_modules" / "left-pad"
+        installed.mkdir(parents=True)
+        (installed / "index.js").write_text("module.exports = 1\n")
+        state = self.advance()
+        self.assertEqual(state["phase"], "reviewing")
+        self.assertEqual(self.git(upkeep.clone_path(SLUG), "diff", "--name-only", f"{state['base']}..HEAD").split(), ["engine/a.py"])
+
     def test_findings_start_the_agent_again_in_the_same_clone_with_those_findings_and_then_the_reviewer_again(self):
         self.start()
         clone = upkeep.clone_path(SLUG)

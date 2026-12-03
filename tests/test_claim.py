@@ -1130,6 +1130,12 @@ class ReviewClaim(ClaimCase):
         text = (self.agent_dir() / "me-app.run.log").read_text()
         self.assertIn("[engine] reviewer round 1 verdict: findings\n1. README lost the fork's banner", text)
 
+    def test_the_log_has_a_long_verdict_whole(self):
+        self.reviewing()
+        self.verdict("VERDICT: findings\n1. " + "x" * review.FINDINGS_MAX + "\n2. README lost the fork's banner\n")
+        self.run_forks()
+        self.assertIn("2. README lost the fork's banner", (self.agent_dir() / "me-app.run.log").read_text())
+
     def test_a_merged_sync_pr_leaves_only_its_last_log_and_verdict_for_a_week(self):
         self.reviewing()
         self.verdict("VERDICT: clean\n")
