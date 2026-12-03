@@ -56,7 +56,7 @@ Panel {
       readonly property bool expanded: fork.enabled && root.expandedSlug === modelData
       readonly property string pendingReview: forks.reviewActionFor(modelData)
       readonly property string needs: Model.needsText(fork)  // what the fork needs the user for, its row's own line
-      readonly property string log: Model.agentLog(fork)
+      readonly property string log: Model.needsLog(fork)
       readonly property bool agentShown: needs === "" || !Model.agentStopped(fork)  // a stopped agent is in the needs
       width: front.width
       spacing: Style.space(2)
@@ -180,7 +180,7 @@ Panel {
       }
 
       RowLayout {
-        visible: Model.checkText(forkRow.fork) !== ""
+        visible: Model.checkText(forkRow.fork) !== "" && !Model.checkNeeded(forkRow.fork)  // else the needs line says it
         Layout.fillWidth: true
         spacing: Style.space(8)
 
