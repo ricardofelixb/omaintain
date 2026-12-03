@@ -653,6 +653,7 @@ class Job:
         code, out = github.gh(self.fork.slug, "pr", "ready", str(number))
         if code:
             raise Failed(f"marking sync PR #{number} ready failed (exit {code}): {github.last(out)}")
+        self.waiting = number  # its checks start now
         self.log(f"marked sync PR #{number} ready: its agent stopped before doing it")
 
     def settle(self, pr: PR, state: str, failed: List[str]) -> None:
