@@ -161,7 +161,8 @@ an agent that ends well with neither a push nor a reply is started again, told s
 clean verdict on the exact head reviewed lets the engine mark the PR ready, and it merges once its checks pass. The
 clean comment carries the claim and the head it approves, so no machine merges a later push, and a later claim's
 PR that you mark ready isn't held by it; the claimer puts such a PR back to
-draft. After a reviewer with no verdict, 20 agent starts, an agent that failed or never started
+draft. After a reviewer with no verdict, the same findings again on a head the agent answered without a push, 20
+agent starts, an agent that failed or never started
 (whether it pushed or not), a push during or after the review or a run over 6 hours, the PR stays (or goes back to) a draft, and only once it is one
 are the findings commented on it and the fork needs you (kind
 `review`): finish by hand and mark the PR ready, or wait for upstream's next news. Each run's exit wakes the loop's next
@@ -524,6 +525,7 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
    spots most worth simplifying and cleans them and the code they connect to, with no behavior change. Nothing worth
    changing means nothing changes. It edits files only; the engine commits and pushes.
 2. A reviewer, the agent unless upkeep's Review tab picks another, reads the change. Its findings go back to the agent until the review is clean.
+   Findings again on a head the agent's fix left as it was stop the run: the two disagree, and it needs you.
 3. The engine pushes the branch and opens the PR as a draft. With "Merge when checks pass" on for the repo it opens the
    PR ready instead.
 4. A ready PR waits for its checks: green ones squash-merge it, failed ones start the agent again with the failed logs
@@ -537,7 +539,8 @@ each fix round and each CI fix round append to it under a marker line, with the 
 lines (rendered and redacted as the fork logs are). It is removed after a week.
 
 Only a process or git/GitHub failure needs you: the agent or reviewer exiting with an error, a git or GitHub step that
-fails, or either loop reaching its limit of 20 agent launches (not a setting). A review or CI failure alone does not:
+fails, the reviewer repeating its findings on a head the fix left as it was, or either loop reaching its limit of 20
+agent launches (not a setting). A review or CI failure alone does not:
 the agent gets the findings or the failed logs and tries again. The panel's Upkeep tab shows the repos that need you
 and the bar badge counts them. An agent that fails is said in one sentence ("the agent stopped with an error", or
 "Claude hit its usage limit, resets 9:10pm" when its harness ran out of usage), a failed git or GitHub step by its
