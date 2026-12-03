@@ -100,8 +100,12 @@ class ClaimCase(SyncCase):
         return head
 
     def agent_exits(self):
-        """The loop's current run ends well: its exit code is what the loop reads."""
-        done = ((review.load("me/app") or {}).get("run") or {}).get("done")
+        """The loop's current run ends well, a resolver with its self-audit: its exit code is what the loop reads."""
+        run = (review.load("me/app") or {}).get("run") or {}
+        done = run.get("done")
+        if run.get("role") == "resolver":
+            with open(run["log"], "a", encoding="utf-8") as log:
+                log.write("AUDIT: checked the merge\n")
         if done:
             Path(done).write_text("0\n")
 
@@ -751,7 +755,7 @@ class ReviewClaim(ClaimCase):
         self.assertIn(review.FIRST, told)
         self.assertFalse(reply.exists())
         reply.write_text("The claim already holds the right merge: upstream's change is in it.\n")
-        (self.agent_dir() / "me-app.resolver-1.done").write_text("0\n")
+        self.agent_exits()
         self.assertEqual(self.run_forks(), [])
         loop = self.loop()
         self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("reviewing", 1, 2))
