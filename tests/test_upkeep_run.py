@@ -166,6 +166,12 @@ class Step(unittest.TestCase):
             spent, actions = upkeep.step({**stopped, "launches": upkeep.MAX_LAUNCHES, "ci_launches": upkeep.MAX_LAUNCHES}, {"done": True}, self.RESET)
             self.assertEqual((spent["phase"], spent["reason"], actions), ("needs-you", upkeep.LIMIT, []))  # it counts as a launch
 
+    def test_a_usage_limit_seen_after_its_reset_starts_again_at_once(self):
+        ended = datetime.datetime(2026, 12, 3, 7, 6, tzinfo=UTC)  # its wake was lost: the 08:00 run sees it
+        said = seen(code=1, log=self.LIMIT, ended=ended.timestamp())
+        again, actions = upkeep.step(implementing(launches=1), said, ended + datetime.timedelta(minutes=54))
+        self.assertEqual((again["phase"], [a["do"] for a in actions]), ("implementing", ["implement"]))
+
     def test_a_usage_limit_without_a_reset_time_starts_again_on_the_next_hourly_run(self):
         stopped, _ = upkeep.step(implementing(), seen(code=1, log="Claude AI usage limit reached|1764738600\n"), self.LATER)
         self.assertEqual(upkeep.step(stopped, {"done": True}, self.LATER), (stopped, []))
@@ -627,6 +633,17 @@ class After(Remote):
         self.tend(Step.RESET + datetime.timedelta(minutes=5))
         state = upkeep.load(SLUG)
         self.assertEqual((state["phase"], state["launches"], len(self.starts)), ("implementing", 2, 1))
+
+    def test_a_run_waiting_for_its_usage_limit_is_not_replaced_by_the_next_scheduled_run(self):
+        self.start()
+        self.finish(code=1, log="[assistant] You've hit your weekly limit · resets Dec 10, 1pm (UTC)\n")
+        self.assertEqual(self.advance()["phase"], "needs-you")
+        self.tend(T0 + datetime.timedelta(days=7))  # the next slot, before the reset
+        state = upkeep.load(SLUG)
+        self.assertEqual((state["phase"], state["launches"], self.starts), ("needs-you", 1, []))
+        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
+        self.tend(datetime.datetime(2026, 12, 10, 13, 5, tzinfo=UTC))
+        self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["launches"], len(self.starts)), ("implementing", 2, 1))
 
     def test_a_refused_push_needs_you_with_the_message_and_opens_no_pr(self):
         hook = self.remote / "hooks/pre-receive"

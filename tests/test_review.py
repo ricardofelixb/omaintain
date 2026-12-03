@@ -183,6 +183,13 @@ class Step(unittest.TestCase):
         spent, _ = review.step({**stopped, "launches": review.LAUNCHES}, seen(code=1), reset.timestamp())
         self.assertEqual((spent["phase"], spent["reason"]), ("needs-you", "limit"))  # it counts against the launches
 
+    def test_a_usage_limit_seen_after_its_reset_starts_again_at_once(self):
+        state = self.claimed()
+        ended = datetime.datetime.fromtimestamp(T0, UTC).replace(hour=7, minute=6, second=0).timestamp() + 86400
+        said = {**seen(code=1, log=self.LIMIT), "ended": ended}  # it stopped at 07:06, its wake was lost
+        again, actions = review.step(state, said, ended + HOUR)  # 08:06: the 07:20 reset is past, not tomorrow's
+        self.assertEqual((again["phase"], again["launches"], todo(actions)), ("resolving", 2, ["start-resolver"]))
+
     def test_a_usage_limit_without_a_reset_time_starts_again_on_the_next_step(self):
         state = self.resolved(self.claimed(), PUSH1)
         stopped, _ = review.step(state, seen(head=PUSH1, code=1, log="Claude AI usage limit reached|1764738600\n"), T0 + 2 * HOUR)
