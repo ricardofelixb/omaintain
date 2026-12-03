@@ -28,6 +28,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "$expand" = no ] || { echo 'systemd-run expands the ${...} of the command itself' >&2; exit 64; }
+case " $* " in *" --here watch "*) exit 0 ;; esac  # a PR's watcher or poller runs until the PR settles: none here
 [ -z "$out" ] || { [ -z "$append" ] && exec >"$out" 2>&1 || exec >>"$out" 2>&1; }
 exec "$@"
 """
