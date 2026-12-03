@@ -766,6 +766,22 @@ class Quota(unittest.TestCase):
         self.assertEqual(agents.quota(read + "[result ERROR] error · 3 turns · $0.10 · 5.0s\n"), "")
         self.assertEqual(agents.quota("README: limit · resets tomorrow\nError: build failed\n"), "")  # a plain harness's
 
+    def test_reset_time_is_parsed_where_the_harness_says_it(self):
+        now = datetime.datetime(2026, 12, 3, 7, 6, tzinfo=UTC)
+        at = lambda *parts: datetime.datetime(*parts, tzinfo=UTC)  # noqa: E731
+        logs = {
+            "[assistant] You've hit your 5-hour limit · resets 7:20am (UTC)\n[result ERROR] error · 1 turns\n": at(2026, 12, 3, 7, 20),
+            "[assistant] You've hit your 5-hour limit · resets 6am (UTC)\n": at(2026, 12, 4, 6, 0),  # tomorrow's
+            "[result ERROR] error\nWeekly limit reached ∙ resets Dec 6, 1pm (UTC)\n": at(2026, 12, 6, 13, 0),
+            "working\nYou've hit your usage limit. Try again in 2 days 3 hours.\n": at(2026, 12, 5, 10, 6),
+            "working\nYour quota will reset after 2h30m15s. exhausted your capacity\n": None,  # no reset after the words
+            "working\nYou have exhausted your capacity on this model. Your quota will reset after 2h30m15s.\n": at(2026, 12, 3, 9, 36, 15),
+            "working\nClaude AI usage limit reached|1764738600\n": None,
+            "Error: build failed\n": None,
+        }  # fmt: skip
+        for log, when in logs.items():
+            self.assertEqual(agents.resets(log, now), when, log)
+
 
 if __name__ == "__main__":
     unittest.main()
