@@ -162,12 +162,13 @@ def ci_prompt(state: Dict[str, Any]) -> str:
 def settle(state: Dict[str, Any], seen: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The step of a PR waiting for its checks, from what the engine read of GitHub: the PR's state and head, the
     judgment of its checks with the failed names, their logs and run ids. Passed checks merge it, failed ones start the
-    CI agent unless it has made MAX_LAUNCHES starts. A read that failed leaves the phase for the next run to try again."""
+    CI agent unless it has made MAX_LAUNCHES starts. A read that failed needs the user: its first words are the reason, the
+    whole message goes to the run's log."""
     number = (state.get("pr") or {}).get("number")
     if seen.get("pushed"):
         state["pushed"] = seen["pushed"]
     if seen.get("error"):
-        state["reason"] = seen["error"]
+        state.update(phase="needs-you", reason=f"PR #{number}: {first_words(seen['error'])}")
         return state, []
     found = (seen.get("pr") or {}).get("state")
     if found in ("MERGED", "CLOSED"):  # someone else's doing
@@ -914,7 +915,7 @@ def told(state: Dict[str, Any]) -> str:
         "reviewing": f"the change from {state['folder']} is under review",
         "fixing": f"the agent fixes the findings on {state['folder']}",
         "fixing-ci": f"the CI agent fixes failed checks ({ci_names})",
-        "checks": f"PR #{number} waits for its checks" + (f": {state['reason']}" if state["reason"] else ""),
+        "checks": f"PR #{number} waits for its checks",
         "merged": f"PR #{number} merged",
         "closed": f"PR #{number} was closed",
     }.get(state["phase"], f"PR #{number} opened as {state['phase']}, from {state['folder']}")
@@ -964,7 +965,7 @@ def advance(
         if state["phase"] in RELEASED:
             release(slug)
         save(slug, state)
-        warned = state["phase"] == "needs-you" or (state["phase"] == "checks" and state["reason"])
+        warned = state["phase"] == "needs-you"
         said = told(state)
         if not (before and state["phase"] in AGENT_PHASES):
             agents.note(log, f"[engine] {said}")

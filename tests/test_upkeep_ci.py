@@ -205,14 +205,14 @@ class Phase(Ci):
         state = self.tick()
         self.assertEqual((state["phase"], os.path.lexists(upkeep.clone_path(SLUG)), self.judged), ("draft", False, []))
 
-    def test_a_github_read_that_fails_waits_for_the_next_run_with_the_reason(self):
+    def test_a_github_read_that_fails_needs_you_and_stops_reading(self):
         self.in_checks()
         with mock.patch.object(ci, "judge", side_effect=ci.Failed("reading the check runs of abc failed (exit 1): HTTP 502")):
             state = self.tick()
-        self.assertEqual(state["phase"], "checks")
-        self.assertIn("HTTP 502", state["reason"])
-        self.assertTrue(any(line.startswith("WARN ") and "HTTP 502" in line for line in self.said))
-        self.assertEqual(self.tick()["reason"], "")
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "PR #12: reading the check runs of abc failed (exit 1)"))
+        self.assertTrue(any(line.startswith("WARN ") and "needs you: PR #12" in line for line in self.said))
+        judged = len(self.judged)
+        self.assertEqual((self.tick()["phase"], len(self.judged)), ("needs-you", judged))
 
 
 class Judging(Ci):
