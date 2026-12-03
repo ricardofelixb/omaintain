@@ -576,7 +576,11 @@ def step(slug: str) -> int:
     """`step`: what a run's exit wakes: the fork's review loop takes its next step, once the step that may have just
     started this run (and holds the loop's lock) saved it."""
     try:
-        review.advance(slug, lambda line: print(line, flush=True), wait=review.WAKE_WAIT)
+        say = lambda line: print(line, flush=True)  # noqa: E731
+        state = review.advance(slug, say, wait=review.WAKE_WAIT)
+        pr = (state or {}).get("facts", {}).get("pr")
+        if state and state.get("phase") == "clean" and pr:  # readied: its checks run now, and the next run merges it
+            watch.keep("fork", slug, int(pr), say)
         if not config.anything_on():
             sweep(wait=True)  # what a run that outlived its fork's switch left goes at its exit, and the timer with the last of it
     except (OSError, ValueError, config.ConfigError) as error:

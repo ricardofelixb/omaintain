@@ -76,12 +76,20 @@ def units() -> List[str]:
     return [words[0] for words in found if len(words) >= 3 and words[2] in ("active", "activating", "reloading")]
 
 
+def url(slug: str, number: int) -> str:
+    return f"https://github.com/{slug}/pull/{number}"
+
+
 def stop(unit: str) -> None:
+    """A watcher stopped, and its subscription deleted: an account has only so many."""
     global leaving
     if unit == own:
         leaving = True  # the step this watcher woke: it ends itself once that step is done
-    else:
-        systemctl("stop", unit)
+        return
+    systemctl("stop", unit)
+    parsed = parse(unit)
+    if parsed:
+        drop(url(*parsed[1:]))
 
 
 def usable() -> str:
@@ -143,12 +151,12 @@ def sweep() -> None:
                 os.remove(os.path.join(folder(), left))
 
 
-def drop(url: str) -> None:
-    """The subscription of a PR no longer waited on, deleted: an account has only so many."""
+def drop(resource: str) -> None:
+    """The watcher's subscription to a PR no longer waited on, deleted; one another tool made, on other events, stays."""
     code, out = github.run("gh", "api", "event-subscriptions", json_out=True)
     with contextlib.suppress(ValueError, AttributeError, TypeError):
         for held in json.loads(out).get("subscriptions", []) if code == 0 else []:
-            if held.get("resource_url") == url:
+            if held.get("resource_url") == resource and sorted(held.get("event_types") or []) == sorted(EVENTS):
                 github.run("gh", "api", "-X", "DELETE", f"event-subscriptions/{held['id']}")
 
 
@@ -157,8 +165,8 @@ def listen(kind: str, slug: str, number: int, wake: Callable[[], object], say: C
     ("timeout"), it couldn't attach ("failed": marked, so that it isn't started again) or it stopped after ("ended")."""
     global own
     own = os.environ.pop(OWN, "")
-    unit, url = name(kind, slug, number), f"https://github.com/{slug}/pull/{number}"
-    argv = ["gh", "event", "listen", "--resource", url, "--event", ",".join(EVENTS), "--follow", "--timeout", TIMEOUT]
+    unit, resource = name(kind, slug, number), url(slug, number)
+    argv = ["gh", "event", "listen", "--resource", resource, "--event", ",".join(EVENTS), "--follow", "--timeout", TIMEOUT]
     try:
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except OSError as error:
@@ -175,7 +183,7 @@ def listen(kind: str, slug: str, number: int, wake: Callable[[], object], say: C
     readers = [threading.Thread(target=read, args=pair, daemon=True) for pair in ((child.stdout, "event"), (child.stderr, "status"))]
     for reader in readers:
         reader.start()
-    attached, open_, last = False, 2, ""
+    attached, joined, open_, last = False, False, 2, ""  # joined: the status lines of one attach read, one wake
     try:
         while open_:
             batch = [news.get()]
@@ -186,18 +194,19 @@ def listen(kind: str, slug: str, number: int, wake: Callable[[], object], say: C
                 if line is None:
                     open_ -= 1
                 elif what == "event":
-                    woken = True
-                elif not attached and any(text in line for text in ATTACHED):
-                    attached = woken = True
+                    woken, joined = True, False
+                elif any(text in line for text in ATTACHED):  # each time: what came while gh reconnected isn't replayed
+                    woken = woken or ATTACHED[0] in line or not joined
+                    attached, joined = True, ATTACHED[0] in line  # its second line is the same attach
                 elif line:
-                    last = line
+                    last, joined = line, False
             if woken:
                 try:
                     wake()
                 except Exception as error:  # noqa: BLE001 -- a step that failed leaves the next event to try again
                     say(f"WARN {slug}: PR #{number}: {type(error).__name__}: {error}")
                 if leaving:
-                    drop(url)
+                    drop(resource)
                     return "left"
         code = child.wait()
     finally:

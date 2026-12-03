@@ -108,6 +108,7 @@ class Job:
         self.required_checks: Optional[Set[str]] = None  # read once, when first needed
         self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
         self.waiting: Optional[int] = None  # the PR that waits for its checks, watched (see watch)
+        self.merged = False  # merge() read every PR: else whether one waits is unknown
         self.request_serviced = False  # the sync finished or a resolver took the request
         self.loop_said = False  # this run said the review loop needs the user
 
@@ -636,6 +637,7 @@ class Job:
                 self.ready(pr.number)
                 continue  # the checks a draft skips start now: they are read on a later run
             self.settle(pr, *self.checks(pr.head, agent))
+        self.merged = True
 
     def young(self, sha: str) -> bool:
         """Whether the agent that pushed sha can still be working on it. A commit git doesn't know counts as new."""
@@ -978,7 +980,7 @@ def run_forks(
                     job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, sync_now, config.settings(), slot, verbose)
                     try:
                         job.tend()
-                        if not dry:
+                        if not dry and job.merged:  # a run that couldn't read its PRs leaves the watcher be
                             watch.keep("fork", slug, job.waiting, tell)
                     finally:
                         report.sync_result(job)
