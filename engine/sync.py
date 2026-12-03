@@ -37,7 +37,7 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, checks, ci, config, copies, github, review, runner, schedule, seen, tags
+from engine import agents, checks, ci, config, copies, github, review, runner, schedule, seen, tags, watch
 from engine.ci import GRACE, Failed, Run  # noqa: F401  (GRACE: the fork tests read sync.GRACE)
 
 REPORT_VERSION = 1
@@ -107,6 +107,8 @@ class Job:
         self.identity: Dict[str, str] = {}
         self.required_checks: Optional[Set[str]] = None  # read once, when first needed
         self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
+        self.waiting: Optional[int] = None  # the PR that waits for its checks, watched (see watch)
+        self.merged = False  # merge() read every PR and its review: else whether one waits is unknown
         self.request_serviced = False  # the sync finished or a resolver took the request
         self.loop_said = False  # this run said the review loop needs the user
 
@@ -601,6 +603,7 @@ class Job:
             raise Failed(f"gh pr create failed (exit {code}): {github.last(out)}")
 
     def merge(self) -> None:
+        unknown = False  # a PR whose review couldn't be read may still wait for its checks
         for pr in self.prs():
             if pr.title != TITLE:
                 self.retitle(pr.number)
@@ -620,6 +623,7 @@ class Job:
                 self.track(pr.number, pr.head, since, False)
                 approved = self.review_mark(pr.number, found[0])
                 if approved is None:
+                    unknown = True
                     self.log(f"sync PR #{pr.number} waits: its review comments can't be read")
                 elif approved[0] == "clean" and approved[1] != pr.head:  # pushed after the review; its claimer drafts it
                     self.log(f"sync PR #{pr.number} waits: it moved after its clean review on {found[1]}")
@@ -635,6 +639,7 @@ class Job:
                 self.ready(pr.number)
                 continue  # the checks a draft skips start now: they are read on a later run
             self.settle(pr, *self.checks(pr.head, agent))
+        self.merged = not unknown
 
     def young(self, sha: str) -> bool:
         """Whether the agent that pushed sha can still be working on it. A commit git doesn't know counts as new."""
@@ -648,6 +653,7 @@ class Job:
         code, out = github.gh(self.fork.slug, "pr", "ready", str(number))
         if code:
             raise Failed(f"marking sync PR #{number} ready failed (exit {code}): {github.last(out)}")
+        self.waiting = number  # its checks start now
         self.log(f"marked sync PR #{number} ready: its agent stopped before doing it")
 
     def settle(self, pr: PR, state: str, failed: List[str]) -> None:
@@ -659,6 +665,7 @@ class Job:
             ran = "its required checks didn't all run" if self.required() else "no checks ran, though it has workflows"
             self.warn(f"sync PR #{number}: {ran}")
         elif state == "pending":
+            self.waiting = number
             self.log(f"sync PR #{number} waits for its checks")
         elif not self.current(pr):
             self.log(f"sync PR #{number} waits: it lacks the newest commits of {self.base}")
@@ -918,9 +925,10 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
 
 
 def run_forks(
-    slugs: List[str], dry: bool, say: Callable[[str], object], force: bool = False, verbose: bool = False
+    slugs: List[str], dry: bool, say: Callable[[str], object], force: bool = False, verbose: bool = False, wait: float = 0
 ) -> List[str]:
-    """Tend each fork once; return a warning for each one that failed. The run never raises."""
+    """Tend each fork once; return a warning for each one that failed. The run never raises. `wait`: seconds to wait for
+    a review step that holds a fork's loop (a watcher's wake: the event it brings, a moved head, is the loop's)."""
     warnings: List[str] = []
     report = Report(dry)
 
@@ -970,12 +978,14 @@ def run_forks(
         else:
             try:
                 if not dry and review.load(slug):  # a reboot or a lost wrapper left the loop where it was
-                    review.advance(slug, tell, spawn, lambda: now().timestamp())
+                    review.advance(slug, tell, spawn, lambda: now().timestamp(), wait=wait)
                 slot = slot or schedule.slot(run_at)
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
                     job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, sync_now, config.settings(), slot, verbose)
                     try:
                         job.tend()
+                        if not dry and job.merged:  # a run that couldn't read its PRs leaves the watcher be
+                            watch.keep("fork", slug, job.waiting, tell)
                     finally:
                         report.sync_result(job)
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run

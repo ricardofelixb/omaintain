@@ -28,7 +28,7 @@ import tempfile
 import time
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
-from engine import agents, ci, config, github, review
+from engine import agents, ci, config, github, review, watch
 from engine.sync import NOBODY
 
 # Orchestrate's SOURCE, with its flags: the source files of a repo, not its tests, vendored, generated or built ones.
@@ -517,11 +517,11 @@ def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, A
     }  # fmt: skip
 
 
-def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], object]) -> str:
+def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], object], wait: float = 0) -> str:
     """What a repo's last run left open, draft or ready, as the words for it ("PR #12"), else "". Its state is read from
     GitHub: a merged PR ends the wait for good, a closed one is read again for the owner may reopen it (it is a draft
     again then). A read that failed, or a repo another step holds, leaves
-    it waiting."""
+    it waiting, unless it lets go within `wait` seconds."""
     number, phase = ((state or {}).get("pr") or {}).get("number"), (state or {}).get("phase")
     if not number or phase == "merged":
         return ""
@@ -533,7 +533,7 @@ def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], obje
         return label
     new = found.lower() if found in ("MERGED", "CLOSED") else ("draft" if phase == "closed" else phase)
     if new != phase:
-        with lock(slug) as mine:
+        with lock(slug, wait) as mine:
             held = load(slug) or {}
             if not mine or (held.get("pr") or {}).get("number") != number or held.get("phase") in LIVE:  # or a run began since
                 return label
@@ -577,6 +577,7 @@ def tend(
             state = load(slug)
             if not (state and state.get("phase") in LIVE):
                 holding[slug] = waits(slug, state, warn)  # read before the loop below, which stops at the first repo it starts
+            watched(slug, load(slug), said)  # a watcher whose subscription ran out is started again
         if not only:
             sweep(at)
         for slug in [only] if only else on:
@@ -918,6 +919,24 @@ def told(state: Dict[str, Any]) -> str:
     }.get(state["phase"], f"PR #{number} opened as {state['phase']}, from {state['folder']}")
 
 
+WAITING = ("checks", "draft")  # a PR waits on its checks, or on its owner to merge or close it
+
+
+def watched(slug: str, state: Optional[Dict[str, Any]], say: Callable[[str], object]) -> None:
+    """The watcher on the PR the repo waits on, if it is switched on and one does (see watch); else none."""
+    waiting = state and state.get("phase") in WAITING and slug in config.upkeep_slugs()
+    watch.keep("upkeep", slug, ((state or {}).get("pr") or {}).get("number") if waiting else None, say)
+
+
+def wake(slug: str, say: Callable[[str], object]) -> None:
+    """`watch`: the PR the repo waits on changed, or its watcher began: the step that reads it, after the step that may
+    hold the repo; then the watcher it wants, which may be none."""
+    state = advance(slug, say, wait=review.WAKE_WAIT)
+    if state and state.get("phase") not in LIVE:
+        waits(slug, state, lambda line: say(f"WARN {line}"), review.WAKE_WAIT)
+    watched(slug, load(slug), say)
+
+
 def advance(
     slug: str, say: Callable[[str], object] = print, clock: Optional[Callable[[], datetime.datetime]] = None, wait: float = 0,
     start: Optional[Callable[..., Any]] = None,
@@ -967,6 +986,7 @@ def advance(
         if state["phase"] in RELEASED:
             release(slug)
         save(slug, state)
+        watched(slug, state, say)
         warned = state["phase"] == "needs-you" or (state["phase"] == "checks" and state["reason"])
         said = told(state)
         if not (before and state["phase"] in AGENT_PHASES):
