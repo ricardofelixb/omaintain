@@ -4,6 +4,7 @@ back to the hourly run without being started again."""
 
 # pyright: basic
 
+import contextlib
 import os
 import sys
 import tempfile
@@ -239,7 +240,7 @@ class Watch(unittest.TestCase):
             job.merge()
         self.assertEqual((job.merged, job.waiting), (True, 5))  # its checks start now: watched
 
-    def run_fork(self, merged, waiting):
+    def run_fork(self, merged, waiting, **kw):
         class Job:
             def __init__(self, *args):
                 self.merged, self.waiting, self.agent = False, None, None
@@ -250,11 +251,14 @@ class Watch(unittest.TestCase):
         answer = {"state": "ok", "login": "me", "forks": [{"slug": SLUG, "parent": "them/app", "archived": False}]}
         with mock.patch.object(sync, "Job", Job), mock.patch.object(sync.github, "fork_list", lambda _: answer), \
                 mock.patch.object(sync, "update_copies", lambda *a: []), mock.patch.object(sync, "Report", mock.MagicMock()), \
-                mock.patch.object(sync.review, "sweep", lambda: None), mock.patch.object(watch, "keep") as keep:
-            sync.run_forks([SLUG], False, self.said.append)
+                mock.patch.object(sync.review, "sweep", lambda: None), mock.patch.object(watch, "keep") as keep, \
+                mock.patch.object(sync.review, "load", lambda slug: {"phase": "clean"}), \
+                mock.patch.object(sync.review, "advance", lambda *a, **kw: self.waits.append(kw.get("wait", 0))):
+            sync.run_forks([SLUG], False, self.said.append, **kw)
         return keep
 
     def test_a_fork_run_that_couldnt_read_its_prs_leaves_the_watcher_be(self):
+        self.waits = []
         self.assertFalse(self.run_fork(False, None).called)
         self.assertEqual(self.run_fork(True, 5).call_args.args[:3], ("fork", SLUG, 5))
         self.assertEqual(self.run_fork(True, None).call_args.args[:3], ("fork", SLUG, None))
@@ -267,6 +271,21 @@ class Watch(unittest.TestCase):
         with mock.patch.object(entry.review, "advance", lambda *a, **kw: clean), mock.patch.object(entry.config, "anything_on", lambda: True):
             self.assertEqual(entry.step(SLUG), 0)
         self.assertEqual([unit for _, unit, _ in self.started], [watch.name("fork", SLUG, 5)])
+
+    def test_a_fork_wake_waits_for_the_review_step_that_holds_the_loop(self):
+        self.waits = []
+        self.run_fork(True, 5)
+        self.run_fork(True, 5, wait=600)
+        self.assertEqual(self.waits, [0, 600])  # the hourly run doesn't wait; a wake does, or a moved head goes unreviewed
+        from support import load_entry
+
+        entry, runs = load_entry(), []
+        with mock.patch.object(entry.watch, "listen", lambda kind, slug, number, wake, say: wake()), \
+                mock.patch.object(entry.config, "enabled_slugs", lambda: [SLUG]), \
+                mock.patch.object(entry.schedule, "run_lock", lambda wait: contextlib.nullcontext(True)), \
+                mock.patch.object(entry, "tend", lambda *a, **kw: runs.append((a, kw))):
+            entry.watch_pr("fork", SLUG, 5)
+        self.assertEqual(runs, [((False, SLUG, False), {"wait": entry.review.WAKE_WAIT})])
 
 
 if __name__ == "__main__":
