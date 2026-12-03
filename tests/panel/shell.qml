@@ -41,8 +41,15 @@ ShellRoot {
       const running = Object.assign({}, checked, {behind: 0, needsYou: [], check: Object.assign({}, checked.check, {state: "running"})})
       expect([Model.checkText(passed), Model.checkLog(passed), Model.checkText(running), Model.checkLog(running)], ["", "", "", ""],
         "a passed or running check has no row of its own")
-      expect([Model.statusText(running, 0), Model.statusText(passed, 0)], ["up to date with upstream · checking 0123456 · not run yet", ""],
-        "a running check is a word in the fork's status line")
+      expect([Model.statusText(running), Model.statusText(passed)], ["Up to date · checking 0123456", ""],
+        "a running check stays on the fork's status line without a run label")
+      const behind = {enabled: true, behind: 64, needsYou: [], lastRun: {at: "2026-12-01T10:00:00Z"}}
+      expect([Model.statusText(behind), Model.statusText({behind: 0})], ["64 commits behind upstream", "Up to date"],
+        "known counts show the distance from upstream, not when maintenance ran")
+      const unknown = {enabled: true, behind: null, needsYou: []}
+      const unknownPr = Object.assign({}, unknown, {pr: {number: 7, checks: "unknown"}})
+      expect([Model.statusText(unknown), Model.statusText(unknownPr)], ["", "#7 checks unknown"],
+        "an unknown count is not zero and does not hide PR checks")
       expect(Model.changeAnswer(0, JSON.stringify({ settings: settings }), ""),
         { failed: false, note: "", settings: settings }, "A successful toggle keeps the settings without a save notice")
       const ended = {enabled: true, lastLog: "/state/agents/me-app.reviewer-2.log"}  // its loop is over, the log kept
@@ -604,7 +611,7 @@ ShellRoot {
     function note(extra) {
       return Model.localCopyNote(fork, "/home/me", {"owner/copies": {copies: copies.concat(extra)}})
     }
-    expect(Model.statusText(fork, 0), "134 commits behind upstream", "explicitly label upstream lag")
+    expect(Model.statusText(fork), "134 commits behind upstream", "explicitly label upstream lag")
     expect(note([]), {summary: "", rows: []}, "local copy successes stay hidden")
     expect(note([{path: "/home/me/dirty", state: "left-alone", reason: "uncommitted changes"},
       {path: "/home/me/plugin", kind: "plugin", state: "failed", reason: "fetch failed"},
