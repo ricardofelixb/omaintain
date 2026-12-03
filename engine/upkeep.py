@@ -46,6 +46,7 @@ MAINTAIN = (
     "worth changing, change nothing."
 )
 PASSES = {"simplify": MAINTAIN}
+INSTALLED = ("node_modules", ".venv", "venv", "__pycache__", ".pnpm-store", ".bundle", "vendor/bundle")  # dependency folders
 MAX_LAUNCHES = 20  # agent starts of a run, every reviewer and fixer included, before it needs the user; no setting
 ACTIVE = ("implementing", "reviewing", "fixing", "fixing-ci")  # the phases in which an agent runs or is to start
 LIVE = ACTIVE + ("checks",)  # the phases of a loop that is going on: the PR waits for its checks in the last
@@ -389,8 +390,11 @@ def clone(slug: str, branch: str) -> Tuple[str, str, str, List[str]]:
     must(path, "config", "--local", "commit.gpgsign", "false")
     try:
         shutil.copyfile(os.path.join(path, ".git", "config"), trusted_config(slug))
+        os.makedirs(os.path.join(path, ".git", "info"), exist_ok=True)
+        with open(os.path.join(path, ".git", "info", "exclude"), "a") as f:  # what an install leaves stays out of commits
+            f.write("".join(f"{name}/\n" for name in INSTALLED))
     except OSError as error:
-        raise agents.Error(f"can't keep the clone's git config: {error}") from None
+        raise agents.Error(f"can't set up the clone's git config: {error}") from None
     names = folders(must(path, "ls-tree", "-r", "--name-only", "-z", "HEAD", raw=True).split("\0"))
     return branch, default, base, names
 
@@ -963,7 +967,7 @@ def advance(
         if state.get("run") and "code" in seen:  # the run's end and its verdict, in the log
             agents.note(log, f"[engine] {state['phase']}: the agent exited with code {seen['code']}")
             if state["phase"] == "reviewing":
-                kind, found = review.verdict(seen["verdict"])
+                kind, found = review.verdict(seen["verdict"], None)
                 agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else ""))
         was = state.get("unread")
         after, actions = step(state, {**seen, "merge": merging}, at)

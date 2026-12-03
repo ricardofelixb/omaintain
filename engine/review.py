@@ -62,13 +62,14 @@ def begin(claim: str, facts: Dict[str, Any]) -> Dict[str, Any]:
     }  # fmt: skip
 
 
-def verdict(text: Optional[str]) -> Tuple[Optional[str], str]:
-    """("clean" | "findings" | None, the findings): the first line that is a verdict, and the rest of the file."""
+def verdict(text: Optional[str], limit: Optional[int] = FINDINGS_MAX) -> Tuple[Optional[str], str]:
+    """("clean" | "findings" | None, the findings): the first line that is a verdict, and the rest of the file, cut at
+    `limit` (None for the whole, as the log keeps it)."""
     lines = (text or "").splitlines()
     for index, line in enumerate(lines):
         match = VERDICT.match(line)
         if match:
-            return match.group(1).lower(), "\n".join(lines[index + 1 :]).strip()[:FINDINGS_MAX]
+            return match.group(1).lower(), "\n".join(lines[index + 1 :]).strip()[:limit]
     return None, ""
 
 
@@ -723,7 +724,7 @@ def advance(
         if seen["done"] and state.get("run") and not state.get("waiting"):
             agents.note(log, f"[engine] {state['run'].get('role')} round {state['round']} exited with code {seen['code']}")
             if state["run"].get("role") == "reviewer":  # a reviewer may leave its verdict in its file alone
-                kind, found = verdict(seen.get("verdict"))
+                kind, found = verdict(seen.get("verdict"), None)
                 agents.note(log, f"[engine] reviewer round {state['round']} verdict: {kind}" + (f"\n{found}" if found else ""))
         next_state, actions = step(state, seen, clock())
         starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
