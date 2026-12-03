@@ -790,7 +790,7 @@ class ReviewClaim(ClaimCase):
             code = load_entry().main(["--here", action, "me/app"])
         return code, out.getvalue()
 
-    def test_retry_replaces_the_draft_and_restarts_at_round_one_with_current_selection(self):
+    def test_retry_restarts_at_round_one_on_the_same_draft_with_current_selection(self):
         self.reviewing()
         self.verdict("VERDICT: findings\n1. README lost the banner\n")
         self.assertEqual(self.run_forks(), [])
@@ -802,8 +802,9 @@ class ReviewClaim(ClaimCase):
             code, out = self.loop_action("retry")
         self.assertEqual(code, 0, out)
         loop = self.loop()
-        self.assertEqual((loop["phase"], loop["round"], loop["findings"], loop["facts"]["pr"]), ("resolving", 1, "", 2))
-        self.assertEqual([(p["number"], p["draft"]) for p in self.gh.prs], [(2, True)])
+        self.assertEqual((loop["phase"], loop["round"], loop["findings"], loop["facts"]["pr"]), ("resolving", 1, "", 1))
+        self.assertEqual([(p["number"], p["draft"]) for p in self.gh.prs], [(1, True)])  # its claim is still the branch's
+        self.assertEqual((len(self.creates()), [c for c in self.gh.calls if c[:2] == ("pr", "close")]), (1, []))
         self.assertIn("codex", self.spawned[-1][0][0][-1])
         self.assertIn("gpt-6.2-sol", self.spawned[-1][0][0][-1])
         self.assertEqual(self.report()["forks"]["me/app"]["warnings"], [])
