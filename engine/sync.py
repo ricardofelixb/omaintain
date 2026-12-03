@@ -37,7 +37,7 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, checks, ci, config, copies, github, review, runner, schedule, seen, tags, watch
+from engine import agents, changelog, checks, ci, config, copies, github, review, runner, schedule, seen, tags, watch
 from engine.ci import GRACE, Failed, Run  # noqa: F401  (GRACE: the fork tests read sync.GRACE)
 
 REPORT_VERSION = 1
@@ -470,6 +470,7 @@ class Job:
             log = review.run_files(slug, "resolver", 1)[0]
         with review.lock(slug, review.WAKE_WAIT if reviewed else 0):  # its exit wake reads the loop once saved
             try:
+                agents.remove(agents.changelog_path(slug))  # an earlier claim's, of other news
                 where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
                 facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
                 agents.private(prompt_path)
@@ -684,12 +685,23 @@ class Job:
                 code, out = github.gh(self.fork.slug, *args, "--admin")
             if code == 0:
                 review.end(self.fork.slug)
-                return self.log(f"merged PR #{number}")
+                self.log(f"merged PR #{number}")
+                return self.changelog(pr)
             still = [open_pr for open_pr in self.prs() if open_pr.number == number]  # else merged by another machine
             if still and still[0].head != pr.head:
                 self.log(f"sync PR #{number} moved on while its checks were read; the next run reads the new ones")
             elif still:
                 raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
+
+    def changelog(self, pr: PR) -> None:
+        """What the merged PR brought in from upstream, for the fork's page; it never fails the sync."""
+        try:
+            base, upstream = f"origin/{self.base}", f"upstream/{self.theirs}" if self.theirs else ""
+            messages = changelog.commits(self.git, base, pr.head, upstream)
+            agent_pr = self.claimed_since(pr.head) is not None
+            self.log(changelog.landed(self.fork.slug, self.fork.parent, pr.number, pr.url, messages, agent_pr, spawn))
+        except Exception as error:  # noqa: BLE001 - whatever goes wrong, the merge stands
+            self.log(f"no changelog for PR #{pr.number}: {error}")
 
     def current(self, pr: PR) -> bool:
         """Whether the PR's head has the default branch's newest commits, as GitHub has them now: the fork's own

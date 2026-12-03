@@ -31,7 +31,12 @@ class ChecksCase(SettingsCase):
             self.children.append(subprocess.Popen(*args, **kwargs))
             return self.children[-1]
 
-        for patch in (mock.patch.object(sync, "spawn", spawn), mock.patch.dict(os.environ, {"SHELL": "/bin/sh"})):
+        patches = (
+            mock.patch.object(sync, "spawn", spawn),
+            mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}),
+            mock.patch.object(agents, "installed", lambda: []),  # no agent on this machine runs after a merge
+        )
+        for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
         self.addCleanup(self.finish)
