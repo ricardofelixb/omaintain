@@ -814,6 +814,13 @@ class ReviewClaim(ClaimCase):
         self.assertTrue(self.run_forks())
         self.assertEqual(self.loop()["phase"], "needs-you")
 
+    def test_a_loop_waiting_for_the_owner_is_no_failed_run(self):
+        self.stop_without_push()
+        out = io.StringIO()
+        with mock.patch.object(schedule, "systemctl", return_value=(0, "")), redirect_stdout(out):
+            self.assertEqual(load_entry().main(["--here", "run"]), 0)  # systemd marks no hourly run failed
+        self.assertIn("WARN me/app: the review of the agent's merge needs you", out.getvalue())  # it still says so
+
     def test_dismiss_clears_the_warning_and_waits_for_upstream_to_move(self):
         self.stop_without_push()
         entry = github.fork_list(())["forks"][0]
