@@ -59,6 +59,16 @@ class Step(unittest.TestCase):
         state, actions = upkeep.step(reviewing(findings=MORE), verdict(f"VERDICT: findings\n{FINDING}\n"), LATER)
         self.assertEqual((state["phase"], actions, state["findings"]), ("fixing", [{"do": "fix"}], FINDING))
 
+    def test_findings_again_on_the_head_that_had_them_need_you_at_once_and_on_a_new_head_go_on(self):
+        held = reviewing(launches=4, findings=FINDING, findings_on=HEAD)  # the fixer left the head as it was
+        state, actions = upkeep.step(held, verdict(f"VERDICT: findings\n{FINDING}\n2. engine/b.py: x\n"), LATER)
+        self.assertEqual((state["phase"], actions, state["reason"]), ("needs-you", [], "the agent and the reviewer disagree on 2 findings"))
+        self.assertEqual(state["findings"], f"{FINDING}\n2. engine/b.py: x")
+        state, actions = upkeep.step(reviewing(launches=4, findings_on="d" * 40), verdict(f"VERDICT: findings\n{FINDING}"), LATER)
+        self.assertEqual((state["phase"], actions, state["findings_on"]), ("fixing", [{"do": "fix"}], HEAD))
+        state, actions = upkeep.step(held, verdict("VERDICT: clean"), LATER)  # the summary settled it
+        self.assertEqual(state["phase"], "draft")
+
     def test_the_findings_are_capped(self):
         state, _ = upkeep.step(reviewing(), verdict("VERDICT: findings\n" + "x" * 20000), LATER)
         self.assertEqual(len(state["findings"]), review.FINDINGS_MAX)
@@ -311,7 +321,12 @@ class Loop(Remote):
         self.assertIn("Finding 1 is wrong", self.prompt())
         self.assertIn(FINDING, self.prompt())  # what it answers
         self.review_ends(f"VERDICT: findings\n{FINDING}\n")
-        self.assertEqual(self.advance()["phase"], "fixing")  # findings again after a fix that changed nothing
+        state = self.advance()  # findings again on the head the fix left as it was: no more rounds
+        self.assertEqual((state["phase"], state["reason"], state["launches"]), ("needs-you", "the agent and the reviewer disagree on 1 finding", 4))
+        self.assertEqual((state["findings"], len(self.starts), self.gh_calls, self.remote_branches()), (FINDING, 3, [], ["main"]))
+        self.assertIn(f"verdict: findings\n{FINDING}", Path(state["log"]).read_text())
+        self.assertTrue(os.path.isdir(upkeep.clone_path(SLUG)))
+        self.assertEqual(self.advance(), state)  # nothing more happens
 
     def test_a_reviewer_with_no_verdict_is_run_again_and_the_run_goes_on(self):
         self.start()
