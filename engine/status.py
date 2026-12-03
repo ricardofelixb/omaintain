@@ -99,9 +99,9 @@ def observe(slug: str, sha: str) -> datetime.datetime:
 
 
 def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
-    """The open sync PR with the state of its checks (passed, or ready when passed with the merge setting off,
-    failed, pending, none without any that count, or unknown when GitHub can't say); None when there is none or the
-    list can't be read. An agent's PR, one with a claim among its commits, is judged by the agent's rules."""
+    """The open sync PR with its head commit and the state of its checks (passed, or ready when passed with the merge
+    setting off, failed, pending, none without any that count, or unknown when GitHub can't say); None when there is none
+    or the list can't be read. An agent's PR, one with a claim among its commits, is judged by the agent's rules."""
     try:
         prs = job.prs()
     except sync.Failed:
@@ -119,11 +119,11 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
         # empty runs too: the grace period of a new push is judge's to give
         state, failed = job.checks(pr.head) if local else job.judge(pr.head, runs, agent)
     except sync.Failed:
-        return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": "unknown", "failed": []}
+        return {"number": pr.number, "url": pr.url, "draft": pr.draft, "head": pr.head, "checks": "unknown", "failed": []}
     shown = "none" if state == "missing" or (state == "passed" and not runs and not local) else state
     if shown == "passed" and not job.settings["merge"]:
         shown = "ready"  # passed, and the user's to merge
-    return {"number": pr.number, "url": pr.url, "draft": pr.draft, "checks": shown, "failed": failed}
+    return {"number": pr.number, "url": pr.url, "draft": pr.draft, "head": pr.head, "checks": shown, "failed": failed}
 
 
 def last_run(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:

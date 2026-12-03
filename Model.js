@@ -206,16 +206,18 @@ function checkLog(fork) {
   return checkText(fork) === "" ? "" : plainPath(String(fork.check.log || ""))
 }
 
-// A failed local check the sync PR's needs already say ("checks failed: local checks"): the needs line has it and its
-// log, unless that line opens a stopped agent's log, when the check keeps its own row.
+// A failed local check of the sync PR's head, which its needs already say ("checks failed: local checks"): the needs
+// line has it. A check of another commit, as a tag's on the default branch, keeps its own row.
 function checkNeeded(fork) {
-  return checkText(fork) !== "" && agentLog(fork) === ""
+  return checkText(fork) !== "" && !!fork.pr && fork.pr.head === fork.check.sha
     && (fork.needsYou || []).some(function(need) { return need.kind === "checks-failed" })
 }
 
-// The log the needs line opens: the stopped agent's, else the failed local check's.
-function needsLog(fork) {
-  return agentLog(fork) || (checkNeeded(fork) ? checkLog(fork) : "")
+// The logs the needs line opens: one as its Log, the stopped agent's or the PR check's; with both, the check's as
+// its Check log.
+function needsLogs(fork) {
+  var agent = agentLog(fork), check = checkNeeded(fork) ? checkLog(fork) : ""
+  return agent && check ? { log: agent, checkLog: check } : { log: agent || check, checkLog: "" }
 }
 
 function stoppedReview(fork) {

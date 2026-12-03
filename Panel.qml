@@ -56,7 +56,7 @@ Panel {
       readonly property bool expanded: fork.enabled && root.expandedSlug === modelData
       readonly property string pendingReview: forks.reviewActionFor(modelData)
       readonly property string needs: Model.needsText(fork)  // what the fork needs the user for, its row's own line
-      readonly property string log: Model.needsLog(fork)
+      readonly property var logs: Model.needsLogs(fork)  // what the needs line's Log and Check log open
       readonly property bool agentShown: needs === "" || !Model.agentStopped(fork)  // a stopped agent is in the needs
       width: front.width
       spacing: Style.space(2)
@@ -117,7 +117,8 @@ Panel {
 
               RowActions {
                 visible: forkRow.needs !== ""
-                log: forkRow.log
+                log: forkRow.logs.log
+                checkLog: forkRow.logs.checkLog
                 prUrl: forkRow.fork.pr ? Model.safeUrl(forkRow.fork.pr.url) : ""
                 reviewSlug: Model.stoppedReview(forkRow.fork) ? forkRow.modelData : ""
               }
@@ -161,12 +162,12 @@ Panel {
         }
 
         Button {
-          visible: forkRow.log !== "" && forkRow.needs === ""  // else Log is on the row's line
+          visible: forkRow.logs.log !== "" && forkRow.needs === ""  // else Log is on the row's line
           text: "Open log"
           foreground: root.foreground
           fontFamily: root.fontFamily
           fontSize: Style.font.caption
-          onClicked: forks.openLog(forkRow.log)
+          onClicked: forks.openLog(forkRow.logs.log)
         }
 
         Button {
@@ -781,11 +782,12 @@ Panel {
     wrapMode: Text.WordWrap
   }
 
-  // A row's actions at the end of its line, as small as the line: its run's log, its PR, a stopped review's retry and
-  // dismissal. Each shows only with what it acts on.
+  // A row's actions at the end of its line, as small as the line: its run's log, its PR check's, its PR, a stopped
+  // review's retry and dismissal. Each shows only with what it acts on.
   component RowActions: RowLayout {
     id: actions
     property string log: ""
+    property string checkLog: ""  // the sync PR's failed local check's, when Log is a stopped agent's
     property string prUrl: ""
     property string reviewSlug: ""  // a fork whose review loop stopped
     spacing: Style.space(8)
@@ -797,6 +799,15 @@ Panel {
       fontFamily: root.fontFamily
       fontSize: Style.font.caption
       onClicked: forks.openLog(actions.log)
+    }
+
+    Button {
+      visible: actions.checkLog !== ""
+      text: "Check log"
+      foreground: root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      onClicked: forks.openLog(actions.checkLog)
     }
 
     Button {
