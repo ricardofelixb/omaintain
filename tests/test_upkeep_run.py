@@ -178,6 +178,12 @@ class Step(unittest.TestCase):
         again, actions = upkeep.step(stopped, {"done": True}, self.LATER + datetime.timedelta(hours=1))
         self.assertEqual((again["phase"], [a["do"] for a in actions]), ("implementing", ["implement"]))
 
+    def test_a_usage_limit_without_a_reset_time_retries_on_first_sighting_if_the_wake_was_lost(self):
+        ended = self.LATER
+        said = seen(code=1, log="Claude AI usage limit reached|1764738600\n", ended=ended.timestamp())
+        again, actions = upkeep.step(implementing(), said, ended + datetime.timedelta(hours=1))
+        self.assertEqual((again["phase"], [a["do"] for a in actions]), ("implementing", ["implement"]))
+
     def test_an_agent_with_no_exit_code_counts_as_crashed(self):
         state, actions = upkeep.step(implementing(), seen(code=None), self.LATER)
         self.assertEqual((state["phase"], actions), ("needs-you", []))

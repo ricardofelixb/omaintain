@@ -198,6 +198,12 @@ class Step(unittest.TestCase):
         self.assertEqual((again["phase"], again["reviewed"], todo(actions)), ("reviewing", PUSH1, ["start-reviewer"]))
         self.assertEqual(again["launches"], 2)
 
+    def test_a_usage_limit_without_a_reset_time_retries_on_first_sighting_if_the_wake_was_lost(self):
+        ended = T0 + HOUR
+        said = {**seen(code=1, log="Claude AI usage limit reached|1764738600\n"), "ended": ended}
+        again, actions = review.step(self.claimed(), said, ended + HOUR)
+        self.assertEqual((again["phase"], again["launches"], todo(actions)), ("resolving", 2, ["start-resolver"]))
+
     def answered(self):
         """A loop in round 2: the reviewer had findings on the first push."""
         state = self.resolved(self.claimed(), PUSH1)
