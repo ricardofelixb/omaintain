@@ -3,6 +3,7 @@ resolver until the review is clean, the resolver's 20 starts run out, or somethi
 the state machine, pure; `advance` gathers what it needs, under a lock per fork, and does what it says."""
 
 import contextlib
+import datetime
 import fcntl
 import json
 import os
@@ -49,6 +50,7 @@ REASONS = {
     "no-verdict": "the reviewer gave no verdict",
     "blocked": BLOCKED_REASON,
     "failed": "the agent failed or never started",
+    "quota": "the agent hit its usage limit",  # its detail, the harness's own words, says it all
     "no-push": "the agent stopped without pushing",  # a loop from when a run that ended well could stop it
     "overrun": "an agent ran over 6 hours",
     "moved": "the branch moved during the review",
@@ -86,6 +88,8 @@ def words(state: Dict[str, Any]) -> str:
     """Why the fork needs the user, in words."""
     reason = state.get("reason", "")
     said = disagree(state.get("findings", "")) if reason == "disagree" else REASONS.get(reason, "the review needs you")
+    if reason == "quota" and state.get("detail"):
+        return state["detail"]
     return f"{said}: {state['detail']}" if state.get("detail") else said
 
 
@@ -184,6 +188,17 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         state.update(launches=launched + 1, run=run("resolver", now))
         return state, [{"do": "start-resolver"}]
 
+    if phase == "needs-you" and state.get("reason") == "quota" and now >= state.get("retry", now):
+        state.pop("retry", None)  # the usage limit reset: the run it stopped starts again, without the owner's Retry
+        if (state.get("run") or {}).get("role") != "reviewer":
+            state["phase"] = "resolving"
+            state, actions = resolver()
+            return state, [{**action, "reset": True} if action["do"] == "start-resolver" else action for action in actions]
+        launched = state.get("launches", state["round"])
+        if launched >= LAUNCHES:
+            return needs_you("limit")
+        state.update(phase="reviewing", launches=launched + 1, run=run("reviewer", now))
+        return state, [{"do": "start-reviewer"}]
     if phase == "claimed":
         state.update(phase="resolving", round=1, base=state["claim"], launches=1, run=run("resolver", now))
         return state, [{"do": "start-resolver"}]
@@ -202,6 +217,12 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         if now - started < CLAIM_WAIT:
             return state, [{"do": "none"}]
         return needs_you("overrun" if phase == "resolving" else "no-verdict")
+    limit = agents.quota(seen.get("log") or "") if seen.get("code") != 0 else ""
+    if limit:  # retried on the first step past the reset; the next one when the harness doesn't say when
+        reset = agents.resets(seen["log"], datetime.datetime.fromtimestamp(now, datetime.timezone.utc))
+        stopped = needs_you("quota", limit)
+        state["retry"] = reset.timestamp() if reset else now + 60  # the next hourly run
+        return stopped
     head = seen.get("head")
     if not head:  # GitHub can't say: the next step looks again
         return state, [{"do": "none"}]
@@ -645,8 +666,9 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     verdict_text = read_verdict(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" and done else None
     reply = read(reply_file(slug)) if state["phase"] == "resolving" and done else None
     audit = read(audit_file(slug)) if state["phase"] == "resolving" and done else None
+    said = tail(run_.get("log", ""), begins=run_.get("from", 0)) if done and code != 0 else ""  # for a usage limit
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text,
-            "reply": reply, "audit": audit}  # fmt: skip
+            "reply": reply, "audit": audit, "log": said}  # fmt: skip
 
 
 def open_prs(slug: str) -> Optional[Dict[int, bool]]:
@@ -687,6 +709,7 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
         if action["do"] == "start-resolver":
             said = ("no push and no reply, the resolver again" if state.get("again") else "no self-audit, the resolver again"
                     if state.get("unaudited") else "findings, back to the resolver")  # fmt: skip
+            said = "the usage limit reset, the resolver again" if action.get("reset") else said
             say(f"{slug}: review: {said} (round {state['round']})")
             try:
                 state["run"] = start_resolver(slug, state, spawn)
@@ -763,7 +786,8 @@ def advance(
             agents.remove(agents.tmp_dir(slug))  # the run that ended leaves no scratch files
         log = run_files(slug, "", 0)[0]
         say = told(log, say)
-        if seen["done"] and state.get("run") and not state.get("waiting"):
+        if seen["done"] and state.get("run") and not state.get("waiting") and not state["run"].get("noted"):
+            state["run"]["noted"] = True  # once: a loop that waits for the user sees the same run every hour
             agents.note(log, f"[engine] {state['run'].get('role')} round {state['round']} exited with code {seen['code']}")
             if state["run"].get("role") == "reviewer":  # a reviewer may leave its verdict in its file alone
                 agents.note(log, f"[engine] reviewer round {state['round']} verdict file:\n{seen.get('verdict') or '(none)'}")
