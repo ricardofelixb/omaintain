@@ -258,8 +258,10 @@ def resets(log: str, now: datetime.datetime) -> Optional[datetime.datetime]:
     if not clock or (clock["month"] or "")[:3].lower() not in MONTHS + ("",):
         return None
     zone: Any = now.astimezone().tzinfo
-    with contextlib.suppress(Exception):
+    try:
         zone = zoneinfo.ZoneInfo(words["tz"]) if words.get("tz") else zone
+    except (ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
+        return None  # a zone it can't read ("PST"): no guess, the next hourly run tries
     hour = int(clock["hour"]) % 12 + (12 if (clock["half"] or "").lower() == "pm" else 0) if clock["half"] else int(clock["hour"])
     local = now.astimezone(zone)
     try:
