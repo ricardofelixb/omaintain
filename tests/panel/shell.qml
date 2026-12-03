@@ -22,6 +22,12 @@ ShellRoot {
       expect([Model.checkText(Object.assign({}, checked, {localChecks: false})), Model.checkText(Object.assign({}, checked, {check: null})),
               Model.checkText(Object.assign({}, checked, {check: {sha: "0123456", state: "", log: ""}}))], ["", "", ""],
         "nothing shows with local checks off, before the first one, or for one that is to run again")
+      const needed = Object.assign({}, checked, {needsYou: [{kind: "checks-failed", text: "sync PR #1 checks failed: local checks"}]})
+      expect([Model.checkNeeded(needed), Model.needsLog(needed), Model.checkNeeded(checked), Model.needsLog(checked)],
+        [true, checked.check.log, false, ""], "a failed check the PR's needs already say is on the needs line, its log too")
+      const stoppedToo = Object.assign({}, needed, {agent: {working: false, log: "/state/agents/me-app.log"}})
+      expect([Model.checkNeeded(stoppedToo), Model.needsLog(stoppedToo)], [false, "/state/agents/me-app.log"],
+        "with a stopped agent the line opens the agent's log and the check keeps its own row")
       const timedOut = Object.assign({}, checked, {check: Object.assign({}, checked.check, {timedOut: true})})
       expect([Model.checkText(timedOut), Model.checkLog(timedOut)], ["local checks timed out on 0123456", checked.check.log],
         "a check that timed out says so and opens its log")
