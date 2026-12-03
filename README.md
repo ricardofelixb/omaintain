@@ -471,8 +471,9 @@ upkeep draft waits for you to merge or close it, a small user unit (`omaintain-w
 `gh event listen` on it and wakes that repo's step when its checks finish, its head moves or it is merged or closed;
 it reads the PR once as it attaches, and stops when the wait ends. It needs gh 2.106 or newer and github.com, and
 Event Streams is a GitHub preview your account has to be enabled for (sign-up: gh.io/event-streams-signup). Without
-any of these it says so once and a waiting PR is read on the hourly run, as before. A watcher that timed out or
-whose subscription expired after 24 hours is started again by the next hourly run.
+any of these it says so once and a waiting PR is read on the hourly run, as before. A watcher that timed out, whose
+subscription expired after 24 hours or that found the account's subscriptions all in use is started again by the next
+hourly run. A wait that ends leaves its subscription to expire on its own, as another tool may share it.
 
 ```sh
 omaintain schedule show --json   # {"installed", "active", "next", "version"}
