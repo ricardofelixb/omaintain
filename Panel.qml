@@ -341,7 +341,7 @@ Panel {
       readonly property var repo: Model.forkOf(forks.upkeepRepos, modelData)
       readonly property var run: repo.enabled && repo.run ? repo.run : null
       readonly property bool expanded: repo.enabled && root.expandedSlug === modelData
-      readonly property bool needsYou: !!run && run.phase === "needs-you"
+      readonly property bool needsYou: Model.upkeepNeedsYou(repo)
       readonly property string prUrl: !!run && !!run.pr ? Model.upkeepUrl(repo) : ""
       readonly property string logText: !!run ? String(run.log || "") : ""  // shown whatever its characters
       readonly property string logPath: Model.plainPath(logText)  // opened in an editor only when plain
@@ -395,7 +395,7 @@ Panel {
                 color: upkeepRow.needsYou ? root.urgent : root.dim  // a run that needs the user is the urgent one
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
+                elide: Model.upkeepActive(upkeepRow.repo) && !upkeepRow.needsYou ? Text.ElideMiddle : Text.ElideRight  // a long folder, not the phase
               }
 
               RowActions {

@@ -18,6 +18,11 @@ from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
 FAR = datetime.datetime(2031, 1, 5, tzinfo=UTC)  # long after any commit these tests make
+PLAN_403 = (  # gh's output, as of 2026-12, for the protection of a private repo on GitHub Free
+    '{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.",'
+    '"documentation_url":"https://docs.github.com/rest/branches/branch-protection#get-status-checks-protection","status":"403"}'
+    "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+)
 
 
 class Merge(SyncCase):
@@ -188,20 +193,36 @@ class Merge(SyncCase):
         self.gh.runs[head] = ["completed success CI", "completed failure test"]
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: test"])
 
+    def run_with_protection(self, answer):
+        """A run whose read of main's required checks gets `answer`, an exit code and gh's output."""
+        real = self.gh.__call__
+
+        def protection(slug, *args, **kw):
+            return answer if any(a.endswith("/protection/required_status_checks") for a in args) else real(slug, *args, **kw)
+
+        with mock.patch.object(github, "gh", protection):
+            return self.run_forks()
+
     def test_a_protection_read_that_fails_otherwise_is_a_warning_and_merges_nothing(self):
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI"]
-        real = self.gh.__call__
-
-        def broken(slug, *args, **kw):
-            if any(a.endswith("/protection/required_status_checks") for a in args):
-                return 1, "HTTP 500 server error"
-            return real(slug, *args, **kw)
-
-        with mock.patch.object(github, "gh", broken):
-            warnings = self.run_forks()
+        warnings = self.run_with_protection((1, "HTTP 500 server error"))
         self.assertEqual(len(warnings), 1)
         self.assertIn("required checks of main failed (exit 1): HTTP 500 server error", warnings[0])
+        self.assertEqual(self.merges(), [])
+
+    def test_a_private_fork_on_a_free_plan_has_no_protection_and_counts_every_check_run(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.run_with_protection((1, PLAN_403)), [])
+        self.assertEqual(self.merges(), [self.merge_call(head)])
+
+    def test_a_403_for_another_reason_is_still_a_warning(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = ["completed success CI"]
+        warnings = self.run_with_protection((1, "gh: Resource not accessible by personal access token (HTTP 403)"))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("required checks of main failed (exit 1)", warnings[0])
         self.assertEqual(self.merges(), [])
 
     def test_a_required_check_that_never_ran_is_a_warning_once_it_should_have(self):

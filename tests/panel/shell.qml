@@ -342,6 +342,8 @@ ShellRoot {
         return line({phase: phase, folder: "src"}, friday)
       }), ["working on src · implementing", "working on src · reviewing", "working on src · waiting for checks", "working on src · fixing",
            "working on src · fixing CI"], "a loop at work says its folder and phase")
+      expect(["checks", "fixing-ci"].map(function(phase) { return line({phase: phase, folder: "apps/web/public", pr: {number: 256}}, friday) }),
+        ["PR #256 · waiting for checks", "PR #256 · fixing CI"], "a loop with a PR leads with it, not the folder")
       expect(["draft", "merged", "closed"].map(function(phase) { return line({phase: phase, folder: "src", pr: {number: 12}}, friday) }),
         ["PR #12 · draft", "PR #12 · merged", "PR #12 · closed"], "a PR says its number and where it stands")
       expect(line({phase: "nothing", folder: "src/ui"}, friday), "nothing worth changing in src/ui", "a pass that changed nothing")
@@ -361,6 +363,9 @@ ShellRoot {
                      {slug: "me/off", enabled: false, run: {phase: "needs-you", reason: "old"}},
                      {slug: "me/ok", enabled: true, run: {phase: "draft", pr: {number: 2}}}]
       expect(Model.needsYouCount(repos), 1, "only a repo that is on and needs you counts")
+      const unread = {phase: "checks", folder: "src", pr: {number: 256}, reason: "PR #256: reading the required checks of main failed (exit 1)"}
+      expect([Model.upkeepNeedsYou({enabled: true, run: unread}), Model.needsYouCount([{slug: "me/web", enabled: true, run: unread}]), line(unread, friday)],
+        [true, 1, "PR #256: reading the required checks of main failed (exit 1)"], "a PR whose checks can't be read needs you, and says why")
       expect([Model.needsYouCount(undefined), Model.needsYouCount([])], [0, 0], "none before the first listing")
       expect([Model.upkeepSummary("ok", repos), Model.upkeepSummary("ok", []), Model.upkeepSummary("", [])],
         ["2 of 3 repos switched on · 1 needs you", "no repos on GitHub you can push to", "the repos you can push to on GitHub"],

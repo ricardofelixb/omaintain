@@ -97,12 +97,6 @@ def due(state: Optional[Dict[str, Any]], at_slot: datetime.datetime) -> bool:
         return True
 
 
-def brief(text: str, lines: int = 3) -> str:
-    """The last non-blank lines of a log or a command's output, on one line and without tokens."""
-    kept = [line.strip() for line in text.splitlines() if line.strip()][-lines:]
-    return github.redact(" | ".join(kept))[:500]
-
-
 def whole(out: str) -> str:
     """A failed command's output in full and without tokens, for the run's log: the reason keeps only its first words."""
     return github.redact(out.strip())
@@ -162,13 +156,15 @@ def ci_prompt(state: Dict[str, Any]) -> str:
 def settle(state: Dict[str, Any], seen: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The step of a PR waiting for its checks, from what the engine read of GitHub: the PR's state and head, the
     judgment of its checks with the failed names, their logs and run ids. Passed checks merge it, failed ones start the
-    CI agent unless it has made MAX_LAUNCHES starts. A read that failed leaves the phase for the next run to try again."""
+    CI agent unless it has made MAX_LAUNCHES starts. A read that failed stays for the next run to try again, its first words
+    the reason the panel shows until a read succeeds; the whole message goes to the run's log."""
     number = (state.get("pr") or {}).get("number")
     if seen.get("pushed"):
         state["pushed"] = seen["pushed"]
-    if seen.get("error"):
-        state["reason"] = seen["error"]
+    if seen.get("error"):  # unread: its whole message, logged when it is new
+        state.update(reason=f"PR #{number}: {first_words(seen['error'])}", unread=seen["error"])
         return state, []
+    state.pop("unread", None)
     found = (seen.get("pr") or {}).get("state")
     if found in ("MERGED", "CLOSED"):  # someone else's doing
         state.update(phase=found.lower(), reason="")
@@ -678,7 +674,7 @@ def pr_view(slug: str, number: int) -> Dict[str, str]:
     code, out = github.gh(slug, "pr", "view", str(number), "--json", "state,headRefOid", json_out=True)
     try:
         if code:
-            raise ValueError(brief(out))
+            raise ValueError(whole(out))
         found = json.loads(out)
         return {"state": str(found["state"]), "head": str(found["headRefOid"])}
     except (ValueError, KeyError, TypeError) as error:
@@ -693,7 +689,7 @@ def failures(slug: str, number: int, names: List[str]) -> Tuple[str, List[str]]:
     try:
         rows = json.JSONDecoder().raw_decode(out[out.index("[") :])[0]
     except ValueError:
-        raise agents.Error(f"gh pr checks failed (exit {code}): {brief(out)}") from None
+        raise agents.Error(f"gh pr checks failed (exit {code}): {whole(out)}") from None
     groups: Dict[str, List[str]] = {}
     for row in rows if isinstance(rows, list) else []:
         found = re.search(r"/runs/(\d+)", str(row.get("link") or "")) if isinstance(row, dict) else None
@@ -706,7 +702,7 @@ def failures(slug: str, number: int, names: List[str]) -> Tuple[str, List[str]]:
     for run_id, who in groups.items():
         code, out = github.gh(slug, "run", "view", run_id, "--log-failed", json_out=True)
         if code:
-            raise agents.Error(f"gh run view {run_id} failed (exit {code}): {brief(out)}")
+            raise agents.Error(f"gh run view {run_id} failed (exit {code}): {whole(out)}")
         parts.append(f"## {', '.join(who)} (run {run_id})\n\n{github.redact(out).strip()[-each:]}")
     return "\n\n".join(parts)[-review.FINDINGS_MAX :], list(groups)
 
@@ -732,7 +728,9 @@ def read_checks(slug: str, state: Dict[str, Any], at: datetime.datetime) -> Dict
             seen["ran"] = "its required checks didn't all run" if ci.required_checks(slug, base) else "no checks ran, though it has workflows"
         elif seen["checks"] == "failed":
             seen["log"], seen["runs"] = failures(slug, number, seen["failed"])  # type: ignore[arg-type]
-    except (agents.Error, ci.Failed, ValueError, KeyError) as error:
+    except ci.Failed as error:  # the reason's first words, then gh's whole answer
+        seen["error"] = github.redact(f"{first_words(str(error))}: {error.output.strip()}" if error.output else str(error))
+    except (agents.Error, ValueError, KeyError) as error:
         seen["error"] = github.redact(str(error))
     return seen
 
@@ -945,8 +943,9 @@ def advance(
             if state["phase"] == "reviewing":
                 kind, found = review.verdict(seen["verdict"])
                 agents.note(log, f"[engine] verdict: {kind}" + (f"\n{found}" if found else ""))
+        was = state.get("unread")
         after, actions = step(state, {**seen, "merge": merging}, at)
-        if seen.get("error") and after["phase"] == "needs-you":
+        if seen.get("error") and (after["phase"] == "needs-you" or after.get("unread") != was):  # a read failing alike, once
             agents.note(log, f"[engine] {seen['error']}")
         starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
         before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
@@ -955,6 +954,10 @@ def advance(
                 if "waiting for the agent" not in review.tail(log, 200):  # said once, not at each tick
                     agents.note(log, "[engine] waiting for the agent: the machine's one agent slot is taken")
                 say("upkeep: waiting for the agent")
+                if state["phase"] == "checks" and state.get("reason") and not after["reason"]:  # the read succeeded
+                    state = {key: value for key, value in state.items() if key != "unread"}
+                    state["reason"] = ""
+                    save(slug, state)
                 return state
             if before:
                 agents.note(log, f"[engine] {told(after)}")

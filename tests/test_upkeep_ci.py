@@ -11,7 +11,7 @@ import os
 import sys
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -24,6 +24,7 @@ from test_upkeep_run import SLUG, T0, Remote
 LATER = T0 + datetime.timedelta(minutes=30)
 LIMIT = "still going after 20 rounds"
 LOG = "FAIL test_a\nAssertionError: 1 != 2\n"
+REQUIRED_CHECKS = ci.required_checks  # the real read, which the Ci cases stub
 
 
 class Ci(Remote):
@@ -205,13 +206,13 @@ class Phase(Ci):
         state = self.tick()
         self.assertEqual((state["phase"], os.path.lexists(upkeep.clone_path(SLUG)), self.judged), ("draft", False, []))
 
-    def test_a_github_read_that_fails_waits_for_the_next_run_with_the_reason(self):
+    def test_a_github_read_that_fails_waits_for_the_next_run_with_a_short_reason(self):
         self.in_checks()
         with mock.patch.object(ci, "judge", side_effect=ci.Failed("reading the check runs of abc failed (exit 1): HTTP 502")):
             state = self.tick()
-        self.assertEqual(state["phase"], "checks")
-        self.assertIn("HTTP 502", state["reason"])
-        self.assertTrue(any(line.startswith("WARN ") and "HTTP 502" in line for line in self.said))
+        self.assertEqual((state["phase"], state["reason"]), ("checks", "PR #12: reading the check runs of abc failed (exit 1)"))
+        self.assertTrue(any(line.startswith("WARN ") and line.endswith("waits for its checks: PR #12: reading the check runs of abc failed (exit 1)") for line in self.said))
+        self.assertIn("HTTP 502", Path(state["log"]).read_text())  # the whole message is in the run's log
         self.assertEqual(self.tick()["reason"], "")
 
 
@@ -252,14 +253,15 @@ class Judging(Ci):
         self.clock -= datetime.timedelta(minutes=50)
         self.assertEqual((self.tick()["phase"], state["pushed"]["sha"]), ("checks", "e" * 40))
 
-    def test_a_github_read_of_the_failed_checks_that_fails_is_retried_not_taken_for_no_checks(self):
+    def test_a_github_read_of_the_failed_checks_that_fails_is_retried_with_a_short_reason(self):
         self.in_checks()
         self.verdict, self.failed = "failed", ["test"]
-        self.checks_answer = (1, "error connecting to api.github.com\n")
+        self.checks_answer = (1, "error connecting to api.github.com\nretrying\nretrying\ngave up\n")
         state = self.tick()
-        self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("checks", [], []))
-        self.assertIn("error connecting", state["reason"])
-        self.assertTrue(any(line.startswith("WARN ") and "error connecting" in line for line in self.said))
+        self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("checks", [], []))  # not taken for no checks
+        self.assertEqual(state["reason"], "PR #12: gh pr checks failed (exit 1)")
+        self.assertIn("error connecting", Path(state["log"]).read_text())  # the whole message is in the run's log
+        self.assertTrue(any(line.startswith("WARN ") and "PR #12: gh pr checks failed (exit 1)" in line for line in self.said))
         self.checks_answer = None
         self.assertEqual(self.tick()["phase"], "fixing-ci")
 
@@ -268,8 +270,46 @@ class Judging(Ci):
         self.verdict, self.failed = "failed", ["test"]
         with mock.patch.object(github, "gh", lambda slug, *args, json_out=False: (1, "boom") if args[:2] == ("run", "view") else self.gh(slug, *args, json_out=json_out)):
             state = self.tick()
-        self.assertEqual((state["phase"], self.starts), ("checks", []))
-        self.assertIn("boom", state["reason"])
+        self.assertEqual((state["phase"], state["reason"], self.starts), ("checks", "PR #12: gh run view 77 failed (exit 1)", []))
+        self.assertIn("boom", Path(state["log"]).read_text())
+
+    def test_a_required_checks_read_that_fails_merges_nothing_until_a_read_succeeds(self):
+        self.in_checks()
+        detail = "gh: Resource not accessible by personal access token (HTTP 403)"
+        with mock.patch.object(ci, "judge", mock.Mock(side_effect=ci.Failed(f"reading the required checks of main failed (exit 1): {detail}"))):
+            state = self.tick()
+        self.assertEqual((state["phase"], state["reason"]), ("checks", "PR #12: reading the required checks of main failed (exit 1)"))
+        self.assertEqual(self.calls("pr", "merge"), [])
+        self.assertIn(detail, Path(state["log"]).read_text())
+        self.verdict = "passed"
+        self.assertEqual((self.tick()["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
+
+    def test_a_read_that_succeeds_while_the_agent_slot_is_taken_clears_the_failed_ones_reason(self):
+        self.in_checks()
+        with mock.patch.object(ci, "judge", mock.Mock(side_effect=ci.Failed("reading the check runs of abc failed (exit 1)", "gh: Bad Gateway (HTTP 502)"))):
+            self.assertTrue(self.tick()["reason"])
+        self.verdict, self.failed = "failed", ["test"]
+        with mock.patch.object(review, "agent_slot", lambda slug: nullcontext(False)):
+            state = self.tick()
+        self.assertEqual((state["phase"], state["reason"], "unread" in state, self.starts), ("checks", "", False, []))
+        self.assertEqual(upkeep.load(SLUG), state)
+        self.assertEqual(self.tick()["phase"], "fixing-ci")  # the CI fix starts once the slot is free
+
+    def test_each_new_answer_of_a_failed_required_checks_read_is_logged_whole_once(self):
+        self.in_checks()
+        answer = [(1, '{"message":"Resource not accessible by integration","status":"403"}\ngh: Forbidden (HTTP 403)')]
+
+        def gh(slug, *args, json_out=False):
+            return answer[0] if any(a.endswith("/protection/required_status_checks") for a in args) else self.gh(slug, *args, json_out=json_out)
+
+        with mock.patch.object(ci, "judge", lambda slug, sha, *rest, base, **more: REQUIRED_CHECKS(slug, base)), mock.patch.object(github, "gh", gh):
+            state = self.tick()
+            self.assertIn("Resource not accessible by integration", Path(state["log"]).read_text())  # not only gh's last line
+            answer[0] = (1, "gh: Bad Gateway (HTTP 502)")
+            self.tick()
+            state = self.tick()
+        self.assertEqual((state["phase"], state["reason"]), ("checks", "PR #12: reading the required checks of main failed (exit 1)"))
+        self.assertEqual(Path(state["log"]).read_text().count("Bad Gateway (HTTP 502)"), 1)  # a new answer, though its reason is not
 
     def test_the_plain_status_shows_the_phase_the_pr_and_the_failed_checks_of_each_repo_with_a_run(self):
         self.in_fixing(("test", "lint"))
