@@ -1041,7 +1041,8 @@ WAITING = ("checks", "draft")  # a PR waits on its checks, or on its owner to me
 def watched(slug: str, state: Optional[Dict[str, Any]], say: Callable[[str], object]) -> None:
     """The watcher on the PR the repo waits on, if it is switched on and one does (see watch); else none."""
     waiting = state and state.get("phase") in WAITING and slug in config.upkeep_slugs()
-    watch.keep("upkeep", slug, ((state or {}).get("pr") or {}).get("number") if waiting else None, say)
+    number = ((state or {}).get("pr") or {}).get("number") if waiting else None
+    watch.keep("upkeep", slug, number, say, poll=bool(waiting) and (state or {}).get("phase") == "checks")  # merged once they pass
 
 
 def manage_stop(

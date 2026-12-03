@@ -991,7 +991,7 @@ def run_forks(
                     try:
                         job.tend()
                         if not dry and job.merged:  # a run that couldn't read its PRs leaves the watcher be
-                            watch.keep("fork", slug, job.waiting, tell)
+                            watch.keep("fork", slug, job.waiting, tell, poll=bool(job.waiting) and bool(job.settings["merge"]))
                     finally:
                         report.sync_result(job)
             except Exception as error:  # noqa: BLE001 -- one fork going wrong never stops the others or the run

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from typing import Callable, List, Optional, Tuple
 
 from engine import agents, config, github
@@ -31,6 +32,7 @@ EVENTS = (
 TIMEOUT = "23h"  # gh exits 8 then; a subscription lasts 24 hours
 LIMIT = 24 * 3600
 TIMED_OUT = 8
+POLL = 300  # seconds between a poller's reads of a PR whose checks the engine waits on to merge it
 FULL = "subscription limit exceeded"  # the account's subscriptions are all in use
 ATTACHED = ("Listening for events", "read the current state now")
 leaving = False  # set when the step a watcher woke ended its wait
@@ -42,9 +44,14 @@ def name(kind: str, slug: str, number: int) -> str:
     return f"{PREFIX}{kind}-{slug.replace('/', '.', 1)}-{number}.service"
 
 
+def poller(kind: str, slug: str, number: int) -> str:
+    """The unit that reads the PR every POLL seconds while the engine waits on its checks to merge it, events or none."""
+    return name(kind, slug, number).replace(".service", ".poll.service")
+
+
 def parse(unit: str) -> Optional[Tuple[str, str, int]]:
-    """(kind, slug, number) of a watcher's unit or mark."""
-    for tail in (".log", ".failed", ".service"):  # the last ones only: a repo's name may hold ".service"
+    """(kind, slug, number) of a watcher's or poller's unit or mark."""
+    for tail in (".log", ".failed", ".service", ".poll"):  # the last ones only: a repo's name may hold ".service"
         unit = unit[: -len(tail)] if unit.endswith(tail) else unit
     rest = unit[len(PREFIX) :] if unit.startswith(PREFIX) else ""
     kind, _, rest = rest.partition("-")
@@ -100,33 +107,55 @@ def usable() -> str:
     return ""
 
 
-def keep(kind: str, slug: str, number: Optional[int], say: Callable[[str], object]) -> None:
-    """The repo's watcher on its PR `number`, at most one, started if none runs; its other watchers stopped and their
-    files gone. None: no PR waits."""
+def keep(kind: str, slug: str, number: Optional[int], say: Callable[[str], object], poll: bool = False) -> None:
+    """The repo's watcher on its PR `number`, at most one, started if none runs, and with `poll` (its checks run and the
+    engine merges it once they pass) its poller; its other watchers stopped and their files gone. None: no PR waits."""
     wanted = name(kind, slug, number) if number else ""
+    polled = poller(kind, slug, number) if number and poll else ""
     live = units()  # none without a user session
     for unit in live:
-        if unit != wanted and (parse(unit) or ("",))[:2] == (kind, slug):
+        if unit not in (wanted, polled) and (parse(unit) or ("",))[:2] == (kind, slug):
             stop(unit)
     with contextlib.suppress(OSError):
         for left in os.listdir(folder()):
-            if (parse(left) or ("",))[:2] == (kind, slug) and not (wanted and left.startswith(wanted)):  # logs, marks
+            if (parse(left) or ("",))[:2] == (kind, slug) and not (wanted and parse(left) == (kind, slug, number)):  # logs, marks
                 os.remove(os.path.join(folder(), left))
-    if not wanted or wanted in live or os.path.exists(marked(wanted)):
-        return
-    if not (shutil.which("systemd-run") and agents.user_session()):
+    if not wanted or not (shutil.which("systemd-run") and agents.user_session()):
         return  # the hourly run reads the PR
+    if polled and polled not in live:
+        begin(polled, kind, slug, number, say, "--poll")
+    if wanted in live or os.path.exists(marked(wanted)):
+        return
     why = usable()
     if why:
         mark(wanted, why)
         say(f"{slug}: PR #{number} is read at each hourly run: {why}")
         return
-    cmd = shlex.join([sys.executable, agents.ENTRY, "--here", "watch", kind, slug, str(number)])
+    begin(wanted, kind, slug, number, say)
+
+
+def begin(unit: str, kind: str, slug: str, number: int, say: Callable[[str], object], *flags: str) -> None:
+    """The watcher, or with `--poll` the poller, `unit` of the PR started."""
+    cmd = shlex.join([sys.executable, agents.ENTRY, "--here", "watch", *flags, kind, slug, str(number)])
     try:
         os.makedirs(folder(), mode=0o700, exist_ok=True)
-        agents.start(cmd, folder(), os.path.join(folder(), f"{wanted}.log"), {**os.environ, OWN: wanted}, unit=wanted, contained=True, limit=LIMIT)
+        agents.start(cmd, folder(), os.path.join(folder(), f"{unit}.log"), {**os.environ, OWN: unit}, unit=unit, contained=True, limit=LIMIT)
     except (agents.Error, OSError) as error:
         say(f"{slug}: PR #{number} is read at each hourly run: its watcher didn't start: {error}")
+
+
+def poll(kind: str, slug: str, number: int, wake: Callable[[], object], say: Callable[[str], object]) -> str:
+    """Wake the step every POLL seconds until it ends the wait ("left"); LIMIT ends the unit."""
+    global own
+    own = os.environ.pop(OWN, "")
+    while True:
+        time.sleep(POLL)
+        try:
+            wake()
+        except Exception as error:  # noqa: BLE001 -- a step that failed leaves the next read to try again
+            say(f"WARN {slug}: PR #{number}: {type(error).__name__}: {error}")
+        if leaving:
+            return "left"
 
 
 def sweep() -> None:

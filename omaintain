@@ -140,6 +140,7 @@ def parser() -> argparse.ArgumentParser:
     tuning(reviewing)
     commands.add_parser("step", allow_abbrev=False, help="the next step of a fork's review loop").add_argument("slug")
     watching = commands.add_parser("watch", allow_abbrev=False, help="wake the step of a repo when the PR it waits on changes")
+    watching.add_argument("--poll", action="store_true", help="read the PR every few minutes instead of listening")
     watching.add_argument("kind", choices=("fork", "upkeep"))
     watching.add_argument("slug")
     watching.add_argument("number", type=int)
@@ -528,7 +529,7 @@ def upkeep_step(slug: str) -> int:
     return 0
 
 
-def watch_pr(kind: str, slug: str, number: int) -> int:
+def watch_pr(kind: str, slug: str, number: int, poll: bool = False) -> int:
     """`watch`: the unit that listens for the events of the PR a repo waits on and wakes the repo's step at each, and
     once attached; a fork's step is a run of that fork alone, after the run that may be going."""
     say = lambda line: print(github.redact(str(line)), flush=True)  # noqa: E731
@@ -543,7 +544,7 @@ def watch_pr(kind: str, slug: str, number: int) -> int:
             tend(False, slug, False, wait=review.WAKE_WAIT)
         return None
 
-    watch.listen(kind, slug, number, wake, say)
+    (watch.poll if poll else watch.listen)(kind, slug, number, wake, say)
     return 0
 
 
@@ -1025,7 +1026,7 @@ def main(argv: List[str]) -> int:
     if args.command == "step":
         return step(args.slug)
     if args.command == "watch":
-        return watch_pr(args.kind, args.slug, args.number)
+        return watch_pr(args.kind, args.slug, args.number, args.poll)
     if args.command == "skills":
         return manage_skills(args.action, args.json)
     if args.command == "instructions":
