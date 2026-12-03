@@ -53,7 +53,7 @@ LIVE = ACTIVE + ("checks",)  # the phases of a loop that is going on: the PR wai
 RELEASED = ("nothing", "draft", "merged", "closed", "dismissed")  # the phases in which a loop is over and its clone is let go
 LIMIT = f"still going after {MAX_LAUNCHES} rounds"
 FINDINGS = "\n\n# Review findings\n\n"
-BUG = re.compile(r"^\W*BUG:.*", re.IGNORECASE | re.MULTILINE)  # the summary's line that labels the change a bug fix
+BUG = re.compile(r"^\W*BUG:", re.IGNORECASE | re.MULTILINE)  # the summary's line that labels the change a bug fix
 TEST = re.compile(r"(^|/)(tests?|specs?|__tests__)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")  # a test file's path
 NOTES = {  # why the agent is sent back before the review, once each
     "audit": "Your last run ended without a self-audit. Audit your diff now (correctness, leftovers, scope, missing "
@@ -218,9 +218,10 @@ def unmet(state: Dict[str, Any], seen: Dict[str, Any]) -> str:
     return ""
 
 
-def new_bugs(state: Dict[str, Any], summary: str) -> List[str]:
-    """The summary's `BUG:` lines that the last review had not seen: the bug fixes of this round."""
-    return [line.strip() for line in BUG.findall(summary) if line.strip() not in (state.get("bugs") or [])]
+def new_bugs(state: Dict[str, Any], summary: str) -> int:
+    """How many more `BUG:` lines, one per bug fix, the summary has than at the last review: this round's bug fixes,
+    counted rather than matched so that a line said anew is no new fix."""
+    return max(0, len(BUG.findall(summary)) - state.get("bugs", 0))
 
 
 def tests_first(where: str, start: str) -> bool:
@@ -563,7 +564,7 @@ def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, star
     state["verdict"] = verdict_path
     head = state["reviewed"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
     summary = github.redact(review.read(named(slug, "summary.md")) or "")
-    state["bugs"] = [*(state.get("bugs") or []), *new_bugs(state, summary)]
+    state["bugs"] = state.get("bugs", 0) + new_bugs(state, summary)
     audit = github.redact(review.read(named(slug, "audit.md")) or "")
     start_agent(slug, state, at, start, "review", review_prompt(state, summary, head, audit), {"verdict": verdict_path, "sha": head})
 
