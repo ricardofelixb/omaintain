@@ -57,14 +57,15 @@ ShellRoot {
       const agent = {since: "2026-12-01T10:00:00Z", log: "/state/agents/me-app.log", working: true}
       expect([Model.agentLog({enabled: true, agent: agent}), Model.agentLog({enabled: true, agent: Object.assign({}, agent, {working: false})})],
         ["", agent.log], "an agent's log opens once it stopped before resolving")
-      expect(Model.settingsPlaceholder("agent", "vps", "this machine", "ok", false, 1, false, ""),
-        "Switching machines…", "Agent shows the machine change in flight")
-      expect(Model.settingsPlaceholder("review", "", "vps", "", true, 0, false, ""),
-        "Checking agents on vps…", "Review loads runner capabilities, not forks")
-      expect(Model.settingsPlaceholder("schedule", "", "vps", "", true, 0, false, ""),
-        "Reading your forks…", "Schedule keeps its fork loading message")
-      expect(Model.settingsPlaceholder("agent", "", "vps", "ok", false, 0, false, ""),
+      expect(Model.settingsPlaceholder("vps", "this machine", "ok", false, 1, false, ""),
+        "Switching machines…", "Forks settings show the machine change in flight")
+      expect(Model.settingsPlaceholder("", "vps", "", true, 0, false, ""),
+        "Reading your forks…", "Forks settings wait for the forks before the agents")
+      expect(Model.settingsPlaceholder("", "vps", "ok", false, 0, false, ""),
         "Switch a fork on first.", "An empty runner is not loading")
+      expect(Model.settingsPlaceholder("", "vps", "ok", false, 1, false, ""),
+        "Checking agents on vps…", "The agents are read after the forks")
+      expect(Model.settingsPlaceholder("", "vps", "ok", false, 1, true, ""), "", "Ready settings need no line")
       forks.agent = {chosen: {custom: "my-agent", model: "old"}, model: "old"}
       forks.setTuning(false, "--model", "sonnet")
       forks.setTuning(false, "--effort", "high")
