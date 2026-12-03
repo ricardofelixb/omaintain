@@ -46,7 +46,7 @@ def name(kind: str, slug: str, number: int) -> str:
 
 def poller(kind: str, slug: str, number: int) -> str:
     """The unit that reads the PR every POLL seconds while the engine waits on its checks to merge it, events or none."""
-    return name(kind, slug, number).replace(".service", ".poll.service")
+    return name(kind, slug, number).removesuffix(".service") + ".poll.service"
 
 
 def parse(unit: str) -> Optional[Tuple[str, str, int]]:
