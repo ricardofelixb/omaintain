@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import agents, config, review, schedule, sync
 from support import ROOT, load_entry
+from test_schedule import in_zone
 from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
@@ -782,6 +783,14 @@ class Quota(unittest.TestCase):
         }  # fmt: skip
         for log, when in logs.items():
             self.assertEqual(agents.resets(log, now), when, log)
+
+    def test_local_reset_uses_the_offset_on_the_reset_date(self):
+        in_zone(self, "America/New_York")
+        now = datetime.datetime(2026, 10, 31, 18, tzinfo=UTC)  # 2pm EDT
+        for clock, day in (("Nov 2, 1pm", 2), ("1pm", 1)):
+            with self.subTest(clock=clock):
+                log = f"[assistant] Weekly limit reached ∙ resets {clock}\n"
+                self.assertEqual(agents.resets(log, now), datetime.datetime(2026, 11, day, 18, tzinfo=UTC))  # 1pm EST
 
 
 if __name__ == "__main__":
