@@ -67,6 +67,11 @@ function settingsPlaceholder(choosing, runnerName, state, loading, enabledCount,
   return agentReady ? "" : "Checking agents on " + runnerName + "…"
 }
 
+// Whether a role's save is the reviewer's: `set-review ...` for the forks, `upkeep review ...` for upkeep.
+function reviewSave(command) {
+  return command[0] === "set-review" || (command[0] === "upkeep" && command[1] === "review")
+}
+
 // Upkeep's saves (`upkeep agent|review ...`) are named as the forks' ones (`set-agent|set-review ...`).
 function agentSaveLabel(command, forReview, field) {
   if (command[0] === "upkeep")

@@ -852,6 +852,7 @@ Panel {
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
       : (forks.agentSaving ? "" : forks.agentNote)
     readonly property bool roleFailed: forUpkeep ? forks.upkeepAgentFailed : forks.agentFailed
+    readonly property bool noteForReview: forUpkeep ? forks.upkeepAgentNoteForReview : forks.agentNoteForReview
     readonly property var agent: forUpkeep ? forks.upkeepAgent : forks.agent
     readonly property var reviewer: forUpkeep ? forks.upkeepReview : forks.review
 
@@ -868,6 +869,13 @@ Panel {
       if (which !== "upkeep") return
       forks.showUpkeep()
       forks.showUpkeepSettings()
+    }
+
+    // The agent's or the reviewer's line under its controls: its save in flight, else the last one's answer.
+    function roleLine(forReview) {
+      var saving = forks.agentSaveText(forReview, "", forUpkeep)
+      if (saving !== "") return { text: saving, failed: false }
+      return { text: noteForReview === forReview ? roleNote : "", failed: roleFailed }
     }
 
     function showMachines() {
@@ -1457,6 +1465,18 @@ Panel {
                 }
               }
 
+              Text {
+                textFormat: Text.PlainText
+                readonly property var line: view.roleLine(false)
+                visible: text !== ""
+                width: agentSection.width
+                text: line.text
+                color: line.failed ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
               SettingRow {
                 visible: !view.forUpkeep
                 owner: root
@@ -1534,20 +1554,18 @@ Panel {
                   }
                 }
               }
-            }
 
-            // The agent's and the reviewer's saves, in flight or answered.
-            Text {
-              textFormat: Text.PlainText
-              readonly property string saving: forks.agentSaveText(false, "", view.forUpkeep)
-                || forks.agentSaveText(true, "", view.forUpkeep)
-              visible: view.rolesReady && text !== ""
-              width: parent.width
-              text: saving || view.roleNote
-              color: saving === "" && view.roleFailed ? root.urgent : root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.WordWrap
+              Text {
+                textFormat: Text.PlainText
+                readonly property var line: view.roleLine(true)
+                visible: text !== ""
+                width: reviewerSide.width
+                text: line.text
+                color: line.failed ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
             }
 
             Column {

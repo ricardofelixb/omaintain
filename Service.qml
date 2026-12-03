@@ -42,6 +42,7 @@ Item {
     property bool upkeepScheduleFailed: false
     property string upkeepAgentNote: ""
     property bool upkeepAgentFailed: false
+    property bool upkeepAgentNoteForReview: false  // the note is the reviewer's, shown by its controls
     readonly property bool upkeepAgentSaving: (changing && changeTarget === "upkeep-agent" && changeRunner === runner)
         || changeQueue.some(function(c) { return c.target === "upkeep-agent" })
     property bool upkeepRolesWanted: false  // the upkeep settings were shown: its agent's models are listed too
@@ -64,6 +65,7 @@ Item {
     property var agent: null
     property string agentNote: ""
     property bool agentFailed: false
+    property bool agentNoteForReview: false  // the note is the reviewer's, shown by its controls
     readonly property bool agentSaving: (changing && changeTarget === "agent" && changeRunner === runner)
         || changeQueue.some(function(c) { return c.target === "agent" })
     // "Recommended fork conventions": the runner's switch, as its listings say, and this machine's harnesses with
@@ -538,8 +540,7 @@ Item {
                 review = Model.reviewAfterSave(answer.review, review, agent);
             if (typeof answer.conventions === "boolean")
                 conventions = answer.conventions;
-            agentNote = answer.note;
-            agentFailed = answer.failed;
+            roleNote(false, answer.note, answer.failed, Model.reviewSave(changeCommand));
         } else if (target === "upkeep") {
             upkeepNote = answer.note;
             upkeepFailed = answer.failed;
@@ -553,8 +554,7 @@ Item {
                 upkeep = Object.assign({}, upkeep, { schedule: Model.withQueuedSchedule(answer.upkeepSchedule, changeQueue) });
         } else if (target === "upkeep-agent") {
             upkeepEdits += 1;
-            upkeepAgentNote = answer.note;
-            upkeepAgentFailed = answer.failed;
+            roleNote(true, answer.note, answer.failed, Model.reviewSave(changeCommand));
             if (answer.agent && upkeep !== null)
                 upkeep = Object.assign({}, upkeep, { agent: answer.agent });
             if (answer.upkeepReview && upkeep !== null)
@@ -746,8 +746,9 @@ Item {
     function instructions(action, forReview, forUpkeep) {
         if (!ready || instructionsProcess.running)
             return ;
-        roleNote(!!forUpkeep, "", false);
+        roleNote(!!forUpkeep, "", false, !!forReview);
         instructionsProcess.forUpkeep = !!forUpkeep;
+        instructionsProcess.forReview = !!forReview;
         instructionsProcess.command = [helperPath(), "instructions", action].concat(instructionsFlags(forReview, forUpkeep));
         instructionsProcess.running = true;
     }
@@ -763,13 +764,15 @@ Item {
         return flag ? [flag] : [];
     }
 
-    function roleNote(forUpkeep, text, failed) {
+    function roleNote(forUpkeep, text, failed, forReview) {
         if (forUpkeep) {
             upkeepAgentNote = text;
             upkeepAgentFailed = failed;
+            upkeepAgentNoteForReview = forReview;
         } else {
             agentNote = text;
             agentFailed = failed;
+            agentNoteForReview = forReview;
         }
     }
 
@@ -1099,6 +1102,7 @@ Item {
             const flag = root.putWaiting[0];
             root.putWaiting = root.putWaiting.slice(1);
             putProcess.forUpkeep = flag.startsWith("--upkeep");
+            putProcess.forReview = flag.endsWith("review");
             putProcess.command = [root.helperPath(), "instructions", "put", "--edited"].concat(flag ? [flag] : []);
             putProcess.running = true;
         }
@@ -1108,12 +1112,13 @@ Item {
         id: putProcess
 
         property bool forUpkeep: false
+        property bool forReview: false
 
         running: false
         command: []
         onExited: function(exitCode) {
             if (exitCode !== 0)
-                root.roleNote(forUpkeep, String(putErrors.text || "").trim() || "Could not send the instructions to " + root.runnerName + ".", true);
+                root.roleNote(forUpkeep, String(putErrors.text || "").trim() || "Could not send the instructions to " + root.runnerName + ".", true, forReview);
             else
                 Qt.callLater(function() { root.refresh(true) });
             if (root.putWaiting.length > 0)
@@ -1278,12 +1283,13 @@ Item {
         id: instructionsProcess
 
         property bool forUpkeep: false
+        property bool forReview: false
 
         running: false
         command: []
         onExited: function(exitCode) {
             if (exitCode !== 0)
-                root.roleNote(forUpkeep, String(instructionsErrors.text || "").trim() || "Could not change the instructions.", true);
+                root.roleNote(forUpkeep, String(instructionsErrors.text || "").trim() || "Could not change the instructions.", true, forReview);
             Qt.callLater(function() { root.refresh(true) });
         }
 
@@ -1310,8 +1316,7 @@ Item {
         command: []
         onExited: function(exitCode) {
             if (exitCode !== 0) {
-                root.agentNote = String(skillsErrors.text || "").trim() || "Could not reach the skill folders.";
-                root.agentFailed = true;
+                root.roleNote(false, String(skillsErrors.text || "").trim() || "Could not reach the skill folders.", true, false);
             }
             if (root.skillsNext !== "")
                 Qt.callLater(function() { root.tendSkills(root.skillsNext) });
