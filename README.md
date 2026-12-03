@@ -453,6 +453,13 @@ installed), `installed` (the presets found, `id`, `name`, `path`), `model` and `
 default) and `instructions` (`shipped` or `user`), and the
 top-level `conventions` (`true` while "Recommended fork conventions" is on).
 
+Each switched-on fork also has `changelog`, what its last merged sync brought in from upstream, which the panel shows
+on the fork's page (click its name; Back returns): `null` before any, else `pr`, `url`, `mergedAt`, `lines` (2 to 5
+plain bullets) and, while there are none, `titles` (up to 5 upstream commit titles, merges left out) and `more`. The
+conflict agent writes the lines as part of its work; after a clean merge, one short run of the agent chosen under
+Agent writes them, at its harness's lowest effort. That run never holds up a sync: when it can't start or fails, the
+titles stay. Each merge replaces the last one's, kept in `$XDG_STATE_HOME/omaintain/changelogs/`.
+
 Every run also writes `$XDG_STATE_HOME/omaintain/status.json` after each fork, the record of the last run
 per fork (a dry run writes none):
 

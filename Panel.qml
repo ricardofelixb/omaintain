@@ -66,27 +66,18 @@ Panel {
         Layout.fillWidth: true
         spacing: Style.space(8)
 
-        // A click on a switched-on fork's row opens its strip, and closes it.
+        // A click on the fork's name turns the card to its page; one on the chevron of a switched-on fork opens its
+        // strip, and closes it.
         RowLayout {
           Layout.fillWidth: true
           spacing: Style.space(8)
 
-          TapHandler {
-            enabled: forkRow.fork.enabled
-            onTapped: {
-              forks.forkNote = ""
-              root.expandedSlug = forkRow.expanded ? "" : forkRow.modelData
-            }
-          }
-
-          HoverHandler {
-            enabled: forkRow.fork.enabled
-            cursorShape: Qt.PointingHandCursor
-          }
-
           ColumnLayout {
             Layout.fillWidth: true
             spacing: Style.space(1)
+
+            TapHandler { onTapped: view.showFork(forkRow.modelData) }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
 
             Text {
               textFormat: Text.PlainText
@@ -133,6 +124,14 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
             Layout.alignment: Qt.AlignVCenter
+
+            TapHandler {
+              onTapped: {
+                forks.forkNote = ""
+                root.expandedSlug = forkRow.expanded ? "" : forkRow.modelData
+              }
+            }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
           }
         }
 
@@ -845,9 +844,11 @@ Panel {
     property string tab: "forks"  // the tab of the settings: "forks" | "upkeep"
     property bool machines: false
     readonly property bool forUpkeep: view.tab === "upkeep"
-    readonly property bool forkSettings: !machines && !forUpkeep
-    readonly property bool upkeepSettings: !machines && forUpkeep
-    readonly property bool rolesReady: !machines && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
+    property string forkSlug: ""  // the fork whose page the back shows, "" for none
+    readonly property bool onFork: forkSlug !== ""
+    readonly property bool forkSettings: !machines && !onFork && !forUpkeep
+    readonly property bool upkeepSettings: !machines && !onFork && forUpkeep
+    readonly property bool rolesReady: !machines && !onFork && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
       : forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null)
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
       : (forks.agentSaving ? "" : forks.agentNote)
@@ -858,6 +859,7 @@ Panel {
 
     function show() {
       machines = false
+      forkSlug = ""
       backFlick.contentY = 0
       flipped = true
       showTab(view.front)
@@ -880,6 +882,14 @@ Panel {
 
     function showMachines() {
       machines = true
+      forkSlug = ""
+      backFlick.contentY = 0
+      flipped = true
+    }
+
+    function showFork(slug) {
+      machines = false
+      forkSlug = slug
       backFlick.contentY = 0
       flipped = true
     }
@@ -1137,7 +1147,7 @@ Panel {
 
             PanelHero {
               width: parent.width
-              title: view.machines ? "Machines" : "Settings"
+              title: view.onFork ? Model.shortName(view.forkSlug) : view.machines ? "Machines" : "Settings"
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconComponent: Component {
@@ -1164,7 +1174,7 @@ Panel {
 
             // Forks and upkeep share no setting: each tab holds its own schedule, agent and reviewer.
             ButtonGroup {
-              visible: !view.machines
+              visible: !view.machines && !view.onFork
               options: [{ value: "forks", label: "Forks" }, { value: "upkeep", label: "Upkeep" }]
               value: view.tab
               foreground: root.foreground
@@ -1183,7 +1193,7 @@ Panel {
               textFormat: Text.PlainText
               readonly property bool failed: view.forUpkeep ? !forks.upkeepSettingsReady && forks.upkeepError !== ""
                 : forks.choosing === "" && (forks.unreachable || (!view.rolesReady && forks.error !== ""))
-              visible: !view.machines && text !== ""
+              visible: !view.machines && !view.onFork && text !== ""
               width: parent.width
               text: {
                 if (view.forUpkeep) return forks.upkeepSettingsReady ? "" : forks.upkeepError || "Reading your repos…"
@@ -1195,6 +1205,50 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
+            }
+
+            // A fork's page: what its last sync brought in from upstream, in plain lines, and its PR.
+            Column {
+              id: forkPage
+              readonly property var changelog: Model.forkOf(root.listed, view.forkSlug).changelog || null
+              visible: view.onFork
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                textFormat: Text.PlainText
+                visible: text !== ""
+                width: parent.width
+                text: Model.changelogMeta(forkPage.changelog, Date.now())
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              Repeater {
+                model: Model.changelogLines(forkPage.changelog)
+
+                Text {
+                  required property string modelData
+                  textFormat: Text.PlainText
+                  width: forkPage.width
+                  text: (forkPage.changelog ? "• " : "") + modelData
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                  wrapMode: Text.WordWrap
+                }
+              }
+
+              Button {
+                visible: !!forkPage.changelog && Model.safeUrl(forkPage.changelog.url) !== ""
+                text: forkPage.changelog ? "Sync PR #" + forkPage.changelog.pr : ""
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                onClicked: root.browse(forkPage.changelog.url)
+              }
             }
 
             // What the forks get is for all of them, so it can be chosen before the first is switched on.

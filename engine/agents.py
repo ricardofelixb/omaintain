@@ -791,6 +791,7 @@ def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False)
         f"- Branch: `{facts.branch}`, at a claim commit with the fork's own files; {pr}.",
         f"- Checkout: {facts.checkout} (remotes `origin`, the fork, and `upstream`).",
         MERGE_REPORT,
+        f"- Changelog: {changelog_path(facts.slug, facts.pr)}, the file to write what upstream changed to.",
     ]
     if facts.lacks_base:
         lines.append(f"- The branch lacks the newest commits of the fork's `{facts.base}`: also merge `origin/{facts.base}` into it, before upstream.")
@@ -809,6 +810,15 @@ def agents_dir() -> str:
 def named(slug: str, suffix: str = "") -> str:
     """The path of a file or folder of the agent of a fork, <owner>-<name> in the agents folder."""
     return os.path.join(agents_dir(), slug.replace("/", "-") + suffix)
+
+
+def changelog_dir(slug: str) -> str:
+    return os.path.join(config.state_dir(), "changelogs", slug)
+
+
+def changelog_path(slug: str, number: Optional[int] = None) -> str:
+    """The conflict agent's summary for this PR, not the next one it might already be working on."""
+    return os.path.join(changelog_dir(slug), f"conflict-{number}.md" if number else "conflict.md")
 
 
 def checkout_path(slug: str) -> str:
@@ -848,7 +858,7 @@ def last_log(slug: str) -> str:
             return os.path.getmtime(path)
         return 0.0  # gone since it was listed
 
-    logs = [path for path in leftovers().get(slug.replace("/", "-"), []) if path.endswith(".log") and os.path.isfile(path)]
+    logs = [path for path in leftovers().get(slug.replace("/", "-"), []) if path.endswith(".log") and not path.endswith(".changelog.log") and os.path.isfile(path)]
     return max(logs, key=written, default="")
 
 

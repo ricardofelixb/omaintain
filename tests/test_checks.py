@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import agents, checks, config, sync
+from engine import agents, changelog, checks, config, sync
 from support import load_entry  # noqa: F401  (loads the stand-ins every test file needs)
 from test_settings import SettingsCase
 
@@ -31,7 +31,12 @@ class ChecksCase(SettingsCase):
             self.children.append(subprocess.Popen(*args, **kwargs))
             return self.children[-1]
 
-        for patch in (mock.patch.object(sync, "spawn", spawn), mock.patch.dict(os.environ, {"SHELL": "/bin/sh"})):
+        patches = (
+            mock.patch.object(sync, "spawn", spawn),
+            mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}),
+            mock.patch.object(changelog, "start"),  # this case only starts real children for local checks
+        )
+        for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
         self.addCleanup(self.finish)

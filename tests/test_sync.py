@@ -34,6 +34,7 @@ class FakeGh:
         self.case = case
         self.prs = []  # the open ones
         self.merged = []  # when each merged one was, as GitHub prints it
+        self.merged_prs = []
         self.runs = {}  # "status conclusion name" per check run, by commit
         self.default_runs = ["in_progress null"]  # for a commit not in runs: CI is still going
         self.statuses = {}  # "state context" per commit status, by commit
@@ -58,6 +59,8 @@ class FakeGh:
         if self.down:
             return 127, "gh: command not found"
         if args[:2] == ("pr", "list") and args[args.index("--state") + 1] == "merged":
+            if "mergeCommit" in args[args.index("--json") + 1]:
+                return 0, json.dumps(self.merged_prs)
             return 0, json.dumps([{"mergedAt": at} for at in self.merged])
         if args[:2] == ("pr", "list"):
             return 0, json.dumps([self.listed(p) for p in self.prs])
@@ -120,12 +123,16 @@ class FakeGh:
         if "--match-head-commit" in args and args[args.index("--match-head-commit") + 1] != head:
             return 1, "Head branch was modified. Review and try the merge again."
         tree = git("rev-parse", f"{head}^{{tree}}", cwd=origin)
-        merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", f"Merge pull request #{pr['number']}", cwd=origin)
+        parents = ("-p", base) if "--squash" in args else ("-p", base, "-p", head)
+        merge = git("commit-tree", tree, *parents, "-m", f"Merge pull request #{pr['number']}", cwd=origin)
         git("update-ref", f"refs/heads/{pr['base']}", merge, cwd=origin)
+        if "--squash" in args:
+            git("update-ref", f"refs/pull/{pr['number']}/head", head, cwd=origin)
         if "--delete-branch" in args:
             git("update-ref", "-d", f"refs/heads/{pr['head']}", cwd=origin)
         self.prs.remove(pr)
         self.merged.append(self.case.clock.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.merged_prs.append({**self.listed({**pr, "oid": head}), "mergedAt": self.merged[-1], "mergeCommit": {"oid": merge}})
         return 0, ""
 
     def api(self, args):
@@ -191,7 +198,10 @@ class SyncCase(unittest.TestCase):
         self.account_calls = []
         self.heads_down = False  # GitHub's read of the forks' tips fails
         self.gh = FakeGh(self)
+        self.spawned = []  # (args, kwargs) of each agent started: none runs on the machine the tests run on
         for patch in (
+            mock.patch.object(sync, "spawn", lambda *a, **k: self.spawned.append((a, k))),
+            mock.patch.object(sync.changelog, "start_lookup"),  # the changelog tests exercise this worker separately
             mock.patch.dict(os.environ, self.env),
             mock.patch.object(github, "gh", self.gh),
             mock.patch.object(github, "account", self.account),
