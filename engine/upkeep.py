@@ -53,6 +53,14 @@ LIVE = ACTIVE + ("checks",)  # the phases of a loop that is going on: the PR wai
 RELEASED = ("nothing", "draft", "merged", "closed", "dismissed")  # the phases in which a loop is over and its clone is let go
 LIMIT = f"still going after {MAX_LAUNCHES} rounds"
 FINDINGS = "\n\n# Review findings\n\n"
+BUG = re.compile(r"^\W*BUG:", re.IGNORECASE | re.MULTILINE)  # the summary's line that labels the change a bug fix
+TEST = re.compile(r"(^|/)(tests?|specs?|__tests__)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")  # a test file's path
+NOTES = {  # why the agent is sent back before the review, once each
+    "audit": "Your last run ended without the self-audit the rules ask for. Audit your diff now, fix what you find, and "
+    "end with the audit section.",
+    "tests": "Your summary says this is a bug fix, but no commit on the branch holds only tests. Commit the test that "
+    "fails without the fix on its own first, as the rules say.",
+}
 FAILED = "\n\n# Failed checks\n\n"
 BRANCH = "omaintain/upkeep-"  # before the date and time: the only branches the engine pushes
 TITLE_MAX = 72
@@ -197,6 +205,25 @@ def go(state: Dict[str, Any], phase: str, do: str) -> Tuple[Dict[str, Any], List
     return state, [{"do": do}]
 
 
+def unmet(state: Dict[str, Any], seen: Dict[str, Any]) -> str:
+    """The rule the agent's change broke that has not sent it back since its last review, else "": no self-audit before
+    the first review, or a change its summary calls a bug fix with no test-only commit before it."""
+    sent = state.get("sent") or []
+    if "audit" not in sent and not state.get("reviewed") and not review.audited(seen.get("log")):
+        return "audit"
+    if "tests" not in sent and BUG.search(seen.get("summary") or "") and not seen.get("tests_first"):
+        return "tests"
+    return ""
+
+
+def tests_first(where: str, base: str) -> bool:
+    """Whether a commit after `base` touches test files only: a bug fix's failing test, committed before its fix,
+    which the engine commits. Raises agents.Error."""
+    out = must(where, "log", "--format=%x01", "--name-only", f"{base}..HEAD")
+    commits = [[name for name in chunk.splitlines() if name.strip()] for chunk in out.split("\x01")]
+    return any(names and all(TEST.search(name) for name in names) for names in commits)
+
+
 def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The next state and what to do, from what the engine saw after the agent or the reviewer: whether it is done, its
     exit code and log, whether anything changed, the verdict's text, a git error, and whether the repo merges. The state
@@ -223,7 +250,12 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
     elif phase == "implementing" and not seen.get("changed"):
         state.update(phase="nothing", reason=f"nothing to change in {state['folder']}")
         return state, []
-    elif phase != "reviewing":  # the agent's change, or its fix, goes to the reviewer
+    elif phase != "reviewing":  # the agent's change, or its fix, goes to the reviewer, unless it broke a rule
+        gate = unmet(state, seen)
+        if gate:
+            state["sent"] = [*state.get("sent", []), gate]
+            return go(state, phase, "again")
+        state.pop("sent", None)
         return go(state, "reviewing", "review")
     else:
         found, full = review.verdict(seen.get("verdict"), None)
@@ -654,6 +686,9 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
             seen["changed"] = bool(must(clone_path(slug), "status", "--porcelain").strip()) or must(clone_path(slug), "rev-parse", "HEAD") != was
             if state.get("phase") == "reviewing":
                 seen["head"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
+            elif state.get("phase") in ("implementing", "fixing"):  # for the rules checked before the review
+                seen["summary"] = review.read(named(slug, "summary.md")) or ""
+                seen["tests_first"] = bool(BUG.search(seen["summary"])) and tests_first(clone_path(slug), state["base"])
         except agents.Error as error:
             seen["error"] = str(error)
     return seen
@@ -908,6 +943,12 @@ def perform(
                 start_reviewer(slug, state, at, start)
             elif action["do"] == "fix":
                 start_agent(slug, state, at, start, "fix", with_findings(prompt(state["pass"], state["folder"]), state["findings"]))
+            elif action["do"] == "again":  # sent back before the review: its prompt, then the rule it broke
+                role, text = "implement", prompt(state["pass"], state["folder"])
+                if state["phase"] == "fixing":
+                    role, text = "fix", with_findings(text, state["findings"])
+                note = NOTES[state["sent"][-1]]
+                start_agent(slug, state, at, start, role, f"{text.rstrip()}\n\n# Before the review\n\n{note}\n")
             elif action["do"] == "ci-fix":
                 agents.remove(named(slug, "summary.md"))  # the fix's own, not the change's
                 catch_up(slug, state)
@@ -923,15 +964,13 @@ def perform(
     return state
 
 
-AGENT_PHASES = ("reviewing", "fixing", "fixing-ci")  # the phases an agent runs in
-
-
 def told(state: Dict[str, Any]) -> str:
     """What the engine says of the repo's state, for its log and the user."""
     number, ci_names = (state["pr"] or {}).get("number"), ", ".join((state.get("ci") or {}).get("failed") or [])
     return {
         "nothing": state["reason"],
         "needs-you": f"needs you: {state['reason']}",
+        "implementing": f"the agent works on {state['folder']} again",
         "reviewing": f"the change from {state['folder']} is under review",
         "fixing": f"the agent fixes the findings on {state['folder']}",
         "fixing-ci": f"the CI agent fixes failed checks ({ci_names})",
@@ -1033,8 +1072,8 @@ def advance(
         after, actions = step(state, {**seen, "merge": merging}, at)
         if seen.get("error") and (after["phase"] == "needs-you" or after.get("unread") != was):  # a read failing alike, once
             agents.note(log, f"[engine] {seen['error']}")
-        starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
-        before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
+        starts = any(action["do"] in ("review", "fix", "ci-fix", "again") for action in actions)
+        before = starts and after["phase"] in ACTIVE  # said before the next agent's section, whose diagnostics are read from
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
                 if "waiting for the agent" not in review.tail(log, 200):  # said once, not at each tick
@@ -1056,7 +1095,7 @@ def advance(
         watched(slug, state, say)
         warned = state["phase"] == "needs-you" or (state["phase"] == "checks" and state["reason"])
         said = told(state)
-        if not (before and state["phase"] in AGENT_PHASES):
+        if not (before and state["phase"] in ACTIVE):
             agents.note(log, f"[engine] {said}")
         say(f"{'WARN ' if warned else ''}upkeep {slug}: {github.redact(said)}")
         return state
