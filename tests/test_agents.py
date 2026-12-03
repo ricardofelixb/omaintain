@@ -125,6 +125,14 @@ class Agents(SyncCase):
         self.assertIn("## Review findings", agents.instructions())
         self.assertNotIn("BLOCKED:", agents.instructions())  # no exit: the loop runs until the review is clean
 
+    def test_a_feature_upstream_took_gets_upstreams_behavior_not_the_forks(self):
+        facts = agents.Facts("me/app", "main", "main", "abc123", ["README"], "sync/upstream", 7, "/state/agents/me-app")
+        text = agents.prompt(facts, agents.instructions())
+        self.assertNotIn("upstream now does the same thing", text)  # too narrow: it kept old fork defaults alive
+        self.assertIn("use upstream's behavior, even where it differs from the fork's", text)
+        self.assertIn("delete the fork's superseded copy", text)
+        self.assertIn("Add no setting or migration to keep the fork's old behavior", text)
+
     # -- the checkout
 
     def test_the_checkout_is_made_anew_on_the_claim_with_upstream_and_the_gh_credentials(self):

@@ -527,6 +527,12 @@ class Prompts(unittest.TestCase):
         self.assertIn(f"- Merge report: `{ROOT / 'omaintain'} merge-report`", text.split("# Review the merge")[0])
         self.assertIn("First run the merge report command named in the facts above", text.split("# Review the merge")[1])
 
+    def test_a_feature_upstream_took_is_checked_against_its_commit_not_the_old_fork(self):
+        text = self.facts_of()
+        self.assertNotIn("upstream now does the same thing", text)  # too narrow: it revived old fork defaults
+        self.assertIn("check the merge against that commit, not against the fork's old behavior", text)
+        self.assertIn("fork behavior, defaults or settings deleted for it are right, not a finding", text)
+
     def test_the_conventions_check_only_when_on(self):
         line = "The fork keeps a `docs/fork.md` inventory"
         self.assertNotIn(line, self.facts_of())
