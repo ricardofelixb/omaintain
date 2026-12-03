@@ -551,8 +551,6 @@ Panel {
     Dropdown {
       id: harnessList
       Layout.fillWidth: true
-      label: harness.forReview ? "Reviewer" : ""
-      showLabel: harness.forReview
       fontFamily: harness.owner.fontFamily
       value: harness.customPicked ? "custom" : harness.current
       options: harness.choices.map(function(choice) {
@@ -837,22 +835,20 @@ Panel {
     }
   }
 
-  // The card: the forks or the repos on its front; behind it, which the gear turns it to, the settings of that front in
-  // tabs, or the machines, which the runner line turns it to.
+  // The card: the forks or the repos on its front; behind it, which the gear turns it to, the settings in a tab for
+  // forks and one for upkeep, opened on the front's, or the machines, which the runner line turns it to.
   QtObject {
     id: view
     property bool flipped: false
     property string front: "forks"  // the tab of the front: "forks" | "upkeep"
     property bool offOpen: false  // the fold of the rows that are off
-    property string tab: "schedule"
+    property string tab: "forks"  // the tab of the settings: "forks" | "upkeep"
     property bool machines: false
-    readonly property bool forUpkeep: view.front === "upkeep"
-    readonly property string section: view.machines ? "machines" : view.tab
-    readonly property bool roleTab: section === "agent" || section === "review"
-    readonly property bool rolesReady: forks.choosing === "" && (forUpkeep
-      ? forks.upkeepSettingsReady && (section !== "review" || forks.upkeepReview !== null)
-      : forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null
-        && (section !== "review" || forks.review !== null))
+    readonly property bool forUpkeep: view.tab === "upkeep"
+    readonly property bool forkSettings: !machines && !forUpkeep
+    readonly property bool upkeepSettings: !machines && forUpkeep
+    readonly property bool rolesReady: !machines && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
+      : forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null)
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
       : (forks.agentSaving ? "" : forks.agentNote)
     readonly property bool roleFailed: forUpkeep ? forks.upkeepAgentFailed : forks.agentFailed
@@ -863,7 +859,15 @@ Panel {
       machines = false
       backFlick.contentY = 0
       flipped = true
-      if (forUpkeep) forks.showUpkeepSettings()
+      showTab(view.front)
+    }
+
+    // A tab of the settings; Upkeep's reads its repos and lists its roles' models when first shown.
+    function showTab(which) {
+      tab = which
+      if (which !== "upkeep") return
+      forks.showUpkeep()
+      forks.showUpkeepSettings()
     }
 
     function showMachines() {
@@ -1125,7 +1129,7 @@ Panel {
 
             PanelHero {
               width: parent.width
-              title: view.machines ? "Machines" : view.forUpkeep ? "Upkeep settings" : "Fork settings"
+              title: view.machines ? "Machines" : "Settings"
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconComponent: Component {
@@ -1150,20 +1154,16 @@ Panel {
               }
             }
 
-            // The settings of the front's forks or repos, in the same tabs.
+            // Forks and upkeep share no setting: each tab holds its own schedule, agent and reviewer.
             ButtonGroup {
               visible: !view.machines
-              options: [
-                { value: "schedule", label: "Schedule" },
-                { value: "agent", label: "Agent" },
-                { value: "review", label: "Review" }
-              ]
+              options: [{ value: "forks", label: "Forks" }, { value: "upkeep", label: "Upkeep" }]
               value: view.tab
               foreground: root.foreground
               fontFamily: root.fontFamily
               fontSize: Style.font.bodySmall
               focusable: false
-              onChanged: function(value) { view.tab = value }
+              onChanged: function(value) { view.showTab(value) }
             }
 
             PanelSeparator {
@@ -1174,16 +1174,14 @@ Panel {
             Text {
               textFormat: Text.PlainText
               readonly property bool failed: view.forUpkeep ? !forks.upkeepSettingsReady && forks.upkeepError !== ""
-                : view.roleTab && forks.choosing === "" && (forks.unreachable || (!view.rolesReady && forks.error !== ""))
+                : forks.choosing === "" && (forks.unreachable || (!view.rolesReady && forks.error !== ""))
               visible: !view.machines && text !== ""
               width: parent.width
               text: {
-                if (view.forUpkeep && !forks.upkeepSettingsReady) return forks.upkeepError || "Reading your repos…"
+                if (view.forUpkeep) return forks.upkeepSettingsReady ? "" : forks.upkeepError || "Reading your repos…"
                 if (failed) return forks.unreachable ? "Can't reach " + forks.runnerName + "." : forks.error
-                if (view.roleTab && view.rolesReady) return forks.agentSaveText(view.section === "review", "", view.forUpkeep)
-                if (view.forUpkeep) return ""
-                return Model.settingsPlaceholder(view.section, forks.choosing, forks.runnerName, forks.status,
-                  forks.loading, forks.enabledCount, view.rolesReady, forks.message)
+                return Model.settingsPlaceholder(forks.choosing, forks.runnerName, forks.status, forks.loading,
+                  forks.enabledCount, view.rolesReady, forks.message)
               }
               color: failed ? root.urgent : root.dim
               font.family: root.fontFamily
@@ -1194,9 +1192,11 @@ Panel {
             // What the forks get is for all of them, so it can be chosen before the first is switched on.
             Column {
               id: switchesSide
-              visible: !view.forUpkeep && view.section === "schedule" && forks.status === "ok" && forks.settings !== null
+              visible: view.forkSettings && forks.status === "ok" && forks.settings !== null
               width: parent.width
               spacing: Style.space(10)
+
+              PanelSectionHeader { text: "Schedule"; foreground: root.foreground; fontFamily: root.fontFamily }
 
               Repeater {
                 model: forks.settings !== null ? Model.settingRows(forks.settings) : []
@@ -1225,14 +1225,14 @@ Panel {
             }
 
             Column {
-              id: syncTab
-              visible: !view.forUpkeep && view.section === "schedule" && forks.status === "ok" && forks.enabledCount > 0
+              id: syncSide
+              visible: view.forkSettings && forks.status === "ok" && forks.enabledCount > 0
               width: parent.width
               spacing: Style.space(10)
 
               Dropdown {
                 id: syncEvery
-                width: syncTab.width
+                width: syncSide.width
                 label: "Sync"
                 fontFamily: root.fontFamily
                 value: forks.syncSchedule.every
@@ -1246,7 +1246,7 @@ Panel {
               Dropdown {
                 id: syncWeekday
                 visible: forks.syncSchedule.every === "week"
-                width: syncTab.width
+                width: syncSide.width
                 label: "Weekday"
                 fontFamily: root.fontFamily
                 value: forks.syncSchedule.weekday
@@ -1259,7 +1259,7 @@ Panel {
 
               Dropdown {
                 id: syncHour
-                width: syncTab.width
+                width: syncSide.width
                 label: "Hour on the runner"
                 fontFamily: root.fontFamily
                 value: String(forks.syncSchedule.hour)
@@ -1273,7 +1273,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 visible: forks.scheduleNote !== ""
-                width: syncTab.width
+                width: syncSide.width
                 text: forks.scheduleNote
                 color: forks.scheduleFailed ? root.urgent : root.dim
                 font.family: root.fontFamily
@@ -1284,7 +1284,7 @@ Panel {
               Column {
                 id: updatesSection
                 visible: forks.updates !== null
-                width: syncTab.width
+                width: syncSide.width
                 spacing: Style.space(6)
 
                 SettingRow {
@@ -1346,9 +1346,11 @@ Panel {
 
             Column {
               id: upkeepSchedule
-              visible: view.forUpkeep && view.section === "schedule" && forks.upkeepSettingsReady
+              visible: view.upkeepSettings && forks.upkeepSettingsReady
               width: parent.width
               spacing: Style.space(10)
+
+              PanelSectionHeader { text: "Schedule"; foreground: root.foreground; fontFamily: root.fontFamily }
 
               Flow {
                 width: upkeepSchedule.width
@@ -1398,9 +1400,16 @@ Panel {
 
             Column {
               id: agentSection
-              visible: view.section === "agent" && view.rolesReady
+              visible: view.rolesReady
               width: parent.width
               spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: "Agent"
+                topPadding: Style.space(8)  // apart from the section above
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
 
               Text {
                 textFormat: Text.PlainText
@@ -1457,29 +1466,25 @@ Panel {
                 checked: forks.conventions
                 onFlipped: forks.setConventions(!forks.conventions)
               }
-
-              Text {
-                textFormat: Text.PlainText
-                visible: text !== ""
-                width: agentSection.width
-                text: view.roleNote
-                color: view.roleFailed ? root.urgent : root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
             }
 
             Column {
-              id: reviewTab
-              visible: view.section === "review" && view.rolesReady
+              id: reviewerSide
+              visible: view.rolesReady && view.reviewer !== null
               width: parent.width
               spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: "Reviewer"
+                topPadding: Style.space(8)  // apart from the section above
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
 
               SettingRow {
                 visible: !view.forUpkeep
                 owner: root
-                width: reviewTab.width
+                width: reviewerSide.width
                 title: "Review the agent's merge"
                 subtitle: "A second agent checks each merge until it's clean"
                 checked: forks.review === null || forks.review.enabled !== false
@@ -1489,7 +1494,7 @@ Panel {
               Column {
                 id: reviewSection
                 visible: view.reviewer !== null && view.reviewer.enabled !== false
-                width: reviewTab.width
+                width: reviewerSide.width
                 spacing: Style.space(6)
 
                 Harness {
@@ -1529,22 +1534,25 @@ Panel {
                   }
                 }
               }
+            }
 
-              Text {
-                textFormat: Text.PlainText
-                visible: text !== ""
-                width: reviewTab.width
-                text: view.roleNote
-                color: view.roleFailed ? root.urgent : root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
+            // The agent's and the reviewer's saves, in flight or answered.
+            Text {
+              textFormat: Text.PlainText
+              readonly property string saving: forks.agentSaveText(false, "", view.forUpkeep)
+                || forks.agentSaveText(true, "", view.forUpkeep)
+              visible: view.rolesReady && text !== ""
+              width: parent.width
+              text: saving || view.roleNote
+              color: saving === "" && view.roleFailed ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
             }
 
             Column {
               id: machineSection
-              visible: view.section === "machines"
+              visible: view.machines
               width: parent.width
               spacing: Style.space(6)
 

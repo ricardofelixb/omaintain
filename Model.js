@@ -59,11 +59,10 @@ function emptyText(state, loading) {
   return state === "ok" ? "You have no forks on GitHub yet." : ""
 }
 
-function settingsPlaceholder(tab, choosing, runnerName, state, loading, enabledCount, agentReady, message) {
-  if (tab === "schedule") return state === "ok" ? "" : emptyText(state, loading) || message
+// The Forks settings' line until all of them show: the forks are read first, then the agents on the runner.
+function settingsPlaceholder(choosing, runnerName, state, loading, enabledCount, agentReady, message) {
   if (choosing) return "Switching machines…"
-  if (state === "" || (loading && state !== "ok")) return "Checking agents on " + runnerName + "…"
-  if (state !== "ok") return message
+  if (state !== "ok") return emptyText(state, loading) || message
   if (enabledCount === 0) return "Switch a fork on first."
   return agentReady ? "" : "Checking agents on " + runnerName + "…"
 }
@@ -280,8 +279,8 @@ function withSwitches(forks, switches) {
   })
 }
 
-// What the switched-on forks get, all of them alike, in the order of the Sync tab. A subtitle only where the name
-// leaves it unclear.
+// What the switched-on forks get, all of them alike, in the order of the Schedule section. A subtitle only where the
+// name leaves it unclear.
 var SETTINGS = [
   { name: "sync", title: "Sync PR", subtitle: "Opens a PR with upstream's changes" },
   { name: "merge", title: "Merge when checks pass", subtitle: "" }
@@ -453,7 +452,7 @@ function withQueuedSchedule(schedule, queue) {
   return shown
 }
 
-// The Sync tab's switches, from status's settings; one the engine has not listed reads as off.
+// The Forks settings' switches, from status's settings; one the engine has not listed reads as off.
 function settingRows(settings) {
   var chosen = settings || {}
   return SETTINGS.map(function(row) {

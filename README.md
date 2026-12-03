@@ -340,11 +340,11 @@ fork keeps its entry.
 
 ## Settings
 
-The panel's gear turns it to the settings of the front tab it was on, Forks or Upkeep, in the same three tabs:
-Schedule, Agent and Review. Nothing in them is shared between forks and upkeep. The line under the panel's title,
+The panel's gear turns it to the settings, in two tabs, Forks and Upkeep, opened on the one the front was showing.
+Each holds its own Schedule, Agent and Reviewer sections; nothing is shared between forks and upkeep. The line under the panel's title,
 "Runs on vps" or "Runs here", is the one setting both share: it opens the machines (see Machine).
 
-The forks' Schedule tab starts with two switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on. A terminal
+The Forks tab's Schedule section starts with two switches, one set for all the switched-on forks, which can be chosen before the first fork is switched on. A terminal
 sets the same two and `agent`, which the panel leaves out:
 
 ```sh
@@ -401,7 +401,7 @@ its log, which is kept for a week in `$XDG_STATE_HOME/omaintain/checks/`.
   for its merge, before the branch moves again.
 - On without a check command, the fork gets a `WARN` and nothing merges.
 
-Choose Daily or Weekly, a weekday for Weekly, and an hour in the panel's Schedule tab. The default for all forks is
+Choose Daily or Weekly, a weekday for Weekly, and an hour in the Schedule section of the panel's Forks settings. The default for all forks is
 Monday at 03:00 in the runner's local time. If the runner was off at the scheduled time, its next check catches up.
 
 ```sh
@@ -524,7 +524,7 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
 1. The agent works in a fresh clone on a new branch with the simplify prompt for that folder: it picks the one or two
    spots most worth simplifying and cleans them and the code they connect to, with no behavior change. Nothing worth
    changing means nothing changes. It edits files only; the engine commits and pushes.
-2. A reviewer, the agent unless upkeep's Review tab picks another, reads the change. Its findings go back to the agent until the review is clean.
+2. A reviewer, the agent unless upkeep's settings pick another, reads the change. Its findings go back to the agent until the review is clean.
    Findings again on a head the agent's fix left as it was stop the run: the two disagree, and it needs you.
 3. The engine pushes the branch and opens the PR as a draft. With "Merge when checks pass" on for the repo it opens the
    PR ready instead.
@@ -550,10 +550,10 @@ them and needs you with that sentence until a later run reads them, which clears
 the stop and removes the checkout and scratch files, but keeps the log and leaves any open PR alone. Neither action
 changes the schedule or takes another turn in the folder rotation.
 
-Upkeep has its own schedule, agent and reviewer, apart from the fork settings. The gear on the Upkeep tab opens them:
+Upkeep has its own schedule, agent and reviewer, apart from the fork settings, in the Upkeep tab of the settings:
 Schedule has the day chips (Monday and Thursday by default, at least one stays chosen) and the hour (03:00 by default,
 the runner's clock); Agent the agent with its model and effort (the first installed preset by default, a custom command
-allowed) and its instructions, shipped as `prompts/upkeep.md` until you edit them; Review the reviewer with its model and effort ("Same as the agent" by default, with the agent's model and
+allowed) and its instructions, shipped as `prompts/upkeep.md` until you edit them; Reviewer the reviewer with its model and effort ("Same as the agent" by default, with the agent's model and
 effort) and its instructions, shipped as `prompts/upkeep-review.md` until you edit them. Upkeep always reviews: there is
 no switch. A run keeps the agent and reviewer it started with. One runner serves both forks and upkeep.
 
