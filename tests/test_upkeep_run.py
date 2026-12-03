@@ -67,14 +67,14 @@ class Rotation(unittest.TestCase):
         self.assertEqual(upkeep.pick(names, "gone"), "web")  # a removed folder is skipped
         self.assertEqual(upkeep.pick(names, "zzz"), ".")
 
-    def test_the_pass_is_todays_maintain_text_with_the_folder_put_in(self):
+    def test_the_pass_is_todays_maintain_text_with_the_folder_put_in_and_the_bug_fix_exception(self):
         today = (
             "Start from the folder `{}`: look over the files directly in it (subfolders get their own turn), pick the one or "
             "two spots most worth simplifying, and simplify them and the code they connect to (what they import, what calls "
             "them, and sibling files with the same patterns). Delete dead code and needless abstractions, merge duplication, cut "
             "lines, and remove clear waste such as repeated work and needless database queries or API calls. Keep the PR "
-            "focused on those spots and make no comment-only cuts. No behavior change. The code must not grow. If nothing is "
-            "worth changing, change nothing."
+            "focused on those spots and make no comment-only cuts. No behavior change. The code must not grow. Only a bug "
+            "fix and its test, as the rules above say, may do either. If nothing is worth changing, change nothing."
         )
         self.assertEqual(upkeep.PASSES["simplify"], today)
         self.assertEqual(upkeep.MAINTAIN, today)
@@ -124,7 +124,7 @@ def implementing(**more):
 
 
 def seen(**more):
-    return {"done": True, "code": 0, "log": "", "changed": True, "error": "", "merge": False, **more}
+    return {"done": True, "code": 0, "log": "", "audit": "checked", "changed": True, "error": "", "merge": False, **more}
 
 
 class Step(unittest.TestCase):
@@ -168,6 +168,33 @@ class Step(unittest.TestCase):
     def test_a_change_goes_to_review_and_is_not_published(self):
         state, actions = upkeep.step(implementing(launches=1), seen(), self.LATER)
         self.assertEqual((state["phase"], actions), ("reviewing", [{"do": "review"}]))
+
+    def test_a_change_with_no_self_audit_goes_back_once_before_the_first_review(self):
+        said = seen(audit="", log="[tool result] AUDIT: an old checklist\n[assistant] Done.\n")  # its output is no audit
+        state, actions = upkeep.step(implementing(launches=1), said, self.LATER)
+        self.assertEqual((state["phase"], actions, state["sent"]), ("implementing", [{"do": "again"}], ["audit"]))
+        state, actions = upkeep.step(state, seen(audit=""), self.LATER)
+        self.assertEqual((state["phase"], actions), ("reviewing", [{"do": "review"}]))
+        fixed = implementing(phase="fixing", launches=3, reviewed="c" * 40)
+        self.assertEqual(upkeep.step(fixed, seen(audit=""), self.LATER)[1], [{"do": "review"}])  # reviewed once: no gate
+        state, actions = upkeep.step(implementing(launches=upkeep.MAX_LAUNCHES), seen(audit=""), self.LATER)
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", upkeep.LIMIT))
+
+    def test_a_bug_fix_without_a_test_only_commit_first_goes_back_once(self):
+        bug = seen(summary="Fix the folder pick\n\nBUG(last-folder): the last folder was skipped", tests_first=False)
+        state, actions = upkeep.step(implementing(launches=1), bug, self.LATER)
+        self.assertEqual((state["phase"], actions, state["sent"]), ("implementing", [{"do": "again"}], ["tests"]))
+        self.assertEqual(upkeep.step(state, bug, self.LATER)[1], [{"do": "review"}])
+        fixing = implementing(phase="fixing", launches=3, reviewed="c" * 40, bugs=["last-folder"])
+        self.assertEqual(upkeep.step(fixing, bug, self.LATER)[1], [{"do": "review"}])  # the bug the review saw
+        reworded = {**bug, "summary": "Fix the folder pick\n\nBUG(last-folder): the final folder was skipped"}
+        self.assertEqual(upkeep.step(fixing, reworded, self.LATER)[1], [{"do": "review"}])  # the same bug, said anew
+        replaced = {**bug, "summary": "Fix the folder pick\n\nBUG(twice): the first folder ran twice"}
+        self.assertEqual(upkeep.step(fixing, replaced, self.LATER)[1], [{"do": "again"}])  # one bug fix swapped for another
+        more = {**bug, "summary": bug["summary"] + "\nBUG(twice): the first folder ran twice"}
+        self.assertEqual(upkeep.step(fixing, more, self.LATER)[1], [{"do": "again"}])  # a fix round's new bug fix
+        self.assertEqual(upkeep.step(implementing(launches=1), {**bug, "tests_first": True}, self.LATER)[1], [{"do": "review"}])
+        self.assertEqual(upkeep.step(implementing(launches=1), seen(summary="Merge two helpers"), self.LATER)[1], [{"do": "review"}])
 
     def test_a_clean_verdict_publishes_a_draft_when_merge_is_off_and_open_when_on(self):
         clean = seen(verdict="VERDICT: clean\n")
@@ -247,14 +274,17 @@ class Remote(unittest.TestCase):
     def tend(self, at=T0, **kwargs):
         return upkeep.tend(self.say, spawn=self.spawn, clock=lambda: at, **kwargs)
 
-    def finish(self, code=0, edit=True, summary=SAYS, log="done\n", slug=SLUG):
-        """What the agent leaves: edits in its clone, a summary, a log and its exit code, as its wrapper writes it."""
+    def finish(self, code=0, edit=True, summary=SAYS, log="done\n", slug=SLUG, audit="Checked the diff.\n"):
+        """What the agent leaves: edits in its clone, a summary, its self-audit, a log and its exit code, as its wrapper
+        writes it."""
         state = upkeep.load(slug)
         if edit:
             for name in ("engine/a.py", "engine/new.py"):
                 (Path(upkeep.clone_path(slug)) / name).write_text("y = 2\n")
         if summary is not None:
             Path(upkeep.named(slug, "summary.md")).write_text(summary)
+        if audit is not None:
+            Path(upkeep.named(slug, "audit.md")).write_text(audit)
         with open(state["run"]["log"], "a") as out:  # each run adds to the run's one log
             out.write(log)
         Path(state["run"]["done"]).write_text(f"{code}\n")
@@ -288,6 +318,7 @@ class Run(Remote):
         self.assertEqual(kwargs["cwd"], str(clone))
         self.assertIn("sh \"${__ofm_prompt_0}\"", argv[-1])
         self.assertEqual(kwargs["env"]["OMAINTAIN_SUMMARY"], str(self.base / "state/omaintain/upkeep/me.app/summary.md"))
+        self.assertEqual(kwargs["env"]["OMAINTAIN_AUDIT"], str(self.base / "state/omaintain/upkeep/me.app/audit.md"))
         self.assertEqual(kwargs["env"]["TMPDIR"], str(self.base / "state/omaintain/upkeep/me.app/tmp"))
         self.assertNotIn("CI", kwargs["env"])
         prompt = Path(argv[-1].split("__ofm_prompt_0=")[1].split("; ")[0].strip("'")).read_text()
@@ -489,6 +520,69 @@ class After(Remote):
         state = self.reviewed()
         self.assertEqual(state["phase"], "draft")
         self.assertEqual(self.git(self.remote, "diff", "--name-only", f"main..{state['branch']}").split(), ["engine/a.py"])
+
+    def test_a_bug_fix_with_its_test_committed_alone_first_goes_to_review(self):
+        self.start()
+        clone = upkeep.clone_path(SLUG)
+        (Path(clone) / "tests/t.py").write_text("assert pick() == 'last'\n")
+        self.git(clone, "commit", "-q", "-m", "test: the last folder", "--", "tests/t.py")
+        self.finish(summary="Fix the pick\n\nBUG(last-folder): the last folder was skipped\n")
+        self.assertEqual(self.advance()["phase"], "reviewing")
+        self.assertEqual(self.git(clone, "log", "--format=%s", "main..HEAD").splitlines(), ["Fix the pick", "test: the last folder"])
+        self.assertIn("# The agent's self-audit\n\nChecked the diff.", (Path(upkeep.tmp_dir(SLUG)) / "prompt.md").read_text())
+
+    def test_a_fix_round_that_rewords_its_bug_line_goes_to_review_and_one_with_a_new_bug_goes_back(self):
+        self.start()
+        clone = upkeep.clone_path(SLUG)
+        (Path(clone) / "tests/t.py").write_text("assert pick() == 'last'\n")
+        self.git(clone, "commit", "-q", "-m", "test: the last folder", "--", "tests/t.py")
+        self.finish(summary="Fix the pick\n\nBUG(last-folder): the last folder was skipped\n")
+        self.assertEqual(self.advance()["phase"], "reviewing")
+        for edit, summary in (("y = 3", "BUG(last-folder): the final folder was skipped\n"),  # the bug said anew
+                              ("y = 4", "")):  # the fix dropped
+            self.review_ends("VERDICT: findings\n\n1. Trim the helper.\n")
+            self.assertEqual(self.advance()["phase"], "fixing")
+            (Path(clone) / "engine/a.py").write_text(f"{edit}\n")  # each fix round's own edit
+            self.finish(summary=f"Fix the pick\n\n{summary}", edit=False)
+            self.assertEqual(self.advance()["phase"], "reviewing")
+        self.review_ends("VERDICT: findings\n\n1. The first folder runs twice.\n")
+        self.assertEqual(self.advance()["phase"], "fixing")
+        (Path(clone) / "engine/a.py").write_text("y = 5\n")
+        self.finish(summary="Fix the pick\n\nBUG(twice): the first folder ran twice\n", edit=False)
+        state = self.advance()
+        self.assertEqual((state["phase"], state["sent"]), ("fixing", ["tests"]))  # a new bug wants its own test first
+
+    def test_only_a_first_commit_of_tests_alone_since_the_start_counts_as_the_test_first(self):
+        self.start()
+        clone, base = upkeep.clone_path(SLUG), upkeep.load(SLUG)["base"]
+
+        def commit(*files):
+            for name in files:
+                (Path(clone) / name).write_text(f"# after {self.git(clone, 'rev-parse', 'HEAD')}")  # new each time
+            self.git(clone, "add", "-A")
+            self.git(clone, "commit", "-q", "-m", "x")
+            return self.git(clone, "rev-parse", "HEAD").strip()
+
+        commit("tests/t.py", "engine/a.py")
+        before = commit("tests/t_test.py")
+        self.assertFalse(upkeep.tests_first(clone, base))  # the test came with the fix, the later one counts not
+        reviewed = commit("tests/u.test.js")
+        self.assertTrue(upkeep.tests_first(clone, before))
+        head = commit("engine/a.py")
+        self.assertFalse(upkeep.tests_first(clone, reviewed))  # a fix round's: the earlier test is not its own
+        self.assertFalse(upkeep.tests_first(clone, head))  # nothing since
+
+    def test_a_bug_fix_with_no_test_commit_or_no_audit_goes_back_to_the_agent_with_why(self):
+        self.start()
+        self.finish(summary="Fix the pick\n\nBUG(last-folder): the last folder was skipped\n", audit=None)
+        for gate in ("audit", "tests"):
+            state = self.advance()
+            self.assertEqual((state["phase"], state["sent"][-1], len(self.starts)), ("implementing", gate, 1))
+            self.assertIn(upkeep.NOTES[gate], (Path(upkeep.tmp_dir(SLUG)) / "prompt.md").read_text())
+            self.starts.clear()
+            self.finish(summary="Fix the pick\n\nBUG(last-folder): the last folder was skipped\n", audit=None, edit=False)
+        state = self.advance()
+        self.assertEqual((state["phase"], "sent" in state), ("reviewing", False))  # each rule sends it back once
 
     def test_nothing_changed_means_no_branch_no_pr_and_the_folder_in_the_state(self):
         self.start()
@@ -855,6 +949,15 @@ class Status(Remote):
         self.assertEqual((resumed["phase"], resumed["reviewed"], resumed["branch"]), ("reviewing", stopped["base"], stopped["branch"]))
         self.assertIn("engine/new.py", self.git(upkeep.clone_path(SLUG), "status", "--porcelain"))
         self.assertIn("no stopped upkeep run", self.err.getvalue())
+
+    def test_a_retry_forgets_the_rules_a_stopped_run_was_sent_back_for(self):
+        self.tend()
+        self.finish(audit=None)
+        self.assertEqual(upkeep.advance(SLUG, self.say, clock=lambda: T0)["sent"], ["audit"])
+        self.finish(code=1, edit=False)
+        self.assertEqual(upkeep.advance(SLUG, self.say, clock=lambda: T0)["phase"], "needs-you")
+        self.assertEqual(self.main("--here", "upkeep", "retry", SLUG), 0, self.err.getvalue())
+        self.assertNotIn("sent", upkeep.load(SLUG))  # the next fix round is checked afresh
 
     def test_the_step_command_steps_the_repo(self):
         self.tend()

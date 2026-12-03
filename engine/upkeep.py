@@ -36,14 +36,14 @@ SOURCE = re.compile(
     r"^(?!.*(test|spec|generated|vendor|migration|docs?/|dist/|build/|node_modules|\.d\.ts\Z|\.min\.)).*\.(py|[jt]sx?|go|rs|swift|kt|rb)\Z",
     re.IGNORECASE,
 )
-# Today's /maintain prompt, word for word, `{}` the folder.
+# Today's /maintain prompt, word for word but for the rules' bug-fix exception, `{}` the folder.
 MAINTAIN = (
     "Start from the folder `{}`: look over the files directly in it (subfolders get their own turn), pick the one or "
     "two spots most worth simplifying, and simplify them and the code they connect to (what they import, what calls "
     "them, and sibling files with the same patterns). Delete dead code and needless abstractions, merge duplication, cut "
     "lines, and remove clear waste such as repeated work and needless database queries or API calls. Keep the PR "
-    "focused on those spots and make no comment-only cuts. No behavior change. The code must not grow. If nothing is "
-    "worth changing, change nothing."
+    "focused on those spots and make no comment-only cuts. No behavior change. The code must not grow. Only a bug "
+    "fix and its test, as the rules above say, may do either. If nothing is worth changing, change nothing."
 )
 PASSES = {"simplify": MAINTAIN}
 INSTALLED = ("node_modules", ".venv", "venv", "__pycache__", ".pnpm-store", ".bundle", "vendor/bundle")  # dependency folders
@@ -53,6 +53,15 @@ LIVE = ACTIVE + ("checks",)  # the phases of a loop that is going on: the PR wai
 RELEASED = ("nothing", "draft", "merged", "closed", "dismissed")  # the phases in which a loop is over and its clone is let go
 LIMIT = f"still going after {MAX_LAUNCHES} rounds"
 FINDINGS = "\n\n# Review findings\n\n"
+BUG = re.compile(r"^\W*BUG(?:\(([^)\n]*)\))?:(.*)", re.IGNORECASE | re.MULTILINE)  # a bug fix: BUG(name): what
+TEST = re.compile(r"(^|/)(tests?|specs?|__tests__)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")  # a test file's path
+NOTES = {  # why the agent is sent back before the review, once each
+    "audit": "Your last run ended without a self-audit. Audit your diff now (correctness, leftovers, scope, missing "
+    "tests), fix what you find, and write your audit to the file named by `$OMAINTAIN_AUDIT`.",
+    "tests": "Your summary's `BUG(name):` line calls this a bug fix, but the first commit of this round does not hold only "
+    "tests. Commit the test that fails without the fix on its own, before any other commit (`git add` and `git commit` "
+    "of the test files only), or drop the `BUG(name):` line if it is no fix.",
+}
 FAILED = "\n\n# Failed checks\n\n"
 BRANCH = "omaintain/upkeep-"  # before the date and time: the only branches the engine pushes
 TITLE_MAX = 72
@@ -131,16 +140,17 @@ def with_findings(first: str, findings: str) -> str:
     return f"{first.split(FINDINGS, 1)[0].rstrip()}{FINDINGS}{findings.strip()}\n"
 
 
-def review_prompt(state: Dict[str, Any], summary: str, head: str) -> str:
+def review_prompt(state: Dict[str, Any], summary: str, head: str, audit: str = "") -> str:
     """The reviewer's: the user's review rules (else the shipped ones), the change to read, the pass the agent had to keep, the agent's summary
-    and the findings it answers, if any."""
+    and self-audit, and the findings it answers, if any."""
     told = [
         agents.instructions(agents.UPKEEP_REVIEW).rstrip(), "",
         "# The change", "",
         f"- Read it with `git diff {state['base']}..HEAD`; the change is at {head}, the default branch is `{state['default']}`.",
         f"- Verdict file: {state['verdict']}", "",
         "# The pass", "", PASSES[state["pass"]].replace("{}", state["folder"], 1), "",
-        "# The agent's summary", "", summary.strip() or "(none)",
+        "# The agent's summary", "", summary.strip() or "(none)", "",
+        "# The agent's self-audit", "", audit.strip() or "(none)",
     ]  # fmt: skip
     if state.get("findings"):
         told += ["", "# The previous verdict's findings", "", state["findings"]]
@@ -197,6 +207,35 @@ def go(state: Dict[str, Any], phase: str, do: str) -> Tuple[Dict[str, Any], List
     return state, [{"do": do}]
 
 
+def unmet(state: Dict[str, Any], seen: Dict[str, Any]) -> str:
+    """The rule the agent's change broke that has not sent it back since its last review, else "": no self-audit before
+    the first review, or a bug fix its summary labels anew whose round did not start with a test-only commit."""
+    sent = state.get("sent") or []
+    if "audit" not in sent and not state.get("reviewed") and not (seen.get("audit") or "").strip():
+        return "audit"
+    if "tests" not in sent and new_bugs(state, seen.get("summary") or "") and not seen.get("tests_first"):
+        return "tests"
+    return ""
+
+
+def bugs(summary: str) -> List[str]:
+    """The names of the bug fixes the summary labels, one `BUG(name):` line each; a line with no name goes by its text."""
+    return [(name or text).strip().lower() for name, text in BUG.findall(summary)]
+
+
+def new_bugs(state: Dict[str, Any], summary: str) -> List[str]:
+    """The summary's bug fixes that the last review did not see: a line said anew keeps its name, another bug has its own."""
+    return [name for name in bugs(summary) if name not in (state.get("bugs") or [])]
+
+
+def tests_first(where: str, start: str) -> bool:
+    """Whether the first commit after `start` touches test files only: a bug fix's failing test, committed before its
+    fix, which the engine commits. Raises agents.Error."""
+    out = must(where, "log", "--reverse", "--format=%x01", "--name-only", f"{start}..HEAD")
+    commits = [names for chunk in out.split("\x01") if (names := [name for name in chunk.splitlines() if name.strip()])]
+    return bool(commits) and all(TEST.search(name) for name in commits[0])
+
+
 def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The next state and what to do, from what the engine saw after the agent or the reviewer: whether it is done, its
     exit code and log, whether anything changed, the verdict's text, a git error, and whether the repo merges. The state
@@ -223,7 +262,11 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
     elif phase == "implementing" and not seen.get("changed"):
         state.update(phase="nothing", reason=f"nothing to change in {state['folder']}")
         return state, []
-    elif phase != "reviewing":  # the agent's change, or its fix, goes to the reviewer
+    elif phase != "reviewing":  # the agent's change, or its fix, goes to the reviewer, unless it broke a rule
+        gate = unmet(state, seen)
+        if gate:
+            state["sent"] = [*state.get("sent", []), gate]
+            return go(state, phase, "again")
         return go(state, "reviewing", "review")
     else:
         found, full = review.verdict(seen.get("verdict"), None)
@@ -464,7 +507,7 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     starts[role] = starts.get(role, 0) + 1
     what = {"implement": "implement", "review": f"review round {starts[role]}", "fix": f"fix round {starts[role]}", "ci": f"CI fix round {starts[role]}"}[role]
     try:
-        for stale in (done, tmp):
+        for stale in (done, tmp) if role == "review" else (done, tmp, named(slug, "audit.md")):  # each run audits anew
             agents.remove(stale)
         os.makedirs(tmp, mode=0o700)
         prompt_path = os.path.join(tmp, "prompt.md")
@@ -472,7 +515,8 @@ def start_agent(slug: str, state: Dict[str, Any], at: datetime.datetime, start: 
     except OSError as error:
         raise agents.Error(f"can't prepare the run: {error}") from None
     facts = agents.Facts(slug, state["default"], "", "", [], state["branch"], None, path)
-    own = {"OMAINTAIN_SUMMARY": named(slug, "summary.md"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}
+    own = {"OMAINTAIN_SUMMARY": named(slug, "summary.md"), "OMAINTAIN_AUDIT": named(slug, "audit.md")}
+    own.update(TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     env = {k: v for k, v in {**os.environ, **identity(path), **own}.items() if k != "CI"}
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-upkeep-{stem(slug)}-{time.time_ns()}")
     cmd = agents.command(preset, prompt_path, facts, extra)
@@ -518,12 +562,15 @@ def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, star
     """Start the reviewer in the same clone, committing the change unless this is a retry of the stopped head."""
     if not keep_head:
         commit(slug, state)
+    state.pop("sent", None)  # each review starts the rules' send-backs afresh, a retry's too
     verdict_path = named(slug, f"verdict-{at:%Y%m%d-%H%M%S}.md")
     agents.remove(verdict_path)  # one from this second's earlier reviewer is not this one's
     state["verdict"] = verdict_path
     head = state["reviewed"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
     summary = github.redact(review.read(named(slug, "summary.md")) or "")
-    start_agent(slug, state, at, start, "review", review_prompt(state, summary, head), {"verdict": verdict_path, "sha": head})
+    state["bugs"] = bugs(summary)  # what this review sees, so a fix dropped and another added later is new
+    audit = github.redact(review.read(named(slug, "audit.md")) or "")
+    start_agent(slug, state, at, start, "review", review_prompt(state, summary, head, audit), {"verdict": verdict_path, "sha": head})
 
 
 def begin(state: Optional[Dict[str, Any]], at: datetime.datetime) -> Dict[str, Any]:
@@ -654,6 +701,11 @@ def look(slug: str, state: Dict[str, Any], at: datetime.datetime, stop: str = ""
             seen["changed"] = bool(must(clone_path(slug), "status", "--porcelain").strip()) or must(clone_path(slug), "rev-parse", "HEAD") != was
             if state.get("phase") == "reviewing":
                 seen["head"] = must(clone_path(slug), "rev-parse", "HEAD").strip()
+            elif state.get("phase") in ("implementing", "fixing"):  # for the rules checked before the review
+                seen["summary"] = review.read(named(slug, "summary.md")) or ""
+                seen["audit"] = review.read(named(slug, "audit.md")) or ""
+                start = state.get("reviewed") or state["base"]  # what this round started from
+                seen["tests_first"] = bool(new_bugs(state, seen["summary"])) and tests_first(clone_path(slug), start)
         except agents.Error as error:
             seen["error"] = str(error)
     return seen
@@ -814,7 +866,7 @@ def merge(slug: str, state: Dict[str, Any], head: str) -> bool:
 def release(slug: str) -> None:
     """Let go of what a loop that is over used: its clone, scratch files, summary and kept git config. Its logs and
     verdicts stay for agents.KEPT."""
-    for path in (clone_path(slug), tmp_dir(slug), named(slug, "summary.md"), trusted_config(slug)):
+    for path in (clone_path(slug), tmp_dir(slug), named(slug, "summary.md"), named(slug, "audit.md"), trusted_config(slug)):
         agents.remove(path)
 
 
@@ -908,6 +960,12 @@ def perform(
                 start_reviewer(slug, state, at, start)
             elif action["do"] == "fix":
                 start_agent(slug, state, at, start, "fix", with_findings(prompt(state["pass"], state["folder"]), state["findings"]))
+            elif action["do"] == "again":  # sent back before the review: its prompt, then the rule it broke
+                role, text = "implement", prompt(state["pass"], state["folder"])
+                if state["phase"] == "fixing":
+                    role, text = "fix", with_findings(text, state["findings"])
+                note = NOTES[state["sent"][-1]]
+                start_agent(slug, state, at, start, role, f"{text.rstrip()}\n\n# Before the review\n\n{note}\n")
             elif action["do"] == "ci-fix":
                 agents.remove(named(slug, "summary.md"))  # the fix's own, not the change's
                 catch_up(slug, state)
@@ -923,15 +981,13 @@ def perform(
     return state
 
 
-AGENT_PHASES = ("reviewing", "fixing", "fixing-ci")  # the phases an agent runs in
-
-
 def told(state: Dict[str, Any]) -> str:
     """What the engine says of the repo's state, for its log and the user."""
     number, ci_names = (state["pr"] or {}).get("number"), ", ".join((state.get("ci") or {}).get("failed") or [])
     return {
         "nothing": state["reason"],
         "needs-you": f"needs you: {state['reason']}",
+        "implementing": f"the agent works on {state['folder']} again",
         "reviewing": f"the change from {state['folder']} is under review",
         "fixing": f"the agent fixes the findings on {state['folder']}",
         "fixing-ci": f"the CI agent fixes failed checks ({ci_names})",
@@ -1033,8 +1089,8 @@ def advance(
         after, actions = step(state, {**seen, "merge": merging}, at)
         if seen.get("error") and (after["phase"] == "needs-you" or after.get("unread") != was):  # a read failing alike, once
             agents.note(log, f"[engine] {seen['error']}")
-        starts = any(action["do"] in ("review", "fix", "ci-fix") for action in actions)
-        before = starts and after["phase"] in AGENT_PHASES  # said before the next agent's section, whose diagnostics are read from
+        starts = any(action["do"] in ("review", "fix", "ci-fix", "again") for action in actions)
+        before = starts and after["phase"] in ACTIVE  # said before the next agent's section, whose diagnostics are read from
         with review.agent_slot(slug) if starts else contextlib.nullcontext(True) as free:
             if not free:
                 if "waiting for the agent" not in review.tail(log, 200):  # said once, not at each tick
@@ -1056,7 +1112,7 @@ def advance(
         watched(slug, state, say)
         warned = state["phase"] == "needs-you" or (state["phase"] == "checks" and state["reason"])
         said = told(state)
-        if not (before and state["phase"] in AGENT_PHASES):
+        if not (before and state["phase"] in ACTIVE):
             agents.note(log, f"[engine] {said}")
         say(f"{'WARN ' if warned else ''}upkeep {slug}: {github.redact(said)}")
         return state

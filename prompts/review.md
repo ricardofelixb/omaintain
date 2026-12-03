@@ -39,6 +39,10 @@ judge each one, and dig further with the commands below wherever the report does
 5. Each fix of a failing check is a real fix. Those commits are part of what you review, also when the failure was
    upstream's or older than the merge: each one fixes the cause in a commit of its own, and none deletes, skips or
    weakens a test or switches a check off.
+6. The other agent's own edits keep its rules: each is the smallest complete change, reuses existing helpers rather
+   than adding new ones, and leaves nothing behind (debug output, dead code, stray files); a bug fix has a commit
+   holding only its failing test before the fix. Its self-audit, listed after the facts, is there and true to the
+   diff. A broken rule, or a missing audit, is a finding.
 
 ## A later round
 

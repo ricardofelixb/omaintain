@@ -23,8 +23,8 @@ CLAIM, PUSH1, PUSH2, OTHER = "c" * 40, "1" * 40, "2" * 40, "9" * 40
 FACTS = {"base": "main", "theirs": "main", "sha": "u" * 40, "files": ["src/app.ts"], "parent": "up/app", "pr": 1}
 
 
-def seen(done=True, head=CLAIM, verdict=None, log="", code=0, reply=None):
-    return {"done": done, "code": code if done else None, "head": head, "verdict": verdict, "log": log, "reply": reply}
+def seen(done=True, head=CLAIM, verdict=None, log="", code=0, reply=None, audit="checked the diff"):
+    return {"done": done, "code": code if done else None, "head": head, "verdict": verdict, "log": log, "reply": reply, "audit": audit}
 
 
 def todo(actions):
@@ -141,6 +141,23 @@ class Step(unittest.TestCase):
         self.assertEqual((judged["phase"], judged["round"], judged["reviewed"], judged["answer"]), ("reviewing", 1, CLAIM, reply))
         more, actions = review.step(judged, seen(head=CLAIM, verdict="VERDICT: findings\n1. x"), T0 + 2 * HOUR)
         self.assertEqual((more["phase"], todo(actions)), ("resolving", ["start-resolver"]))  # the first findings on that head
+
+    def test_a_first_resolver_with_no_self_audit_goes_back_once_then_to_the_reviewer(self):
+        state = self.claimed()
+        said = "[tool result] AUDIT: an old checklist\n[assistant] Merged and pushed.\n"  # its output is no audit
+        back, actions = review.step(state, seen(head=PUSH1, log=said, audit=None), T0 + HOUR)
+        self.assertEqual((back["phase"], back["round"], back["launches"], todo(actions)), ("resolving", 1, 2, ["start-resolver"]))
+        self.assertTrue(back["unaudited"])
+        reviewed, actions = review.step(back, seen(head=PUSH1, audit=" \n"), T0 + HOUR)  # still none: asked once
+        self.assertEqual((todo(actions), reviewed["audit"]), (["start-reviewer"], ""))  # the reviewer takes it
+        self.assertNotIn("unaudited", reviewed)
+        later, actions = review.step(self.answered(), seen(head=PUSH2, audit=None), T0 + 3 * HOUR)
+        self.assertEqual(todo(actions), ["start-reviewer"])  # after the first review the reviewer judges alone
+
+    def test_the_audit_send_back_counts_toward_the_launch_limit(self):
+        state = {**self.claimed(), "launches": review.LAUNCHES}
+        done, actions = review.step(state, seen(head=PUSH1, audit=None), T0 + HOUR)
+        self.assertEqual((done["phase"], done["reason"]), ("needs-you", "limit"))
 
     def test_an_agent_that_fails_without_a_push_needs_the_user(self):
         state = self.claimed()
@@ -433,6 +450,18 @@ class Prompts(unittest.TestCase):
         later = review.with_findings(again, 2, "1. x", "/a/me-app.reply.md")
         self.assertEqual((review.FIRST in later, review.AGAIN in later, review.FIX in later), (False, False, True))
 
+    def test_a_resolver_sent_back_for_its_audit_is_told_why_and_keeps_its_reply(self):
+        base = agents.prompt(self.facts, "instructions", review=True)
+        back = review.with_findings(base, 1, "", "/a/me-app.reply.md", audit=True)
+        self.assertEqual((back.count(review.UNAUDITED), review.AGAIN in back), (1, False))
+        self.assertNotIn(review.UNAUDITED, review.with_findings(back, 2, "1. x"))
+        Path(review.reply_file("me/app")).parent.mkdir(parents=True, exist_ok=True)
+        Path(review.reply_file("me/app")).write_text("why")
+        review.resolver_prompt("me/app", base, {**review.begin(CLAIM, FACTS), "round": 1, "unaudited": True})
+        self.assertEqual(Path(review.reply_file("me/app")).read_text(), "why")
+        review.resolver_prompt("me/app", base, {**review.begin(CLAIM, FACTS), "round": 1})
+        self.assertFalse(Path(review.reply_file("me/app")).exists())
+
     def test_the_reviewer_gets_the_resolvers_answer_to_its_findings(self):
         state = {**review.begin(CLAIM, FACTS), "round": 2, "reviewed": PUSH1, "findings": "1. a.txt lost X", "answer": "1. X is upstream's"}
         text = review.reviewer_prompt("me/app", state, "m" * 40, "/v").split("# Review the merge")[0]
@@ -440,6 +469,11 @@ class Prompts(unittest.TestCase):
         self.assertNotIn("answer to them", review.reviewer_prompt("me/app", {**state, "answer": ""}, "m" * 40, "/v"))
         first = review.reviewer_prompt("me/app", {**state, "round": 1, "findings": ""}, "m" * 40, "/v")
         self.assertIn("# The other agent's answer on why it pushed no merge\n\n1. X is upstream's", first)
+
+    def test_the_reviewer_gets_the_resolvers_self_audit_or_none(self):
+        state = {**review.begin(CLAIM, FACTS), "round": 1, "reviewed": PUSH1, "audit": "Scope: README only."}
+        self.assertIn("# The other agent's self-audit\n\nScope: README only.", review.reviewer_prompt("me/app", state, "m" * 40, "/v"))
+        self.assertIn("# The other agent's self-audit\n\n(none)", review.reviewer_prompt("me/app", {**state, "audit": ""}, "m" * 40, "/v"))
 
     def facts_of(self, conventions=False):
         state = {**review.begin(CLAIM, FACTS), "round": 2, "reviewed": PUSH2, "findings": "1. earlier finding"}

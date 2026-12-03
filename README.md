@@ -531,6 +531,13 @@ On each scheduled day, a run takes each repo that is switched on, one folder at 
 4. A ready PR waits for its checks: green ones squash-merge it, failed ones start the agent again with the failed logs
    until they pass.
 
+The agents of both loops, the fork resolver and the upkeep agent, work by the same rules, which their reviewers check:
+the smallest complete change, existing helpers reused, a bug fix's failing test committed alone before the fix, the
+repo's checks run, and an audit of their own diff, written to the file `$OMAINTAIN_AUDIT` names and shown to the
+reviewer. The engine holds two of them itself: a first change with no audit goes back to the agent once before the
+first review, and so does an upkeep round whose summary labels a new bug fix (a `BUG(name):` line, the one behavior
+change upkeep allows) but whose first commit holds more than tests. Each send-back counts as an agent start.
+
 A repo has one open upkeep PR at a time: while the last one is open (a draft or a PR that needs you), its slots are skipped (and "Run now"
 says it waits on PR #N). Each timer run reads the PR from GitHub; once merged or closed, the next slot takes the next folder (a closed PR is read again, in case you reopen it). A repo switched off keeps its last run while its PR is open, so switching it on again does not open a second one.
 

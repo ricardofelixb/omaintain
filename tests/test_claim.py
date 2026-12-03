@@ -100,8 +100,11 @@ class ClaimCase(SyncCase):
         return head
 
     def agent_exits(self):
-        """The loop's current run ends well: its exit code is what the loop reads."""
-        done = ((review.load("me/app") or {}).get("run") or {}).get("done")
+        """The loop's current run ends well, a resolver with its self-audit: its exit code is what the loop reads."""
+        run = (review.load("me/app") or {}).get("run") or {}
+        done = run.get("done")
+        if run.get("role") == "resolver":
+            (self.agent_dir() / "me-app.audit.md").write_text("Checked the merge.\n")
         if done:
             Path(done).write_text("0\n")
 
@@ -751,7 +754,7 @@ class ReviewClaim(ClaimCase):
         self.assertIn(review.FIRST, told)
         self.assertFalse(reply.exists())
         reply.write_text("The claim already holds the right merge: upstream's change is in it.\n")
-        (self.agent_dir() / "me-app.resolver-1.done").write_text("0\n")
+        self.agent_exits()
         self.assertEqual(self.run_forks(), [])
         loop = self.loop()
         self.assertEqual((loop["phase"], loop["round"], len(self.spawned)), ("reviewing", 1, 2))
@@ -1223,6 +1226,7 @@ class ReviewClaim(ClaimCase):
         self.claimed_run()
         tmp = Path(agents.tmp_dir("me/app"))
         self.assertEqual({self.spawned[0][1]["env"][name] for name in ("TMPDIR", "TMP", "TEMP")}, {str(tmp)})
+        self.assertEqual(self.spawned[0][1]["env"]["OMAINTAIN_AUDIT"], agents.named("me/app", ".audit.md"))  # the resolver's
         (tmp / "bundle").write_text("scratch")
         with mock.patch.object(review, "finished", return_value=(False, None)):
             self.run_forks()
@@ -1231,6 +1235,7 @@ class ReviewClaim(ClaimCase):
         self.gh.runs[head] = ["completed success CI"]
         self.run_forks()
         self.assertEqual((self.spawned[1][1]["env"]["TMPDIR"], list(tmp.iterdir())), (str(tmp), []))  # the reviewer's
+        self.assertNotIn("OMAINTAIN_AUDIT", self.spawned[1][1]["env"])
         self.run_forks()  # it stopped, with no verdict
         self.assertEqual((self.loop()["phase"], tmp.exists()), ("needs-you", False))
 
