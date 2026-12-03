@@ -22,7 +22,8 @@ commits as a merge commit. You never clone or list anything yourself.
   upstream's, and a fork is compared again only when one of the two moved since its last count.
 - Only the forks of the account `gh` is signed in as are listed; organization forks are left out.
 - The PR is merged by the engine, with a merge commit, once the checks that count have passed: the ones the default
-  branch's protection requires, or every check run when it requires none. Failed checks leave it open with a `WARN`.
+  branch's protection requires, or every check run when it requires none or has none (a private repo on GitHub Free
+  can't have protection). Failed checks leave it open with a `WARN`.
   The runner opens a new PR if it hasn't synced the fork or found it current since the latest slot. Merging a PR
   does not by itself count as servicing a slot.
 - A push restarts a PR's checks, so once the runner services a slot, new upstream commits wait for the next slot.

@@ -16,6 +16,9 @@ from engine import github
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
 GRACE = 900  # seconds a commit may go without check runs before having none counts as passing
 CLA = re.compile(r"\bcla\b", re.IGNORECASE)  # the CLA check, which fails over 100 commits and means nothing to a fork
+# GitHub's answer, undocumented as of 2026-12, for the protection of a private repo whose plan has none (its docs: protected
+# branches are for public repos only on GitHub Free): "Upgrade to GitHub Pro or make this repository public ..." (HTTP 403)
+NO_PLAN = re.compile(r"Upgrade to GitHub \w+ or make this repository public to enable this feature\.? \(HTTP 403\)")
 
 
 class Run(NamedTuple):
@@ -33,10 +36,11 @@ def now() -> datetime.datetime:
 
 
 def required_checks(slug: str, base: str) -> Set[str]:
-    """The checks the protection of branch `base` requires; none when it has no protection (a 404)."""
+    """The checks the protection of branch `base` requires; none when it has no protection (a 404), or its repo is
+    private on a plan without protection (a 403 that says so)."""
     endpoint = f"repos/{slug}/branches/{base}/protection/required_status_checks"
     code, out = github.gh(slug, "api", endpoint, "--jq", ".contexts // [] | .[]", json_out=True)
-    if code and "HTTP 404" not in out:
+    if code and "HTTP 404" not in out and not NO_PLAN.search(out):
         raise Failed(f"reading the required checks of {base} failed (exit {code}): {github.last(out)}")
     return set() if code else {line.strip() for line in out.splitlines() if line.strip()}
 
