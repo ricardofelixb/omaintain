@@ -170,6 +170,34 @@ class Watch(unittest.TestCase):
         # its subscription is left to expire: GitHub hands the same one to any client of this PR and these events
         self.assertNotIn("event-subscriptions", (self.base / "args").read_text())
 
+    def test_a_pr_waiting_on_checks_it_merges_after_is_also_read_every_few_minutes(self):
+        self.script("err Event subscriptions are in preview and not enabled for this account: HTTP 403", "exit 1")
+        self.assertEqual(self.listen(), "failed")  # no events for this account: the poller still reads the PR
+        watch.keep("upkeep", SLUG, 12, self.said.append, poll=True)
+        poller = watch.poller("upkeep", SLUG, 12)
+        self.assertEqual(self.started, [(mock.ANY, poller, poller)])
+        self.assertIn("watch --poll upkeep me/app 12", self.started[0][0])
+        self.assertEqual(watch.parse(poller), ("upkeep", SLUG, 12))
+        self.live.append(poller)
+        watch.keep("upkeep", SLUG, 12, self.said.append, poll=True)
+        self.assertEqual(len(self.started), 1)  # it runs: not a second one
+        watch.keep("upkeep", SLUG, 12, self.said.append)  # its checks finished: it stops
+        self.assertEqual(self.live, [])
+
+    def test_the_poller_wakes_the_step_until_the_step_ends_the_wait(self):
+        unit = watch.poller("fork", SLUG, 12)
+        os.environ[watch.OWN] = unit
+        self.live.append(unit)
+        naps = []
+
+        def wake():
+            self.wakes += 1
+            watch.keep("fork", SLUG, 12 if self.wakes < 3 else None, self.said.append, poll=self.wakes < 3)
+
+        with mock.patch.object(watch.time, "sleep", naps.append):
+            self.assertEqual(watch.poll("fork", SLUG, 12, wake, self.said.append), "left")
+        self.assertEqual((self.wakes, naps, self.live), (3, [watch.POLL] * 3, [unit]))  # it leaves on its own
+
     def test_sweep_stops_the_watchers_of_repos_switched_off(self):
         self.live += [watch.name("upkeep", SLUG, 12), watch.name("fork", "me/fork", 3)]
         watch.sweep()
@@ -181,6 +209,7 @@ class Watch(unittest.TestCase):
             with mock.patch.object(watch, "keep") as keep:
                 upkeep.watched(SLUG, {"phase": phase, "pr": {"number": 12}}, self.said.append)
             self.assertEqual(keep.call_args.args[:3], ("upkeep", SLUG, watched), phase)
+            self.assertEqual(keep.call_args.kwargs.get("poll"), phase == "checks", phase)  # it merges once they pass
         config.set_upkeep_enabled(SLUG, False)
         with mock.patch.object(watch, "keep") as keep:
             upkeep.watched(SLUG, {"phase": "checks", "pr": {"number": 12}}, self.said.append)
@@ -240,10 +269,10 @@ class Watch(unittest.TestCase):
             job.merge()
         self.assertEqual((job.merged, job.waiting), (True, 5))  # its checks start now: watched
 
-    def run_fork(self, merged, waiting, **kw):
+    def run_fork(self, merged, waiting, merge=True, **kw):
         class Job:
             def __init__(self, *args):
-                self.merged, self.waiting, self.agent = False, None, None
+                self.merged, self.waiting, self.agent, self.settings = False, None, None, {"merge": merge}
 
             def tend(self):
                 self.merged, self.waiting = merged, waiting
@@ -263,14 +292,23 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.run_fork(True, 5).call_args.args[:3], ("fork", SLUG, 5))
         self.assertEqual(self.run_fork(True, None).call_args.args[:3], ("fork", SLUG, None))
 
-    def test_a_clean_fork_review_watches_its_readied_pr(self):
+    def test_a_sync_pr_waiting_on_checks_is_read_every_few_minutes_when_it_merges_after(self):
+        self.waits = []
+        self.assertEqual(self.run_fork(True, 5).call_args.kwargs, {"poll": True})
+        self.assertEqual(self.run_fork(True, 5, merge=False).call_args.kwargs, {"poll": False})  # the owner merges it
+        self.assertEqual(self.run_fork(True, None).call_args.kwargs, {"poll": False})
+
+    def test_a_clean_fork_review_runs_the_fork_which_merges_or_watches_its_readied_pr(self):
         from support import load_entry
 
-        entry = load_entry()
+        entry, runs = load_entry(), []
         clean = {"phase": "clean", "facts": {"pr": 5}}
-        with mock.patch.object(entry.review, "advance", lambda *a, **kw: clean), mock.patch.object(entry.config, "anything_on", lambda: True):
+        with mock.patch.object(entry.review, "advance", lambda *a, **kw: clean), mock.patch.object(entry.config, "anything_on", lambda: True), \
+                mock.patch.object(entry.config, "enabled_slugs", lambda: [SLUG]), \
+                mock.patch.object(entry.schedule, "run_lock", lambda wait: contextlib.nullcontext(True)), \
+                mock.patch.object(entry, "tend", lambda *a, **kw: runs.append((a, kw))):
             self.assertEqual(entry.step(SLUG), 0)
-        self.assertEqual([unit for _, unit, _ in self.started], [watch.name("fork", SLUG, 5)])
+        self.assertEqual(runs, [((False, SLUG, False), {"wait": entry.review.WAKE_WAIT})])
 
     def test_a_fork_wake_waits_for_the_review_step_that_holds_the_loop(self):
         self.waits = []
@@ -285,7 +323,9 @@ class Watch(unittest.TestCase):
                 mock.patch.object(entry.schedule, "run_lock", lambda wait: contextlib.nullcontext(True)), \
                 mock.patch.object(entry, "tend", lambda *a, **kw: runs.append((a, kw))):
             entry.watch_pr("fork", SLUG, 5)
-        self.assertEqual(runs, [((False, SLUG, False), {"wait": entry.review.WAKE_WAIT})])
+            with mock.patch.object(entry.watch, "poll", lambda kind, slug, number, wake, say: wake()):
+                self.assertEqual(entry.main(["--here", "watch", "--poll", "fork", SLUG, "5"]), 0)
+        self.assertEqual(runs, [((False, SLUG, False), {"wait": entry.review.WAKE_WAIT})] * 2)
 
 
 if __name__ == "__main__":
