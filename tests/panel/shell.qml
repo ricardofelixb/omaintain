@@ -342,6 +342,8 @@ ShellRoot {
         return line({phase: phase, folder: "src"}, friday)
       }), ["working on src · implementing", "working on src · reviewing", "working on src · waiting for checks", "working on src · fixing",
            "working on src · fixing CI"], "a loop at work says its folder and phase")
+      expect(["checks", "fixing-ci"].map(function(phase) { return line({phase: phase, folder: "apps/web/public", pr: {number: 256}}, friday) }),
+        ["PR #256 · waiting for checks", "PR #256 · fixing CI"], "a loop with a PR leads with it, not the folder")
       expect(["draft", "merged", "closed"].map(function(phase) { return line({phase: phase, folder: "src", pr: {number: 12}}, friday) }),
         ["PR #12 · draft", "PR #12 · merged", "PR #12 · closed"], "a PR says its number and where it stands")
       expect(line({phase: "nothing", folder: "src/ui"}, friday), "nothing worth changing in src/ui", "a pass that changed nothing")

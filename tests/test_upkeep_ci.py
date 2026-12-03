@@ -252,24 +252,32 @@ class Judging(Ci):
         self.clock -= datetime.timedelta(minutes=50)
         self.assertEqual((self.tick()["phase"], state["pushed"]["sha"]), ("checks", "e" * 40))
 
-    def test_a_github_read_of_the_failed_checks_that_fails_is_retried_not_taken_for_no_checks(self):
+    def test_a_github_read_of_the_failed_checks_that_fails_needs_you_in_one_sentence(self):
         self.in_checks()
         self.verdict, self.failed = "failed", ["test"]
         self.checks_answer = (1, "error connecting to api.github.com\n")
         state = self.tick()
-        self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("checks", [], []))
-        self.assertIn("error connecting", state["reason"])
-        self.assertTrue(any(line.startswith("WARN ") and "error connecting" in line for line in self.said))
-        self.checks_answer = None
-        self.assertEqual(self.tick()["phase"], "fixing-ci")
+        self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("needs-you", [], []))
+        self.assertEqual(state["reason"], "PR #12: gh pr checks failed (exit 1)")  # not taken for no checks
+        self.assertIn("error connecting", Path(state["log"]).read_text())  # the whole message is in the run's log
+        self.assertTrue(any(line.startswith("WARN ") and "needs you: PR #12: gh pr checks failed" in line for line in self.said))
 
-    def test_a_failed_log_read_is_retried_too(self):
+    def test_a_failed_log_read_needs_you_too(self):
         self.in_checks()
         self.verdict, self.failed = "failed", ["test"]
         with mock.patch.object(github, "gh", lambda slug, *args, json_out=False: (1, "boom") if args[:2] == ("run", "view") else self.gh(slug, *args, json_out=json_out)):
             state = self.tick()
-        self.assertEqual((state["phase"], self.starts), ("checks", []))
-        self.assertIn("boom", state["reason"])
+        self.assertEqual((state["phase"], state["reason"], self.starts), ("needs-you", "PR #12: gh run view 77 failed (exit 1)", []))
+        self.assertIn("boom", Path(state["log"]).read_text())
+
+    def test_a_required_checks_read_that_fails_needs_you_and_merges_nothing(self):
+        self.in_checks()
+        detail = "gh: Resource not accessible by personal access token (HTTP 403)"
+        with mock.patch.object(ci, "judge", mock.Mock(side_effect=ci.Failed(f"reading the required checks of main failed (exit 1): {detail}"))):
+            state = self.tick()
+        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "PR #12: reading the required checks of main failed (exit 1)"))
+        self.assertEqual(self.calls("pr", "merge"), [])
+        self.assertIn(detail, Path(state["log"]).read_text())
 
     def test_the_plain_status_shows_the_phase_the_pr_and_the_failed_checks_of_each_repo_with_a_run(self):
         self.in_fixing(("test", "lint"))
