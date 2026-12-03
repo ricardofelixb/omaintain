@@ -287,7 +287,7 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         reason = limit or f"{who} stopped with an error"
         if limit:  # retried past the reset; on the next hourly run when the harness doesn't say when
             ended = datetime.datetime.fromtimestamp(seen["ended"], datetime.timezone.utc) if seen.get("ended") else now
-            reset = agents.resets(seen["log"], ended) or now + datetime.timedelta(minutes=1)
+            reset = agents.resets(seen["log"], ended) or ended + datetime.timedelta(minutes=1)
             state["retry"] = {"at": stamp(reset), "phase": phase}
             if reset <= now:  # seen late, after the reset
                 state.update(phase="needs-you", reason=reason)

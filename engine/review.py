@@ -224,10 +224,11 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
     if limit:  # retried on the first step past the reset; the next one when the harness doesn't say when
         ended = datetime.datetime.fromtimestamp(seen.get("ended") or now, datetime.timezone.utc)  # a wake can come late
         reset = agents.resets(seen["log"], ended)
-        if reset and reset.timestamp() <= now:
+        retry = reset.timestamp() if reset else ended.timestamp() + 60
+        if retry <= now:
             return resume()
         stopped = needs_you("quota", limit)
-        state["retry"] = reset.timestamp() if reset else now + 60  # the next hourly run
+        state["retry"] = retry
         return stopped
     head = seen.get("head")
     if not head:  # GitHub can't say: the next step looks again
