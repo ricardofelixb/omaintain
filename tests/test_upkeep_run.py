@@ -896,6 +896,15 @@ class Status(Remote):
         self.assertIn("engine/new.py", self.git(upkeep.clone_path(SLUG), "status", "--porcelain"))
         self.assertIn("no stopped upkeep run", self.err.getvalue())
 
+    def test_a_retry_forgets_the_rules_a_stopped_run_was_sent_back_for(self):
+        self.tend()
+        self.finish(log="done\n")
+        self.assertEqual(upkeep.advance(SLUG, self.say, clock=lambda: T0)["sent"], ["audit"])
+        self.finish(code=1, edit=False)
+        self.assertEqual(upkeep.advance(SLUG, self.say, clock=lambda: T0)["phase"], "needs-you")
+        self.assertEqual(self.main("--here", "upkeep", "retry", SLUG), 0, self.err.getvalue())
+        self.assertNotIn("sent", upkeep.load(SLUG))  # the next fix round is checked afresh
+
     def test_the_step_command_steps_the_repo(self):
         self.tend()
         self.finish(edit=False)
