@@ -8,7 +8,6 @@ that PR. One that timed out or whose subscription expired is started again by th
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import queue
 import shlex
@@ -42,7 +41,9 @@ def name(kind: str, slug: str, number: int) -> str:
 
 def parse(unit: str) -> Optional[Tuple[str, str, int]]:
     """(kind, slug, number) of a watcher's unit or mark."""
-    rest = unit.split(".service")[0][len(PREFIX) :] if unit.startswith(PREFIX) else ""
+    for tail in (".log", ".failed", ".service"):  # the last ones only: a repo's name may hold ".service"
+        unit = unit[: -len(tail)] if unit.endswith(tail) else unit
+    rest = unit[len(PREFIX) :] if unit.startswith(PREFIX) else ""
     kind, _, rest = rest.partition("-")
     stem, _, number = rest.rpartition("-")
     if kind not in ("fork", "upkeep") or "." not in stem or not number.isdigit():
@@ -76,20 +77,14 @@ def units() -> List[str]:
     return [words[0] for words in found if len(words) >= 3 and words[2] in ("active", "activating", "reloading")]
 
 
-def url(slug: str, number: int) -> str:
-    return f"https://github.com/{slug}/pull/{number}"
-
-
 def stop(unit: str) -> None:
-    """A watcher stopped, and its subscription deleted: an account has only so many."""
+    """A watcher stopped. Its subscription is left to expire in 24 hours: GitHub hands the same one to every client of
+    that PR and those events, so deleting it could cut off another tool's."""
     global leaving
     if unit == own:
         leaving = True  # the step this watcher woke: it ends itself once that step is done
-        return
-    systemctl("stop", unit)
-    parsed = parse(unit)
-    if parsed:
-        drop(url(*parsed[1:]))
+    else:
+        systemctl("stop", unit)
 
 
 def usable() -> str:
@@ -151,21 +146,12 @@ def sweep() -> None:
                 os.remove(os.path.join(folder(), left))
 
 
-def drop(resource: str) -> None:
-    """The watcher's subscription to a PR no longer waited on, deleted; one another tool made, on other events, stays."""
-    code, out = github.run("gh", "api", "event-subscriptions", json_out=True)
-    with contextlib.suppress(ValueError, AttributeError, TypeError):
-        for held in json.loads(out).get("subscriptions", []) if code == 0 else []:
-            if held.get("resource_url") == resource and sorted(held.get("event_types") or []) == sorted(EVENTS):
-                github.run("gh", "api", "-X", "DELETE", f"event-subscriptions/{held['id']}")
-
-
 def listen(kind: str, slug: str, number: int, wake: Callable[[], object], say: Callable[[str], object]) -> str:
     """Wake the step once attached and after each batch of events, until the step ends the wait ("left"), gh times out
     ("timeout"), it couldn't attach ("failed": marked, so that it isn't started again) or it stopped after ("ended")."""
     global own
     own = os.environ.pop(OWN, "")
-    unit, resource = name(kind, slug, number), url(slug, number)
+    unit, resource = name(kind, slug, number), f"https://github.com/{slug}/pull/{number}"
     argv = ["gh", "event", "listen", "--resource", resource, "--event", ",".join(EVENTS), "--follow", "--timeout", TIMEOUT]
     try:
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -206,7 +192,6 @@ def listen(kind: str, slug: str, number: int, wake: Callable[[], object], say: C
                 except Exception as error:  # noqa: BLE001 -- a step that failed leaves the next event to try again
                     say(f"WARN {slug}: PR #{number}: {type(error).__name__}: {error}")
                 if leaving:
-                    drop(resource)
                     return "left"
         code = child.wait()
     finally:

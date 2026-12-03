@@ -108,7 +108,7 @@ class Job:
         self.required_checks: Optional[Set[str]] = None  # read once, when first needed
         self.agent: Optional[Dict[str, Any]] = None  # the agent this run saw at work or at its PR, for the report
         self.waiting: Optional[int] = None  # the PR that waits for its checks, watched (see watch)
-        self.merged = False  # merge() read every PR: else whether one waits is unknown
+        self.merged = False  # merge() read every PR and its review: else whether one waits is unknown
         self.request_serviced = False  # the sync finished or a resolver took the request
         self.loop_said = False  # this run said the review loop needs the user
 
@@ -603,6 +603,7 @@ class Job:
             raise Failed(f"gh pr create failed (exit {code}): {github.last(out)}")
 
     def merge(self) -> None:
+        unknown = False  # a PR whose review couldn't be read may still wait for its checks
         for pr in self.prs():
             if pr.title != TITLE:
                 self.retitle(pr.number)
@@ -622,6 +623,7 @@ class Job:
                 self.track(pr.number, pr.head, since, False)
                 approved = self.review_mark(pr.number, found[0])
                 if approved is None:
+                    unknown = True
                     self.log(f"sync PR #{pr.number} waits: its review comments can't be read")
                 elif approved[0] == "clean" and approved[1] != pr.head:  # pushed after the review; its claimer drafts it
                     self.log(f"sync PR #{pr.number} waits: it moved after its clean review on {found[1]}")
@@ -637,7 +639,7 @@ class Job:
                 self.ready(pr.number)
                 continue  # the checks a draft skips start now: they are read on a later run
             self.settle(pr, *self.checks(pr.head, agent))
-        self.merged = True
+        self.merged = not unknown
 
     def young(self, sha: str) -> bool:
         """Whether the agent that pushed sha can still be working on it. A commit git doesn't know counts as new."""
