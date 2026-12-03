@@ -205,14 +205,14 @@ class Phase(Ci):
         state = self.tick()
         self.assertEqual((state["phase"], os.path.lexists(upkeep.clone_path(SLUG)), self.judged), ("draft", False, []))
 
-    def test_a_github_read_that_fails_needs_you_and_stops_reading(self):
+    def test_a_github_read_that_fails_waits_for_the_next_run_with_a_short_reason(self):
         self.in_checks()
         with mock.patch.object(ci, "judge", side_effect=ci.Failed("reading the check runs of abc failed (exit 1): HTTP 502")):
             state = self.tick()
-        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "PR #12: reading the check runs of abc failed (exit 1)"))
-        self.assertTrue(any(line.startswith("WARN ") and "needs you: PR #12" in line for line in self.said))
-        judged = len(self.judged)
-        self.assertEqual((self.tick()["phase"], len(self.judged)), ("needs-you", judged))
+        self.assertEqual((state["phase"], state["reason"]), ("checks", "PR #12: reading the check runs of abc failed (exit 1)"))
+        self.assertTrue(any(line.startswith("WARN ") and line.endswith("waits for its checks: PR #12: reading the check runs of abc failed (exit 1)") for line in self.said))
+        self.assertIn("HTTP 502", Path(state["log"]).read_text())  # the whole message is in the run's log
+        self.assertEqual(self.tick()["reason"], "")
 
 
 class Judging(Ci):
@@ -252,32 +252,36 @@ class Judging(Ci):
         self.clock -= datetime.timedelta(minutes=50)
         self.assertEqual((self.tick()["phase"], state["pushed"]["sha"]), ("checks", "e" * 40))
 
-    def test_a_github_read_of_the_failed_checks_that_fails_needs_you_in_one_sentence(self):
+    def test_a_github_read_of_the_failed_checks_that_fails_is_retried_with_a_short_reason(self):
         self.in_checks()
         self.verdict, self.failed = "failed", ["test"]
         self.checks_answer = (1, "error connecting to api.github.com\n")
         state = self.tick()
-        self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("needs-you", [], []))
-        self.assertEqual(state["reason"], "PR #12: gh pr checks failed (exit 1)")  # not taken for no checks
+        self.assertEqual((state["phase"], self.starts, self.calls("run", "view")), ("checks", [], []))  # not taken for no checks
+        self.assertEqual(state["reason"], "PR #12: gh pr checks failed (exit 1)")
         self.assertIn("error connecting", Path(state["log"]).read_text())  # the whole message is in the run's log
-        self.assertTrue(any(line.startswith("WARN ") and "needs you: PR #12: gh pr checks failed" in line for line in self.said))
+        self.assertTrue(any(line.startswith("WARN ") and "PR #12: gh pr checks failed (exit 1)" in line for line in self.said))
+        self.checks_answer = None
+        self.assertEqual(self.tick()["phase"], "fixing-ci")
 
-    def test_a_failed_log_read_needs_you_too(self):
+    def test_a_failed_log_read_is_retried_too(self):
         self.in_checks()
         self.verdict, self.failed = "failed", ["test"]
         with mock.patch.object(github, "gh", lambda slug, *args, json_out=False: (1, "boom") if args[:2] == ("run", "view") else self.gh(slug, *args, json_out=json_out)):
             state = self.tick()
-        self.assertEqual((state["phase"], state["reason"], self.starts), ("needs-you", "PR #12: gh run view 77 failed (exit 1)", []))
+        self.assertEqual((state["phase"], state["reason"], self.starts), ("checks", "PR #12: gh run view 77 failed (exit 1)", []))
         self.assertIn("boom", Path(state["log"]).read_text())
 
-    def test_a_required_checks_read_that_fails_needs_you_and_merges_nothing(self):
+    def test_a_required_checks_read_that_fails_merges_nothing_until_a_read_succeeds(self):
         self.in_checks()
         detail = "gh: Resource not accessible by personal access token (HTTP 403)"
         with mock.patch.object(ci, "judge", mock.Mock(side_effect=ci.Failed(f"reading the required checks of main failed (exit 1): {detail}"))):
             state = self.tick()
-        self.assertEqual((state["phase"], state["reason"]), ("needs-you", "PR #12: reading the required checks of main failed (exit 1)"))
+        self.assertEqual((state["phase"], state["reason"]), ("checks", "PR #12: reading the required checks of main failed (exit 1)"))
         self.assertEqual(self.calls("pr", "merge"), [])
         self.assertIn(detail, Path(state["log"]).read_text())
+        self.verdict = "passed"
+        self.assertEqual((self.tick()["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
 
     def test_the_plain_status_shows_the_phase_the_pr_and_the_failed_checks_of_each_repo_with_a_run(self):
         self.in_fixing(("test", "lint"))

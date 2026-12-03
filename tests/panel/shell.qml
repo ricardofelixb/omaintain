@@ -363,6 +363,9 @@ ShellRoot {
                      {slug: "me/off", enabled: false, run: {phase: "needs-you", reason: "old"}},
                      {slug: "me/ok", enabled: true, run: {phase: "draft", pr: {number: 2}}}]
       expect(Model.needsYouCount(repos), 1, "only a repo that is on and needs you counts")
+      const unread = {phase: "checks", folder: "src", pr: {number: 256}, reason: "PR #256: reading the required checks of main failed (exit 1)"}
+      expect([Model.upkeepNeedsYou({enabled: true, run: unread}), Model.needsYouCount([{slug: "me/web", enabled: true, run: unread}]), line(unread, friday)],
+        [true, 1, "PR #256: reading the required checks of main failed (exit 1)"], "a PR whose checks can't be read needs you, and says why")
       expect([Model.needsYouCount(undefined), Model.needsYouCount([])], [0, 0], "none before the first listing")
       expect([Model.upkeepSummary("ok", repos), Model.upkeepSummary("ok", []), Model.upkeepSummary("", [])],
         ["2 of 3 repos switched on · 1 needs you", "no repos on GitHub you can push to", "the repos you can push to on GitHub"],
