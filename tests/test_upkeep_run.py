@@ -173,7 +173,7 @@ class Step(unittest.TestCase):
         state, actions = upkeep.step(implementing(launches=1), seen(log="done\n"), self.LATER)
         self.assertEqual((state["phase"], actions, state["sent"]), ("implementing", [{"do": "again"}], ["audit"]))
         state, actions = upkeep.step(state, seen(log="done\n"), self.LATER)
-        self.assertEqual((state["phase"], actions, "sent" in state), ("reviewing", [{"do": "review"}], False))
+        self.assertEqual((state["phase"], actions), ("reviewing", [{"do": "review"}]))
         fixed = implementing(phase="fixing", launches=3, reviewed="c" * 40)
         self.assertEqual(upkeep.step(fixed, seen(log="done\n"), self.LATER)[1], [{"do": "review"}])  # reviewed once: no gate
         state, actions = upkeep.step(implementing(launches=upkeep.MAX_LAUNCHES), seen(log="done\n"), self.LATER)
@@ -519,6 +519,19 @@ class After(Remote):
         self.assertEqual(self.advance()["phase"], "reviewing")
         self.assertEqual(self.git(clone, "log", "--format=%s", "main..HEAD").splitlines(), ["Fix the pick", "test: the last folder"])
 
+    def test_only_a_commit_of_tests_alone_counts_as_the_test_first(self):
+        self.start()
+        clone, base = upkeep.clone_path(SLUG), upkeep.load(SLUG)["base"]
+        (Path(clone) / "tests/t.py").write_text("assert pick() == 'last'\n")
+        (Path(clone) / "engine/a.py").write_text("fixed = True\n")
+        self.git(clone, "add", "-A")
+        self.git(clone, "commit", "-q", "-m", "test and fix")
+        self.assertFalse(upkeep.tests_first(clone, base))
+        (Path(clone) / "tests/t_test.py").write_text("assert True\n")
+        self.git(clone, "add", "-A")
+        self.git(clone, "commit", "-q", "-m", "test")
+        self.assertTrue(upkeep.tests_first(clone, base))
+
     def test_a_bug_fix_with_no_test_commit_or_no_audit_goes_back_to_the_agent_with_why(self):
         self.start()
         self.finish(summary="Fix the pick\n\nBUG: the last folder was skipped\n", log="done\n")
@@ -528,7 +541,8 @@ class After(Remote):
             self.assertIn(upkeep.NOTES[gate], (Path(upkeep.tmp_dir(SLUG)) / "prompt.md").read_text())
             self.starts.clear()
             self.finish(summary="Fix the pick\n\nBUG: the last folder was skipped\n", log="done\n", edit=False)
-        self.assertEqual(self.advance()["phase"], "reviewing")  # each rule sends it back once
+        state = self.advance()
+        self.assertEqual((state["phase"], "sent" in state), ("reviewing", False))  # each rule sends it back once
 
     def test_nothing_changed_means_no_branch_no_pr_and_the_folder_in_the_state(self):
         self.start()

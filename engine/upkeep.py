@@ -256,7 +256,6 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: datetime.datetime) ->
         if gate:
             state["sent"] = [*state.get("sent", []), gate]
             return go(state, phase, "again")
-        state.pop("sent", None)
         return go(state, "reviewing", "review")
     else:
         found, full = review.verdict(seen.get("verdict"), None)
@@ -551,6 +550,7 @@ def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, star
     """Start the reviewer in the same clone, committing the change unless this is a retry of the stopped head."""
     if not keep_head:
         commit(slug, state)
+    state.pop("sent", None)  # each review starts the rules' send-backs afresh, a retry's too
     verdict_path = named(slug, f"verdict-{at:%Y%m%d-%H%M%S}.md")
     agents.remove(verdict_path)  # one from this second's earlier reviewer is not this one's
     state["verdict"] = verdict_path
