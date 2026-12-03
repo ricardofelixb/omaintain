@@ -3,6 +3,7 @@ review of the exact head pushed readies the PR. The state machine is tested on p
 
 # pyright: basic
 
+import datetime
 import json
 import os
 import shlex
@@ -18,6 +19,7 @@ from engine import agents, config, github, review
 from support import ROOT
 
 HOUR = 3600
+UTC = datetime.timezone.utc
 T0 = 1_000_000.0
 CLAIM, PUSH1, PUSH2, OTHER = "c" * 40, "1" * 40, "2" * 40, "9" * 40
 FACTS = {"base": "main", "theirs": "main", "sha": "u" * 40, "files": ["src/app.ts"], "parent": "up/app", "pr": 1}
@@ -165,6 +167,29 @@ class Step(unittest.TestCase):
             done, actions = review.step(state, seen(head=head, code=code), T0 + HOUR)  # a push before a crash too
             self.assertEqual((done["phase"], done["reason"], todo(actions)), ("needs-you", "failed", ["comment"]))
         self.assertEqual(review.words(done), "the agent failed or never started")
+
+    LIMIT = "[assistant] You've hit your 5-hour limit · resets 7:20am (UTC)\n[result ERROR] error · 1 turns\n"
+
+    def test_a_run_stopped_by_a_usage_limit_starts_again_on_the_first_step_past_its_reset(self):
+        state = self.claimed()
+        stopped, actions = review.step(state, seen(code=1, log=self.LIMIT), T0 + 60)
+        self.assertEqual((stopped["phase"], stopped["reason"], todo(actions)), ("needs-you", "quota", ["comment"]))
+        self.assertEqual(review.words(stopped), "Claude hit its usage limit, resets 7:20am")
+        reset = datetime.datetime.fromtimestamp(T0 + 60, UTC).replace(hour=7, minute=20, second=0)
+        reset += datetime.timedelta(days=1) if reset.timestamp() <= T0 + 60 else datetime.timedelta()
+        self.assertEqual(todo(review.step(stopped, seen(code=1, log=self.LIMIT), reset.timestamp() - 1)[1]), ["none"])
+        again, actions = review.step(stopped, seen(code=1, log=self.LIMIT), reset.timestamp())
+        self.assertEqual((again["phase"], again["round"], again["launches"], todo(actions)), ("resolving", 1, 2, ["start-resolver"]))
+        spent, _ = review.step({**stopped, "launches": review.LAUNCHES}, seen(code=1), reset.timestamp())
+        self.assertEqual((spent["phase"], spent["reason"]), ("needs-you", "limit"))  # it counts against the launches
+
+    def test_a_usage_limit_without_a_reset_time_starts_again_on_the_next_step(self):
+        state = self.resolved(self.claimed(), PUSH1)
+        stopped, _ = review.step(state, seen(head=PUSH1, code=1, log="Claude AI usage limit reached|1764738600\n"), T0 + 2 * HOUR)
+        self.assertEqual((stopped["phase"], stopped["reason"]), ("needs-you", "quota"))
+        again, actions = review.step(stopped, seen(head=PUSH1, code=1), T0 + 3 * HOUR)
+        self.assertEqual((again["phase"], again["reviewed"], todo(actions)), ("reviewing", PUSH1, ["start-reviewer"]))
+        self.assertEqual(again["launches"], 2)
 
     def answered(self):
         """A loop in round 2: the reviewer had findings on the first push."""

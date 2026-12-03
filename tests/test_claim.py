@@ -744,6 +744,21 @@ class ReviewClaim(ClaimCase):
         self.assertEqual(self.run_forks(), ["me/app: the review of the agent's merge needs you: the agent failed or never started"])
         self.assertEqual((len(self.spawned), self.loop()["reason"]), (1, "failed"))
 
+    def test_an_agent_out_of_usage_says_so_and_starts_again_past_the_reset_by_itself(self):
+        self.claimed_run()
+        log = self.agent_dir() / "me-app.run.log"
+        with log.open("a") as out:
+            out.write("[assistant] You've hit your 5-hour limit · resets 7:20am (UTC)\n[result ERROR] error · 1 turns\n")
+        Path(self.loop()["run"]["done"]).write_text("1\n")
+        needs = "me/app: the review of the agent's merge needs you: Claude hit its usage limit, resets 7:20am"
+        self.assertEqual(self.run_forks(), [needs])
+        self.assertEqual(self.run_forks(), [needs])
+        self.assertEqual(log.read_text().count("[engine] resolver round 1 exited with code 1"), 1)  # once, not every run
+        self.clock = agents.resets(log.read_text(), self.clock)
+        self.assertEqual(self.run_forks(), [])
+        loop = self.loop()
+        self.assertEqual((loop["phase"], loop["round"], loop["launches"], len(self.spawned)), ("resolving", 1, 2, 2))
+
     def test_a_first_resolver_that_answers_without_a_push_goes_to_the_reviewer(self):
         reply = self.agent_dir() / "me-app.reply.md"
         reply.parent.mkdir(parents=True, exist_ok=True)
