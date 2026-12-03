@@ -533,7 +533,7 @@ class After(Remote):
 
         def commit(*files):
             for name in files:
-                (Path(clone) / name).write_text(f"# {name}\n")
+                (Path(clone) / name).write_text(f"# after {self.git(clone, 'rev-parse', 'HEAD')}")  # new each time
             self.git(clone, "add", "-A")
             self.git(clone, "commit", "-q", "-m", "x")
             return self.git(clone, "rev-parse", "HEAD").strip()

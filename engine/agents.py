@@ -92,7 +92,7 @@ SETENV = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 FOUND = 30  # seconds the login shell has to say which harnesses it finds
 KEPT = 7 * 24 * 3600  # seconds the last run's log and verdict stay to be read once their loop is over
 LEFT = re.compile(  # what follows <owner>-<name> in the names of what a fork's agents and loop leave
-    r"\.(review|log|done|run(-\d{8}-\d{6})?\.log|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
+    r"\.(review|log|done|run(-\d{8}-\d{6})?\.log|prompt\.md|review\.prompt\.md|verdict\.md|reply\.md|audit\.md|lock|loop\.json|(resolver|reviewer)-\d+\.(log|done))$"
 )
 DEADLINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deadline.py")  # a run's limit, inside its command
 RUNLOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runlog.py")  # turns a run's output into its log's text
@@ -198,10 +198,10 @@ SAID = ("assistant", "result")  # what Claude Code itself says, not its tools
 ENDS = ("tool result", "tool", "thinking", "user", "session", "=====")  # what came before its last words
 
 
-def last_words(log: str, lines: int = 1) -> str:
+def last_words(log: str) -> str:
     """What the harness itself said last in a run's log: in Claude Code's rendered events, its text and final result
     after its last tool call, thought or tool result, each block a marked line at the margin (runlog.py indents what is under
-    it, so a quoted mark is no block); in a plain harness's output, its last `lines` lines."""
+    it, so a quoted mark is no block); in a plain harness's output, the last line."""
     blocks: List[List[str]] = []  # [kind, text]: a marked line with the lines under it
     for line in log.splitlines():
         found = MARK.match(line)
@@ -211,7 +211,7 @@ def last_words(log: str, lines: int = 1) -> str:
             blocks[-1][1] += "\n" + line
     if not any(kind in SAID + ENDS for kind, _ in blocks):
         kept = [line for kind, text in blocks if kind == "" for line in text.splitlines() if line.strip()]
-        return "\n".join(kept[-lines:])
+        return kept[-1] if kept else ""
     said: List[str] = []
     for kind, text in reversed(blocks):
         if kind in ENDS:

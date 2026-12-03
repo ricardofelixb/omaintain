@@ -22,7 +22,6 @@ FINDINGS_MAX = 8000  # characters of findings kept
 LAUNCHES = 20  # resolver runs a loop gets, a run started again included, before it needs the user
 VERDICT = re.compile(r"^\W*VERDICT:\s*(clean|findings)\b", re.IGNORECASE)
 BLOCKED = re.compile(r"^\W*BLOCKED:", re.IGNORECASE)
-AUDIT = re.compile(r"^(?:\[\w+\] )?\W*AUDIT:", re.IGNORECASE | re.MULTILINE)  # the self-audit the prompts ask for
 BLOCKED_REASON = "the reviewer could not finish"
 FINDINGS = "\n\n# Review findings (round "
 FIX = (
@@ -37,7 +36,7 @@ FIRST = (
 AGAIN = "Your last run ended with neither a push nor the reply file: do one or the other, as said above."
 UNAUDITED = (
     "Your last run ended without a self-audit. Audit your diff now (correctness, leftovers, scope, missing tests), "
-    "fix and push what you find, and end your final message with a section whose first line starts with `AUDIT:`."
+    "fix and push what you find, and write your audit to the file named by `$OMAINTAIN_AUDIT`."
 )
 CONVENTIONS = (
     "The fork keeps a `docs/fork.md` inventory: every entry on the default branch must still be present after the "
@@ -216,11 +215,13 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
             state["again"] = True  # it ended well, with nothing to review: once more
             return resolver()
         state.pop("again", None)
-        if not state.get("reviewed") and not state.get("unaudited") and not audited(seen.get("log")):
+        audit = (seen.get("audit") or "").strip()
+        if not state.get("reviewed") and not state.get("unaudited") and not audit:
             state["unaudited"] = True  # once, before the first review: its rules want its own look at the diff first
             return resolver()
         state.pop("unaudited", None)
-        state.update(phase="reviewing", reviewed=head, answer=reply[:FINDINGS_MAX], run=run("reviewer", now))
+        state.update(phase="reviewing", reviewed=head, answer=reply[:FINDINGS_MAX], audit=audit[:FINDINGS_MAX])
+        state["run"] = run("reviewer", now)
         return state, [{"do": "start-reviewer"}]
     if head != state["reviewed"]:
         return needs_you("moved")
@@ -290,6 +291,7 @@ def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_pat
     if state.get("answer"):
         about = "to them" if state.get("findings") else "on why it pushed no merge"
         lines += ["", f"# The other agent's answer {about}", "", state["answer"]]
+    lines += ["", "# The other agent's self-audit", "", state.get("audit") or "(none)"]
     told = "\n".join(lines) + "\n\n" + agents.instructions(review=True)
     if config.conventions():
         told = f"{told.rstrip()}\n\n{CONVENTIONS}\n"
@@ -535,12 +537,14 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     """Start the run the state names, wrapped so that its exit wakes the loop; returns the run with how to find it."""
     role, round_ = state["run"]["role"], state["round"]
     log, done = run_files(slug, role, round_)
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(done)
+    for stale in (done, audit_file(slug)) if role == "resolver" else (done,):  # each resolver run writes its own audit
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(stale)
+    env = {**environment(state), **({"OMAINTAIN_AUDIT": audit_file(slug)} if role == "resolver" else {})}
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
     head = agents.heading(f"{role} round {round_}", preset)
     found = agents.start(
-        cmd, where, log, environment(state), spawn=spawn, unit=unit,
+        cmd, where, log, env, spawn=spawn, unit=unit,
         tmp=agents.tmp_dir(slug), heading=head, render=agents.renderer(preset), after=ending(done, slug),
     )  # fmt: skip
     remember_agent({**found, "done": done})
@@ -572,9 +576,9 @@ def resolver_prompt(slug: str, prompt: str, state: Dict[str, Any]) -> str:
     return with_findings(prompt, state["round"], state["findings"], reply_file(slug), again, audit)
 
 
-def audited(log: Optional[str]) -> bool:
-    """Whether a run's last words hold the self-audit section the prompts ask for."""
-    return bool(AUDIT.search(agents.last_words(log or "", 40)))
+def audit_file(slug: str) -> str:
+    """Where the resolver writes its self-audit, read before the first review and shown to the reviewer."""
+    return agents.named(slug, ".audit.md")
 
 
 def reply_file(slug: str) -> str:
@@ -640,9 +644,9 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 return None
     verdict_text = read_verdict(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" and done else None
     reply = read(reply_file(slug)) if state["phase"] == "resolving" and done else None
-    log = tail(run_.get("log", ""), begins=run_.get("from", 0)) if state["phase"] == "resolving" and done else ""
+    audit = read(audit_file(slug)) if state["phase"] == "resolving" and done else None
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text,
-            "reply": reply, "log": log}  # fmt: skip
+            "reply": reply, "audit": audit}  # fmt: skip
 
 
 def open_prs(slug: str) -> Optional[Dict[int, bool]]:
