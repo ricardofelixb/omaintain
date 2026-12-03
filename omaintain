@@ -536,7 +536,7 @@ def watch_pr(kind: str, slug: str, number: int) -> int:
             watch.leaving = True
             return None
         with schedule.run_lock(wait=True):
-            tend(False, slug, False)
+            tend(False, slug, False, wait=review.WAKE_WAIT)
         return None
 
     watch.listen(kind, slug, number, wake, say)
@@ -653,7 +653,7 @@ def reschedule(every: Optional[str], weekday: Optional[str], hour: Optional[str]
 UPGRADES = ("forks", "status", "set", "set-schedule", "set-agent", "set-conventions", "set-review", "instructions", "updates", "upkeep")  # what the panel runs, from its own checkout
 
 
-def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> int:
+def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False, wait: float = 0) -> int:
     try:
         slugs = config.enabled_slugs()
     except config.ConfigError as error:
@@ -662,7 +662,7 @@ def tend(dry: bool, only: Optional[str], now: bool, verbose: bool = False) -> in
     if only and only not in slugs:
         print(f"WARN {github.redact(only)}: not switched on", flush=True)
         return 1
-    warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now, verbose)
+    warnings = sync.run_forks([only] if only else slugs, dry, lambda line: print(line, flush=True), now, verbose, wait)
     if not dry and not only:  # before the schedule is decided: its sweep may remove the last of what the timer stays for
         warnings += upkeep.tend(lambda line: print(line, flush=True))
         watch.sweep()

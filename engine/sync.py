@@ -925,9 +925,10 @@ def clear_review(slug: str, dismiss: bool, say: Callable[[str], object]) -> None
 
 
 def run_forks(
-    slugs: List[str], dry: bool, say: Callable[[str], object], force: bool = False, verbose: bool = False
+    slugs: List[str], dry: bool, say: Callable[[str], object], force: bool = False, verbose: bool = False, wait: float = 0
 ) -> List[str]:
-    """Tend each fork once; return a warning for each one that failed. The run never raises."""
+    """Tend each fork once; return a warning for each one that failed. The run never raises. `wait`: seconds to wait for
+    a review step that holds a fork's loop (a watcher's wake: the event it brings, a moved head, is the loop's)."""
     warnings: List[str] = []
     report = Report(dry)
 
@@ -977,7 +978,7 @@ def run_forks(
         else:
             try:
                 if not dry and review.load(slug):  # a reboot or a lost wrapper left the loop where it was
-                    review.advance(slug, tell, spawn, lambda: now().timestamp())
+                    review.advance(slug, tell, spawn, lambda: now().timestamp(), wait=wait)
                 slot = slot or schedule.slot(run_at)
                 with tempfile.TemporaryDirectory(prefix="fork-", dir=root) as work:
                     job = Job(Fork(slug, str(entry["parent"])), work, dry, tell, warn, sync_now, config.settings(), slot, verbose)
