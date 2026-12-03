@@ -150,7 +150,7 @@ class Job:
         except Failed as error:
             return self.warn(str(error))
         said: Set[str] = set()
-        for step in (self.report, self.actions, self.sync, self.merge, self.tag):
+        for step in (self.report, self.actions, self.merged_changelog, self.sync, self.merge, self.tag):
             try:
                 step()
             except Failed as error:
@@ -422,10 +422,11 @@ class Job:
             return None
         return subject[len(CLAIM) :].strip(), int(when)
 
-    def claimed_since(self, sha: str) -> Optional[int]:
+    def claimed_since(self, sha: str, base: str = "") -> Optional[int]:
         """When the newest claim commit among the PR's own commits was made, None when the PR carries none: that is
         an agent's PR."""
-        out = self.must("log", "--format=%ct %s", f"origin/{self.base}..{sha}")
+        base = base or f"origin/{self.base}"
+        out = self.must("log", "--format=%ct %s", f"{base}..{sha}")
         times = [int(when) for when, _, subject in (line.partition(" ") for line in out.splitlines()) if subject.startswith(CLAIM) and when.isdigit()]
         return max(times) if times else None
 
@@ -693,13 +694,49 @@ class Job:
             elif still:
                 raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
 
-    def changelog(self, pr: PR) -> None:
+    def merged_changelog(self) -> None:
+        """Catch a merge done by the owner or another runner before sync can start another conflict agent."""
+        if self.dry:
+            return
+        slug = self.fork.slug
+        fields = "number,headRefOid,isCrossRepository,url,mergedAt,mergeCommit"
+        code, out = github.gh(
+            slug, "pr", "list", "--state", "merged", "--base", self.base, "--head", BRANCH, "--json", fields, json_out=True
+        )
+        if code:
+            return
+        try:
+            prs = [pr for pr in json.loads(out) if not pr["isCrossRepository"]]
+            if not prs:
+                return
+            found = max(prs, key=lambda pr: (pr["mergedAt"], pr["number"]))
+            number, head, when = int(found["number"]), found["headRefOid"], found["mergedAt"]
+            last = changelog.shown(slug)
+            if last:
+                at = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
+                previous = datetime.datetime.fromisoformat(last["mergedAt"].replace("Z", "+00:00"))
+                if number == last["pr"] or (at, number) <= (previous.replace(microsecond=0), last["pr"]):
+                    return
+            merged = found["mergeCommit"]["oid"]
+            if not SHA.fullmatch(head) or not SHA.fullmatch(merged) or not self.rev(merged):
+                return  # the fetch preceded the merge; the next run will have it
+            if not self.rev(head):  # a squash or rebase can leave the original head reachable only by the PR ref
+                self.must("fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head")
+            parents = self.must("show", "-s", "--format=%P", merged).split()
+            base = parents[0] if len(parents) > 1 and head in parents[1:] else self.must("merge-base", head, merged)
+            self.changelog(PR(number, head, TITLE, found["url"]), base=base, merged_at=when)
+        except (Failed, ValueError, KeyError, TypeError, AttributeError) as error:
+            self.log(f"couldn't read the last merged sync PR: {error}")
+
+    def changelog(self, pr: PR, *, base: str = "", merged_at: str = "") -> None:
         """What the merged PR brought in from upstream, for the fork's page; it never fails the sync."""
         try:
-            base, upstream = f"origin/{self.base}", f"upstream/{self.theirs}" if self.theirs else ""
-            messages = changelog.commits(self.git, base, pr.head, upstream)
-            agent_pr = self.claimed_since(pr.head) is not None
-            self.log(changelog.landed(self.fork.slug, self.fork.parent, pr.number, pr.url, messages, agent_pr, spawn))
+            base = base or f"origin/{self.base}"
+            upstream = f"upstream/{self.theirs}" if self.theirs else ""
+            revisions, messages = changelog.commits(self.git, base, pr.head, upstream)
+            agent_pr = self.claimed_since(pr.head, base) is not None
+            self.log(changelog.landed(self.fork.slug, self.fork.parent, pr.number, pr.url, messages, agent_pr, spawn,
+                                      merged_at=merged_at or now().isoformat(), revisions=revisions))
         except Exception as error:  # noqa: BLE001 - whatever goes wrong, the merge stands
             self.log(f"no changelog for PR #{pr.number}: {error}")
 

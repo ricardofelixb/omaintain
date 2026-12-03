@@ -123,8 +123,11 @@ class FakeGh:
         if "--match-head-commit" in args and args[args.index("--match-head-commit") + 1] != head:
             return 1, "Head branch was modified. Review and try the merge again."
         tree = git("rev-parse", f"{head}^{{tree}}", cwd=origin)
-        merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", f"Merge pull request #{pr['number']}", cwd=origin)
+        parents = ("-p", base) if "--squash" in args else ("-p", base, "-p", head)
+        merge = git("commit-tree", tree, *parents, "-m", f"Merge pull request #{pr['number']}", cwd=origin)
         git("update-ref", f"refs/heads/{pr['base']}", merge, cwd=origin)
+        if "--squash" in args:
+            git("update-ref", f"refs/pull/{pr['number']}/head", head, cwd=origin)
         if "--delete-branch" in args:
             git("update-ref", "-d", f"refs/heads/{pr['head']}", cwd=origin)
         self.prs.remove(pr)

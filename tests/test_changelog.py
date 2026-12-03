@@ -4,6 +4,7 @@ else upstream's commit titles."""
 # pyright: basic
 
 import datetime
+import json
 import shlex
 import subprocess
 import sys
@@ -41,16 +42,22 @@ class Changelog(SyncCase):
     def summary_runs(self):
         return [args[0] for args, _ in self.spawned if "changelog" in " ".join(args[0])]
 
+    def summary_command(self, number=1):
+        work = self.spawned[-1][1]["cwd"]
+        with mock.patch.object(changelog.runlog, "main", return_value=0) as run:
+            changelog.write_summary(work, changelog.summary_path("me/app", number))
+        return run.call_args.args[0][-1] if run.called else ""
+
     def test_a_clean_merge_starts_the_forks_agent_at_its_lowest_effort_and_shows_titles_until_it_writes(self):
         config.set_agent({"preset": "claude", "model": "opus", "effort": "high"})
         old = Path(changelog.summary_path("me/app", 0))
         old.parent.mkdir(parents=True, exist_ok=True)
         old.write_text("- what the last sync brought\n")  # an older sync's: gone once a new one lands
         head = self.open_sync_pr()
-        with mock.patch.object(agents, "installed", lambda: [CLAUDE]):
-            self.merge_pr(head)
-        (argv,) = self.summary_runs()
-        self.assertIn("--model opus --effort low", argv[-1])
+        self.merge_pr(head)
+        self.assertEqual(len(self.summary_runs()), 1)
+        with mock.patch.object(agents, "installed", return_value=[CLAUDE]):
+            self.assertIn("--model opus --effort low", self.summary_command())
         work = Path(self.spawned[0][1]["cwd"])
         prompt = (work / "prompt.md").read_text()
         self.assertIn("change a.txt", prompt)
@@ -103,9 +110,9 @@ class Changelog(SyncCase):
         for name in "bcdefgh":
             self.commit_to(self.upstream, f"{name}.txt", name)
         head = self.open_sync_pr()
-        with mock.patch.object(agents, "installed", lambda: []):
-            self.merge_pr(head)
-        self.assertEqual(self.summary_runs(), [])
+        self.merge_pr(head)
+        with mock.patch.object(agents, "installed", return_value=[]):
+            self.assertEqual(self.summary_command(), "")
         shown = changelog.shown("me/app")
         self.assertEqual(shown["lines"], [])
         self.assertEqual(shown["titles"], ["change a.txt", "change h.txt", "change g.txt", "change f.txt", "change e.txt"])
@@ -146,18 +153,29 @@ class Changelog(SyncCase):
         self.assertEqual(shown["titles"], ["change feature.txt"])
         self.assertEqual(shown["mergedAt"], self.gh.merged[-1])
         self.assertEqual(shown["url"], "https://github.com/me/app/pull/2")
+        self.assertEqual(len(self.summary_runs()), 2)
         started = len(self.spawned)
         self.assertEqual(self.run_forks(), [])
         self.assertEqual(len(self.spawned), started)
 
+    def test_a_manual_squash_reads_the_original_pr_head_after_branch_deletion(self):
+        self.open_sync_pr()
+        self.assertEqual(self.gh.merge(("pr", "merge", "1", "--squash", "--delete-branch"))[0], 0)
+        config.set_setting("sync", False)  # a squash does not join the upstream history to the fork's
+        self.assertEqual(self.run_forks(), [])
+        shown = changelog.shown("me/app")
+        self.assertEqual((shown["pr"], shown["titles"]), (1, ["change a.txt"]))
+
     def test_a_pending_pr_keeps_its_included_revision_when_upstream_rewrites(self):
         head = self.open_sync_pr()
+        included = self.git("rev-parse", f"{head}^2", cwd=self.origin)
         self.git("update-ref", "refs/heads/main", self.seed, cwd=self.upstream)
         self.commit_to(self.upstream, "rewritten.txt", "new upstream")
         config.set_setting("sync", False)
-        with mock.patch.object(agents, "installed", return_value=[]):
-            self.merge_pr(head)
+        self.merge_pr(head)
         self.assertEqual(changelog.shown("me/app")["titles"], ["change a.txt"])
+        saved = json.loads(Path(changelog.record_path("me/app")).read_text())
+        self.assertEqual(saved["revisions"], [included])
 
     def test_slugs_that_differ_in_separator_keep_separate_changelogs(self):
         changelog.landed("a-b/c", "up/c", 1, "url-1", ["first"], True, sync.spawn)
@@ -172,9 +190,9 @@ class Changelog(SyncCase):
         ):
             with self.subTest(name=name):
                 config.set_agent({"preset": name, "model": model})
+                changelog.landed("me/app", "up/app", 1, "url", ["first"], False, sync.spawn)
                 with mock.patch.object(agents, "installed", return_value=[{"id": name}]):
-                    changelog.landed("me/app", "up/app", 1, "url", ["first"], False, sync.spawn)
-                self.assertIn(expected, self.summary_runs()[-1][-1])
+                    self.assertIn(expected, self.summary_command())
 
     def test_sync_does_not_discover_the_summary_agent(self):
         head = self.open_sync_pr()
