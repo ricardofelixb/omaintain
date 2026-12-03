@@ -411,7 +411,7 @@ class Job:
         if state["phase"] == "needs-you":
             self.loop_said = True
             self.warn(review.WARNING + review.words(state))
-        return False
+        return "retry" in state  # a usage limit's stop starts again on its own claim and PR past the reset
 
     def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
         """(upstream commit, time) of the claim commit sha is, None when it is none."""
