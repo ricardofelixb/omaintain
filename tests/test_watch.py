@@ -114,6 +114,14 @@ class Watch(unittest.TestCase):
         watch.keep("upkeep", SLUG, 13, self.said.append)  # the next PR tries once more
         self.assertEqual([unit for _, unit, _ in self.started], [watch.name("upkeep", SLUG, 13)])
 
+    def test_a_full_subscription_quota_is_tried_again_by_the_next_run(self):
+        self.script("err failed to create event subscription: HTTP 422: Subscription limit exceeded", "exit 1")
+        self.assertEqual(self.listen(), "full")
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("the next hourly run listens again", self.said[0])
+        watch.keep("upkeep", SLUG, 12, self.said.append)  # older subscriptions expire: no mark keeps it from trying
+        self.assertEqual(len(self.started), 1)
+
     def test_a_listener_that_ends_after_attach_is_started_again_by_the_next_run(self):
         self.script(*ATTACH, "err subscription expired", "exit 1")
         self.assertEqual(self.listen(), "ended")
