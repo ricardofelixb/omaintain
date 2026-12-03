@@ -220,6 +220,9 @@ ShellRoot {
       const stuck = {slug: "owner/stuck", enabled: true, pr: {number: 4}, needsYou: [{kind: "agent-stuck", text: "upstream sync conflicts in a: the agent didn't resolve them"}]}
       expect([Model.needsText(stuck), Model.needsText(Object.assign({}, stuck, {enabled: false})), Model.needsText({enabled: true})],
         ["the agent stopped before resolving upstream's conflicts", "", ""], "an agent that stopped says so; a fork off or fine says nothing")
+      const expired = {enabled: true, agent: {working: false}, needsYou: [{kind: "checks-failed", text: "sync PR #4 checks failed: ci"}]}
+      expect([Model.agentNeeded(fork), Model.agentNeeded(Object.assign({}, stuck, {agent: {working: false}})), Model.agentNeeded(expired)],
+        [true, true, false], "the needs say a stopped agent only by its own reason, not by any other")
       expect([Model.summary("ok", [fork, stuck, {slug: "owner/fine", enabled: true, needsYou: []}]), Model.summary("ok", [{enabled: false}])],
         ["3 of 3 forks switched on · 2 need you", "0 of 1 fork switched on"], "the hero counts the forks that need you")
       forks.savedForks = [fork]
