@@ -257,21 +257,23 @@ def resets(log: str, now: datetime.datetime) -> Optional[datetime.datetime]:
     clock = CLOCK.match(words.get("at", ""))
     if not clock or (clock["month"] or "")[:3].lower() not in MONTHS + ("",):
         return None
-    zone: Any = now.astimezone().tzinfo
     try:
-        zone = zoneinfo.ZoneInfo(words["tz"]) if words.get("tz") else zone
+        zone = zoneinfo.ZoneInfo(words["tz"]) if words.get("tz") else None
     except (ValueError, OSError, zoneinfo.ZoneInfoNotFoundError):
         return None  # a zone it can't read ("PST"): no guess, the next hourly run tries
     hour = int(clock["hour"]) % 12 + (12 if (clock["half"] or "").lower() == "pm" else 0) if clock["half"] else int(clock["hour"])
     local = now.astimezone(zone)
+    if zone is None:
+        local = local.replace(tzinfo=None)  # timestamp() uses the local offset at reset, not at exit
     try:
         when = local.replace(hour=hour, minute=int(clock["minute"] or 0), second=0, microsecond=0)
         if clock["month"]:
             when = when.replace(month=MONTHS.index(clock["month"][:3].lower()) + 1, day=int(clock["day"]))
-            return when if when > now else when.replace(year=when.year + 1)
+        if when.timestamp() <= now.timestamp():
+            when = when.replace(year=when.year + 1) if clock["month"] else when + datetime.timedelta(days=1)
+        return datetime.datetime.fromtimestamp(when.timestamp(), datetime.timezone.utc)
     except ValueError:
         return None
-    return when if when > now else when + datetime.timedelta(days=1)
 
 
 def heading(what: str, preset_: Preset) -> str:
