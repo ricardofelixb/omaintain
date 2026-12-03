@@ -1132,7 +1132,7 @@ class ReviewClaim(ClaimCase):
 
     def test_the_log_has_a_long_verdict_whole(self):
         self.reviewing()
-        self.verdict("VERDICT: findings\n1. " + "x" * review.FINDINGS_MAX + "\n2. README lost the fork's banner\n")
+        self.verdict("VERDICT: findings\n1. " + "x" * (review.FINDINGS_MAX * 4) + "\n2. README lost the fork's banner\n")
         self.run_forks()
         self.assertIn("2. README lost the fork's banner", (self.agent_dir() / "me-app.run.log").read_text())
 
