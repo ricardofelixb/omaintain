@@ -41,6 +41,19 @@ ShellRoot {
         + reviewer)
   }
 
+  // A fork's page shows what its last sync brought in and its PR (the button and its label), and none of the settings;
+  // the gear's show() leaves it.
+  function expectForkPage() {
+    forks.savedForks = [{slug: "owner/app", enabled: true, changelog: {pr: 7, url: "https://github.com/owner/app/pull/7",
+      mergedAt: "2026-12-01T10:00:00Z", lines: ["Upstream sped up startup."], titles: [], more: 0}}]
+    view.showFork("owner/app")
+    const shown = [tops("• Upstream sped up startup.").length, tops("Sync PR #7").length, tops("Agent").length]
+    view.show()
+    const back = [tops("• Upstream sped up startup.").length, tops("Agent").length]
+    if (JSON.stringify([shown, back]) !== JSON.stringify([[1, 2, 0], [0, 1]]))
+      failures.push("fork page: [line, PR, Agent] shown " + JSON.stringify(shown) + ", [line, Agent] after show() " + JSON.stringify(back))
+  }
+
   property var forks: null  // the panel's Service
   property var view: null  // the card's state: its side and the settings' tab
 
@@ -65,6 +78,7 @@ ShellRoot {
         expectNote(tab, false)
         expectNote(tab, true)
       })
+      expectForkPage()
       console.log(failures.length === 0 ? "settings: ok" : "settings: " + failures.join("; "))
       Qt.quit()
     }

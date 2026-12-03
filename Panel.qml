@@ -848,7 +848,7 @@ Panel {
     readonly property bool onFork: forkSlug !== ""
     readonly property bool forkSettings: !machines && !onFork && !forUpkeep
     readonly property bool upkeepSettings: !machines && !onFork && forUpkeep
-    readonly property bool rolesReady: !machines && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
+    readonly property bool rolesReady: !machines && !onFork && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
       : forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null)
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
       : (forks.agentSaving ? "" : forks.agentNote)
