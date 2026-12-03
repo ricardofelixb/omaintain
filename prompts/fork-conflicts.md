@@ -93,9 +93,10 @@ is no reason to leave it: fix it.
 
 ## The changelog
 
-Once the merge is pushed, write the changelog file the facts name: 2 to 5 short bullets, each a line that begins
-with "- ", on what upstream changed in this sync. Write it for the person who owns the fork: plain words on what they
-would notice or need to know, not a list of commits, files or conflicts. The fork's page shows it once the PR merges.
+Once the merge is pushed, write the changelog file the facts name: 2 to 5 bullets, each a line that begins with "- "
+and one short sentence of at most 20 words, on what upstream changed in this sync. Write it for the person who owns
+the fork: plain words on what they would notice or need to know, not a list of commits, files or conflicts. The fork's
+page shows it once the PR merges.
 
 ## The report
 
