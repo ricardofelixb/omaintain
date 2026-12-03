@@ -201,6 +201,11 @@ def settle(state: Dict[str, Any], seen: Dict[str, Any]) -> Tuple[Dict[str, Any],
 RETRIED = {"implementing": "implement", "reviewing": "review", "fixing": "fix"}  # each phase's start, after a usage limit
 
 
+def keeps_run(state: Optional[Dict[str, Any]]) -> bool:
+    """Whether a loop keeps its run and clone: it is going on, or a usage limit stopped it until its retry."""
+    return bool(state and (state.get("phase") in LIVE or (state.get("phase") == "needs-you" and state.get("retry"))))
+
+
 def retry_due(state: Optional[Dict[str, Any]], at: datetime.datetime) -> bool:
     """Whether a repo stopped by its agent's usage limit is past the reset, when its run starts again by itself."""
     retry = (state or {}).get("retry")
@@ -679,7 +684,7 @@ def tend(
             sweep(at)
         for slug in [only] if only else on:
             state = load(slug)
-            if state and (state.get("phase") in LIVE or (state.get("phase") == "needs-you" and state.get("retry"))):  # a usage limit's stop keeps its run to retry
+            if keeps_run(state):
                 continue
             label = holding[slug] if slug in holding else waits(slug, state, warn)  # its reviewer may have opened the PR since
             if label:  # one open PR per repo: the next run waits for the user to merge or close it
@@ -950,7 +955,7 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
     on = switched_on()
     for key, names in owned().items():
         state = load(key)
-        if state and state.get("phase") in LIVE:
+        if keeps_run(state):  # a usage limit's stop keeps its clone for the retry
             continue
         with lock(key) as mine:
             if not mine:
