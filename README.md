@@ -466,6 +466,13 @@ with up to 15 minutes of jitter, to advance merges, checks and agents and start 
 at wake-up. Switching the last fork off removes the timer, once nothing the agents left is there for a run to sweep (`schedule show` says so meanwhile). The units run a copy of the engine in `~/.local/share/omaintain/`, refreshed whenever
 `VERSION` differs. `journalctl --user -u omaintain` holds each run's lines.
 
+A PR the engine waits on is not left to the hourly check. While a sync PR or an upkeep PR waits for its checks, or an
+upkeep draft waits for you to merge or close it, a small user unit (`omaintain-watch-…`, one per PR) runs
+`gh event listen` on it and wakes that repo's step when its checks finish, its head moves or it is merged or closed;
+it reads the PR once as it attaches, and stops when the wait ends. It needs gh 2.106 or newer, github.com and an
+account with GitHub's event subscriptions preview; without them it says so once and the hourly check reads the PR as
+before. A watcher that timed out or whose subscription expired after 24 hours is started again by the next hourly run.
+
 ```sh
 omaintain schedule show --json   # {"installed", "active", "next", "version"}
 ```
