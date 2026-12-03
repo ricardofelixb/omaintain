@@ -188,17 +188,20 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         state.update(launches=launched + 1, run=run("resolver", now))
         return state, [{"do": "start-resolver"}]
 
-    if phase == "needs-you" and state.get("reason") == "quota" and now >= state.get("retry", now):
+    def resume() -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         state.pop("retry", None)  # the usage limit reset: the run it stopped starts again, without the owner's Retry
         if (state.get("run") or {}).get("role") != "reviewer":
             state["phase"] = "resolving"
-            state, actions = resolver()
-            return state, [{**action, "reset": True} if action["do"] == "start-resolver" else action for action in actions]
+            started, actions = resolver()
+            return started, [{**action, "reset": True} if action["do"] == "start-resolver" else action for action in actions]
         launched = state.get("launches", state["round"])
         if launched >= LAUNCHES:
             return needs_you("limit")
         state.update(phase="reviewing", launches=launched + 1, run=run("reviewer", now))
         return state, [{"do": "start-reviewer"}]
+
+    if phase == "needs-you" and state.get("reason") == "quota" and now >= state.get("retry", now):
+        return resume()
     if phase == "claimed":
         state.update(phase="resolving", round=1, base=state["claim"], launches=1, run=run("resolver", now))
         return state, [{"do": "start-resolver"}]
@@ -219,7 +222,10 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         return needs_you("overrun" if phase == "resolving" else "no-verdict")
     limit = agents.quota(seen.get("log") or "") if seen.get("code") != 0 else ""
     if limit:  # retried on the first step past the reset; the next one when the harness doesn't say when
-        reset = agents.resets(seen["log"], datetime.datetime.fromtimestamp(now, datetime.timezone.utc))
+        ended = datetime.datetime.fromtimestamp(seen.get("ended") or now, datetime.timezone.utc)  # a wake can come late
+        reset = agents.resets(seen["log"], ended)
+        if reset and reset.timestamp() <= now:
+            return resume()
         stopped = needs_you("quota", limit)
         state["retry"] = reset.timestamp() if reset else now + 60  # the next hourly run
         return stopped
@@ -437,6 +443,14 @@ def reserved(active: Dict[str, Any]) -> Optional[str]:
 def remember_agent(run_: Dict[str, Any]) -> None:
     """Keep the process record even if its fork is disabled or a review's claim leaves the branch."""
     agents.write_private(active_path(), json.dumps(run_) + "\n")
+
+
+def ended(run_: Dict[str, Any]) -> Optional[float]:
+    """When the run ended, as its done file says; None when it has none."""
+    try:
+        return os.path.getmtime(run_.get("done") or "")
+    except OSError:
+        return None
 
 
 def finished(run_: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
@@ -668,7 +682,7 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     audit = read(audit_file(slug)) if state["phase"] == "resolving" and done else None
     said = tail(run_.get("log", ""), begins=run_.get("from", 0)) if done and code != 0 else ""  # for a usage limit
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text,
-            "reply": reply, "audit": audit, "log": said}  # fmt: skip
+            "reply": reply, "audit": audit, "log": said, "ended": ended(run_)}  # fmt: skip
 
 
 def open_prs(slug: str) -> Optional[Dict[int, bool]]:
