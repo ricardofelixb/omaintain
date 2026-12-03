@@ -538,11 +538,13 @@ class After(Remote):
         self.assertEqual(self.advance()["phase"], "reviewing")
         self.review_ends("VERDICT: findings\n\n1. Trim the helper.\n")
         self.assertEqual(self.advance()["phase"], "fixing")
-        self.finish(summary="Fix the pick\n\nBUG: the final folder was skipped\n")  # a cleanup, the bug said anew
+        (Path(clone) / "engine/a.py").write_text("y = 3\n")  # each fix round's own edit
+        self.finish(summary="Fix the pick\n\nBUG: the final folder was skipped\n", edit=False)  # the bug said anew
         self.assertEqual(self.advance()["phase"], "reviewing")
         self.review_ends("VERDICT: findings\n\n1. The first folder runs twice.\n")
         self.assertEqual(self.advance()["phase"], "fixing")
-        self.finish(summary="Fix the pick\n\nBUG: the final folder was skipped\nBUG: the first folder ran twice\n")
+        (Path(clone) / "engine/a.py").write_text("y = 4\n")
+        self.finish(summary="Fix the pick\n\nBUG: the final folder was skipped\nBUG: the first folder ran twice\n", edit=False)
         state = self.advance()
         self.assertEqual((state["phase"], state["sent"]), ("fixing", ["tests"]))  # a new bug wants its own test first
 
