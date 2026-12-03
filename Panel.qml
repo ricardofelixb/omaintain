@@ -55,6 +55,9 @@ Panel {
       readonly property var fork: Model.forkOf(root.listed, modelData)
       readonly property bool expanded: fork.enabled && root.expandedSlug === modelData
       readonly property string pendingReview: forks.reviewActionFor(modelData)
+      readonly property string needs: Model.needsText(fork)  // what the fork needs the user for, its row's own line
+      readonly property string log: Model.agentLog(fork)
+      readonly property bool agentShown: needs === "" || !Model.agentStopped(fork)  // a stopped agent is in the needs
       width: front.width
       spacing: Style.space(2)
       opacity: (Model.switchable(fork) ? 1 : 0.5) * (forks.unreachable ? 0.5 : 1)
@@ -95,16 +98,29 @@ Panel {
               elide: Text.ElideRight
             }
 
-            Text {
-              textFormat: Text.PlainText
+            RowLayout {
               Layout.fillWidth: true
-              visible: text !== ""
-              text: forkRow.pendingReview === "" ? Model.statusText(forkRow.fork, Date.now())
-                : forks.reviewActionLabel(forkRow.pendingReview, forkRow.modelData)
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
+              visible: forkLine.text !== ""
+              spacing: Style.space(8)
+
+              Text {
+                id: forkLine
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: forkRow.needs || (forkRow.pendingReview === "" ? Model.statusText(forkRow.fork, Date.now())
+                  : forks.reviewActionLabel(forkRow.pendingReview, forkRow.modelData))
+                color: forkRow.needs !== "" ? root.urgent : root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                elide: Text.ElideRight
+              }
+
+              RowActions {
+                visible: forkRow.needs !== ""
+                log: forkRow.log
+                prUrl: forkRow.fork.pr ? Model.safeUrl(forkRow.fork.pr.url) : ""
+                reviewSlug: Model.stoppedReview(forkRow.fork) ? forkRow.modelData : ""
+              }
             }
           }
 
@@ -129,14 +145,15 @@ Panel {
       }
 
       RowLayout {
-        visible: Model.agentText(forkRow.fork) !== ""
+        visible: agentLine.text !== "" || Model.reviewFindings(forkRow.fork) !== ""
         Layout.fillWidth: true
         spacing: Style.space(8)
 
         Text {
+          id: agentLine
           textFormat: Text.PlainText
           Layout.fillWidth: true
-          text: Model.agentText(forkRow.fork)
+          text: forkRow.agentShown ? Model.agentText(forkRow.fork) : ""
           color: root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -144,12 +161,12 @@ Panel {
         }
 
         Button {
-          visible: Model.agentLog(forkRow.fork) !== ""
+          visible: forkRow.log !== "" && forkRow.needs === ""  // else Log is on the row's line
           text: "Open log"
           foreground: root.foreground
           fontFamily: root.fontFamily
           fontSize: Style.font.caption
-          onClicked: forks.openLog(Model.agentLog(forkRow.fork))
+          onClicked: forks.openLog(forkRow.log)
         }
 
         Button {
@@ -222,11 +239,6 @@ Panel {
               enabled: forks.canSync(slug)
               onClicked: forks.syncNow(syncButton.slug)
             }
-          }
-
-          ReviewActions {
-            slug: forkRow.modelData
-            visible: Model.stoppedReview(forkRow.fork) || forkRow.pendingReview !== ""
           }
 
           ReviewFeedback {
@@ -385,13 +397,9 @@ Panel {
                 elide: Text.ElideRight
               }
 
-              Button {
-                visible: upkeepRow.prUrl !== ""
-                text: "Open PR"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.caption
-                onClicked: root.browse(upkeepRow.prUrl)
+              RowActions {
+                log: upkeepRow.needsYou ? upkeepRow.logPath : ""
+                prUrl: upkeepRow.prUrl
               }
             }
           }
@@ -448,7 +456,7 @@ Panel {
             }
 
             Button {
-              visible: upkeepRow.logPath !== ""
+              visible: upkeepRow.logPath !== "" && !upkeepRow.needsYou  // else Log is on the row's line
               text: "Open log"
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -773,26 +781,45 @@ Panel {
     wrapMode: Text.WordWrap
   }
 
-  component ReviewActions: RowLayout {
+  // A row's actions at the end of its line, as small as the line: its run's log, its PR, a stopped review's retry and
+  // dismissal. Each shows only with what it acts on.
+  component RowActions: RowLayout {
     id: actions
-    required property string slug
+    property string log: ""
+    property string prUrl: ""
+    property string reviewSlug: ""  // a fork whose review loop stopped
     spacing: Style.space(8)
-    enabled: forks.canManageReview(slug)
 
     Button {
-      text: forks.reviewActionLabel("retry", actions.slug)
-      bordered: true
+      visible: actions.log !== ""
+      text: "Log"
       foreground: root.foreground
       fontFamily: root.fontFamily
-      onClicked: forks.actOnReview("retry", actions.slug)
+      fontSize: Style.font.caption
+      onClicked: forks.openLog(actions.log)
     }
 
     Button {
-      text: forks.reviewActionLabel("dismiss", actions.slug)
-      bordered: true
+      visible: actions.prUrl !== ""
+      text: "Open PR"
       foreground: root.foreground
       fontFamily: root.fontFamily
-      onClicked: forks.actOnReview("dismiss", actions.slug)
+      fontSize: Style.font.caption
+      onClicked: root.browse(actions.prUrl)
+    }
+
+    Repeater {
+      model: actions.reviewSlug !== "" ? ["retry", "dismiss"] : []
+
+      Button {
+        required property string modelData
+        text: forks.reviewActionLabel(modelData, actions.reviewSlug)
+        enabled: forks.canManageReview(actions.reviewSlug)
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        onClicked: forks.actOnReview(modelData, actions.reviewSlug)
+      }
     }
   }
 
@@ -832,10 +859,10 @@ Panel {
     }
 
     // A tab of the front, one strip open at a time across both; the Upkeep tab reads its repos when first shown.
-    function showFront(which, slug) {
+    function showFront(which) {
       if (which !== view.front) offOpen = false
       view.front = which
-      root.expandedSlug = slug
+      root.expandedSlug = ""
       if (which === "upkeep") forks.showUpkeep()
     }
   }
@@ -964,7 +991,7 @@ Panel {
                   bordered: view.front === modelData.id
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  onClicked: view.showFront(modelData.id, "")
+                  onClicked: view.showFront(modelData.id)
                 }
               }
             }
@@ -1003,54 +1030,6 @@ Panel {
               foreground: root.foreground
               fontFamily: root.fontFamily
               onClicked: forks.signIn()
-            }
-
-            Repeater {
-              // each tab its own notices; a notice is a line or two, its run's log the rest
-              model: view.front === "forks" ? (forks.status === "ok" ? Model.needsRows(forks.forks, forks.login) : [])
-                                             : Model.upkeepNeeds(forks.upkeep, forks.login)
-
-              RowLayout {
-                id: needRow
-                required property var modelData
-                width: front.width
-                spacing: Style.space(8)
-
-                Text {
-                  textFormat: Text.PlainText
-                  Layout.fillWidth: true
-                  text: needRow.modelData.text
-                  color: root.urgent
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  wrapMode: Text.WordWrap
-                  maximumLineCount: 2
-                  elide: Text.ElideRight
-                }
-
-                Button {
-                  text: "Open"
-                  bordered: true
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  enabled: needRow.modelData.url !== ""
-                  onClicked: root.browse(needRow.modelData.url)
-                }
-
-                Button {
-                  visible: needRow.modelData.kind === "upkeep"
-                  text: "Upkeep"
-                  bordered: true
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  onClicked: view.showFront("upkeep", needRow.modelData.slug)
-                }
-
-                ReviewActions {
-                  slug: needRow.modelData.slug
-                  visible: needRow.modelData.stoppedReview
-                }
-              }
             }
 
             // The rows that are on, then the fold of those that are off, closed until it is clicked. Both tabs share them.

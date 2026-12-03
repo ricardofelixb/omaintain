@@ -148,7 +148,7 @@ Item {
     property string machineNote: ""
     property bool machineFailed: false
     readonly property string runnerName: Model.runnerName(machines, runner)
-    readonly property int badgeCount: (remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)) + Model.upkeepNeeds(upkeep).length
+    readonly property int badgeCount: (remote ? remoteBadge : Model.badgeTotal(report, enabledSlugs)) + Model.needsYouCount(upkeep ? upkeep.repos : [])
     property bool detailedQueued: false
     readonly property int enabledCount: remote ? Model.enabledCount(forks) : enabledSlugs.length
 
