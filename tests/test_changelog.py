@@ -131,6 +131,60 @@ class Changelog(SyncCase):
         self.assertEqual(changelog.shown("me/app")["lines"], ["Upstream made a.txt say 1."])
         self.assertFalse(written.exists())
 
+    def test_a_manual_merge_replaces_the_previous_changelog_once(self):
+        head = self.open_sync_pr()
+        with mock.patch.object(agents, "installed", return_value=[]):
+            self.merge_pr(head)
+        self.clock += datetime.timedelta(days=1)
+        self.commit_to(self.upstream, "feature.txt", "2")
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual(self.gh.merge(("pr", "merge", "2", "--delete-branch"))[0], 0)
+        with mock.patch.object(agents, "installed", return_value=[]):
+            self.assertEqual(self.run_forks(), [])
+        shown = changelog.shown("me/app")
+        self.assertEqual(shown["pr"], 2)
+        self.assertEqual(shown["titles"], ["change feature.txt"])
+        self.assertEqual(shown["mergedAt"], self.gh.merged[-1])
+        self.assertEqual(shown["url"], "https://github.com/me/app/pull/2")
+        started = len(self.spawned)
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.spawned), started)
+
+    def test_a_pending_pr_keeps_its_included_revision_when_upstream_rewrites(self):
+        head = self.open_sync_pr()
+        self.git("update-ref", "refs/heads/main", self.seed, cwd=self.upstream)
+        self.commit_to(self.upstream, "rewritten.txt", "new upstream")
+        config.set_setting("sync", False)
+        with mock.patch.object(agents, "installed", return_value=[]):
+            self.merge_pr(head)
+        self.assertEqual(changelog.shown("me/app")["titles"], ["change a.txt"])
+
+    def test_slugs_that_differ_in_separator_keep_separate_changelogs(self):
+        changelog.landed("a-b/c", "up/c", 1, "url-1", ["first"], True, sync.spawn)
+        changelog.landed("a/b-c", "up/b-c", 2, "url-2", ["second"], True, sync.spawn)
+        self.assertEqual(changelog.shown("a-b/c")["url"], "url-1")
+        self.assertEqual(changelog.shown("a/b-c")["url"], "url-2")
+
+    def test_changelog_lowers_the_effort_embedded_in_model_ids(self):
+        for name, model, expected in (
+            ("pi", "openai/gpt-5:high", "openai/gpt-5:off"),
+            ("agy", "gemini-4-carbon-high", "gemini-4-carbon-low"),
+        ):
+            with self.subTest(name=name):
+                config.set_agent({"preset": name, "model": model})
+                with mock.patch.object(agents, "installed", return_value=[{"id": name}]):
+                    changelog.landed("me/app", "up/app", 1, "url", ["first"], False, sync.spawn)
+                self.assertIn(expected, self.summary_runs()[-1][-1])
+
+    def test_sync_does_not_discover_the_summary_agent(self):
+        head = self.open_sync_pr()
+        config.set_agent({"preset": "claude", "model": "opus"})
+        with mock.patch.object(agents, "installed", return_value=[CLAUDE]) as discover:
+            self.merge_pr(head)
+        discover.assert_not_called()
+        self.assertEqual(changelog.shown("me/app")["titles"], ["change a.txt"])
+        self.assertEqual(len(self.summary_runs()), 1)
+
     def test_the_conflict_agent_is_told_where_to_write_its_lines(self):
         facts = agents.Facts("me/app", "main", "main", "abc", ["README"], "sync/upstream", 1, "/tmp/x")
         self.assertIn(agents.changelog_path("me/app"), agents.prompt(facts, "text"))

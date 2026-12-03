@@ -34,6 +34,7 @@ class FakeGh:
         self.case = case
         self.prs = []  # the open ones
         self.merged = []  # when each merged one was, as GitHub prints it
+        self.merged_prs = []
         self.runs = {}  # "status conclusion name" per check run, by commit
         self.default_runs = ["in_progress null"]  # for a commit not in runs: CI is still going
         self.statuses = {}  # "state context" per commit status, by commit
@@ -58,6 +59,8 @@ class FakeGh:
         if self.down:
             return 127, "gh: command not found"
         if args[:2] == ("pr", "list") and args[args.index("--state") + 1] == "merged":
+            if "mergeCommit" in args[args.index("--json") + 1]:
+                return 0, json.dumps(self.merged_prs)
             return 0, json.dumps([{"mergedAt": at} for at in self.merged])
         if args[:2] == ("pr", "list"):
             return 0, json.dumps([self.listed(p) for p in self.prs])
@@ -126,6 +129,7 @@ class FakeGh:
             git("update-ref", "-d", f"refs/heads/{pr['head']}", cwd=origin)
         self.prs.remove(pr)
         self.merged.append(self.case.clock.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.merged_prs.append({**self.listed({**pr, "oid": head}), "mergedAt": self.merged[-1], "mergeCommit": {"oid": merge}})
         return 0, ""
 
     def api(self, args):
