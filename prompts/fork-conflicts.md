@@ -34,6 +34,18 @@ CLAUDE.md and the like on the fork's default branch), read and follow them.
 - Otherwise keep both edits, combined where they touch the same lines.
 - Lockfiles are taken from upstream and regenerated with the repo's package manager, never merged by hand.
 
+## How you change code
+
+These hold for every edit you make, the merge's and each fix's:
+
+- Make the smallest complete change, and reuse the repo's existing helpers rather than writing new ones.
+- For a bug fix, first write a test that fails without the fix and commit it alone, then make the fix.
+- Run the repo's own checks and tests before you finish.
+- Before you finish, audit your own diff: is it correct, did it leave anything behind (debug output, dead code, stray
+  files), does it stay in scope, does a change lack a test? Fix what you find.
+- End your final message with a self-audit section: its first line starts with `AUDIT:`, then what you checked and
+  fixed. Without it you are sent back once before the review.
+
 ## The merge report
 
 The facts above name the merge report command. Run in this checkout once the merge is committed, it works out what you

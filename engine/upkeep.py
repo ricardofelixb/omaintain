@@ -56,10 +56,11 @@ FINDINGS = "\n\n# Review findings\n\n"
 BUG = re.compile(r"^\W*BUG:", re.IGNORECASE | re.MULTILINE)  # the summary's line that labels the change a bug fix
 TEST = re.compile(r"(^|/)(tests?|specs?|__tests__)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")  # a test file's path
 NOTES = {  # why the agent is sent back before the review, once each
-    "audit": "Your last run ended without the self-audit the rules ask for. Audit your diff now, fix what you find, and "
-    "end with the audit section.",
-    "tests": "Your summary says this is a bug fix, but no commit on the branch holds only tests. Commit the test that "
-    "fails without the fix on its own first, as the rules say.",
+    "audit": "Your last run ended without a self-audit. Audit your diff now (correctness, leftovers, scope, missing "
+    "tests), fix what you find, and end your final message with a section whose first line starts with `AUDIT:`.",
+    "tests": "Your summary's `BUG:` line calls this a bug fix, but no commit on the branch holds only tests. Commit the "
+    "test that fails without the fix on its own (`git add` and `git commit` of the test files only), or drop the "
+    "`BUG:` line if it is no fix.",
 }
 FAILED = "\n\n# Failed checks\n\n"
 BRANCH = "omaintain/upkeep-"  # before the date and time: the only branches the engine pushes

@@ -36,8 +36,8 @@ FIRST = (
 )
 AGAIN = "Your last run ended with neither a push nor the reply file: do one or the other, as said above."
 UNAUDITED = (
-    "Your last run ended without the self-audit the instructions ask for. Audit your diff now, fix what you find, "
-    "push any fix, and end with the audit section."
+    "Your last run ended without a self-audit. Audit your diff now (correctness, leftovers, scope, missing tests), "
+    "fix and push what you find, and end your final message with a section whose first line starts with `AUDIT:`."
 )
 CONVENTIONS = (
     "The fork keeps a `docs/fork.md` inventory: every entry on the default branch must still be present after the "

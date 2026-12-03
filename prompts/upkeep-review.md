@@ -19,25 +19,28 @@ branch.
 
 ## What to check
 
-Read the change with the `git diff <base>..HEAD` command named below, and judge it on these five points only:
+Read the change with the `git diff <base>..HEAD` command named below, and judge it on these six points only:
 
 1. Behavior: the change keeps the code's behavior. A changed result, default, error, order, timing or public name is a
-   finding.
-2. Size: the code did not grow. More lines after the change than before, with no reason, is a finding.
+   finding, unless the summary has a `BUG:` line naming it as a bug fix.
+2. Size: the code did not grow (a bug fix's test aside). More lines after the change than before, with no reason, is a finding.
 3. Focus: every edit is inside the one or two spots the agent chose or the code they connect to (what they import,
    what calls them, sibling files with the same patterns). An unrelated edit is a finding.
 4. Comments: no comment-only cuts. An edit that only removes comments is a finding.
 5. Checks: the repo's own tests and linters, run on the files the change touches, show nothing it broke. A failure
    that also fails without the change is not a finding, nor is a check that could not run here.
+6. Rules: the change is the smallest complete one, reuses existing helpers rather than adding new ones, and leaves
+   nothing behind (debug output, dead code, stray files). A bug fix has a commit holding only its failing test before
+   the fix, and a test covers each fixed bug. A broken rule is a finding.
 
 The agent's summary says what it meant. Where a previous verdict's findings are listed, check each one again: the
 agent fixed it in a new commit, or said in its summary why the finding is wrong. A summary that holds settles its
 finding; repeat a finding that neither a fix nor the summary settles, saying why, and raise new ones as in any
-review. Style and taste that are not on the five points are not findings.
+review. Style and taste that are not on the six points are not findings.
 
 ## The verdict
 
-Write the verdict file named below. Its first line is `VERDICT: clean` when all five points hold, or
+Write the verdict file named below. Its first line is `VERDICT: clean` when all six points hold, or
 `VERDICT: findings` when one doesn't, judged on what you could establish. A finding is something a change to the code
 can fix: after `VERDICT: findings`, list numbered findings, each naming the file and what to change. If a check could
 not run here, end with a line `Not run:` naming each such check and why; the PR's CI runs them. Write nothing else to
