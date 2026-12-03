@@ -1128,7 +1128,7 @@ class ReviewClaim(ClaimCase):
         self.verdict("VERDICT: findings\n1. README lost the fork's banner\n")
         self.run_forks()
         text = (self.agent_dir() / "me-app.run.log").read_text()
-        self.assertIn("[engine] reviewer round 1 verdict: findings\n1. README lost the fork's banner", text)
+        self.assertIn("[engine] reviewer round 1 verdict file:\nVERDICT: findings\n1. README lost the fork's banner", text)
 
     def test_the_log_has_a_long_verdict_whole(self):
         self.reviewing()

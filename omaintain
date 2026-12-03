@@ -65,6 +65,8 @@ checks pass.
                                                    start the agent on the next folder of a due repo (or the one
                                                    named, due or not with --now); the timer does this after the forks
   omaintain upkeep step <slug>      what the agent's exit wakes: commit, push and open the PR
+  omaintain upkeep retry <slug>     review the stopped upkeep run's commit again
+  omaintain upkeep dismiss <slug>   clear the stop and release its checkout without publishing
   omaintain runner use <target>|local
                                                    the machine that runs the maintenance: set it up over ssh, and
                                                    from then on the commands above run there (skills, machines,
@@ -168,6 +170,8 @@ def parser() -> argparse.ArgumentParser:
     running.add_argument("--repo", metavar="SLUG", help="the repo to run")
     running.add_argument("--now", action="store_true", help="with --repo: start it now, due or not")
     steps.add_parser("step", allow_abbrev=False, help="the next step of a repo's upkeep run").add_argument("slug")
+    steps.add_parser("retry", allow_abbrev=False, help="review a stopped run's commit again").add_argument("slug")
+    steps.add_parser("dismiss", allow_abbrev=False, help="clear a stopped upkeep run without publishing").add_argument("slug")
     skills_ = commands.add_parser("skills", allow_abbrev=False, help="the omaintain-forks skill in this machine's harnesses")
     skills_.add_argument("action", choices=("install", "remove", "status"))
     skills_.add_argument("--json", action="store_true", help="print the answer the panel reads")
@@ -567,6 +571,13 @@ def manage_upkeep(args: argparse.Namespace) -> int:
         return with_run_lock(lambda: tend_upkeep(args.repo, args.now))
     if args.step == "step":
         return upkeep_step(args.slug)
+    if args.step in ("retry", "dismiss"):
+        try:
+            upkeep.manage_stop(args.slug, dismiss=args.step == "dismiss", say=lambda line: print(line, flush=True))
+        except (agents.Error, config.ConfigError, OSError, ValueError) as error:
+            print(f"WARN {github.redact(f'{args.slug}: {error}')}", flush=True, file=sys.stderr)
+            return 1
+        return 0
     if args.step == "review":
         return choose_upkeep_reviewer(args.agent, args.custom, args.model, args.effort)
     return choose_agent(args.preset, args.custom, args.model, args.effort, upkeep=True)

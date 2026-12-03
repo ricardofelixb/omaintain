@@ -297,7 +297,7 @@ class Loop(Remote):
         text = Path(state["log"]).read_text()
         sections = re.findall(r"^===== (.+?) · .+ · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d =====$", text, re.M)
         self.assertEqual(sections, ["implement", "review round 1", "fix round 1", "review round 2"])
-        found = [text.index(part) for part in ("===== implement", "implementing: the agent exited with code 0", "===== review round 1", f"verdict: findings\n{FINDING}", "===== fix round 1", "===== review round 2", "verdict: clean")]
+        found = [text.index(part) for part in ("===== implement", "implementing: the agent exited with code 0", "===== review round 1", f"verdict file:\nVERDICT: findings\n{FINDING}", "===== fix round 1", "===== review round 2", "VERDICT: clean")]
         self.assertEqual(found, sorted(found))
         self.assertIn("[engine] ", text.splitlines()[-1])  # the PR it opened is the last thing said
 

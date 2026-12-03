@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import time
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Tuple
@@ -20,6 +21,8 @@ WAKE_WAIT = 600  # seconds an exit wake waits for the step that holds the loop's
 FINDINGS_MAX = 8000  # characters of findings kept
 LAUNCHES = 20  # resolver runs a loop gets, a run started again included, before it needs the user
 VERDICT = re.compile(r"^\W*VERDICT:\s*(clean|findings)\b", re.IGNORECASE)
+BLOCKED = re.compile(r"^\W*BLOCKED:", re.IGNORECASE)
+BLOCKED_REASON = "the reviewer could not finish"
 FINDINGS = "\n\n# Review findings (round "
 FIX = (
     "Fix each finding and push to `sync/upstream`, or, where a finding is wrong, push nothing for it. Then write the "
@@ -40,6 +43,7 @@ REASONS = {
     "limit": f"still going after {LAUNCHES} rounds",
     "cap": "the reviewer still had findings",  # a loop from when the rounds were a setting
     "no-verdict": "the reviewer gave no verdict",
+    "blocked": BLOCKED_REASON,
     "failed": "the agent failed or never started",
     "no-push": "the agent stopped without pushing",  # a loop from when a run that ended well could stop it
     "overrun": "an agent ran over 6 hours",
@@ -63,9 +67,10 @@ def begin(claim: str, facts: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def verdict(text: Optional[str], limit: Optional[int] = FINDINGS_MAX) -> Tuple[Optional[str], str]:
-    """("clean" | "findings" | None, the findings): the first line that is a verdict, and the rest of the file, cut at
-    `limit` (None for the whole, as the log keeps it)."""
+    """Honor a blocker anywhere in the file; otherwise take the first verdict and its findings, cut at `limit`."""
     lines = (text or "").splitlines()
+    if any(BLOCKED.match(line) for line in lines):
+        return "blocked", ""
     for index, line in enumerate(lines):
         match = VERDICT.match(line)
         if match:
@@ -215,6 +220,8 @@ def step(state: Dict[str, Any], seen: Dict[str, Any], now: float) -> Tuple[Dict[
         saved = who_from_label((state.get("run") or {}).get("agent", ""))  # the run is cleared next: who ran it stays
         state.update(phase="clean", run=None, marked=False, readied=False, lined=False, reviewer=state.get("reviewer") or saved)
         return settled(state, head, needs_you)
+    if kind == "blocked":
+        return needs_you("blocked")
     if kind is None:
         return needs_you("no-verdict")
     state["findings"] = findings
@@ -484,6 +491,16 @@ def read(path: str) -> Optional[str]:
         return None
 
 
+def read_verdict(path: str) -> Optional[str]:
+    """Read the whole verdict for the log and judgment. The reviewer can write a file, not redirect the read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+            return f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except OSError:
+        return None
+
+
 # -- the engine's side
 
 
@@ -603,7 +620,7 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             git(clone, "fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
             if git(clone, "merge-base", "--is-ancestor", state["claim"], head)[0] == 1:
                 return None
-    verdict_text = read(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" else None
+    verdict_text = read_verdict(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" and done else None
     reply = read(reply_file(slug)) if state["phase"] == "resolving" and done else None
     return {"done": done, "running": bool(run_) and not done, "code": code, "head": head, "verdict": verdict_text, "reply": reply}
 
@@ -724,8 +741,7 @@ def advance(
         if seen["done"] and state.get("run") and not state.get("waiting"):
             agents.note(log, f"[engine] {state['run'].get('role')} round {state['round']} exited with code {seen['code']}")
             if state["run"].get("role") == "reviewer":  # a reviewer may leave its verdict in its file alone
-                kind, found = verdict(seen.get("verdict"), None)
-                agents.note(log, f"[engine] reviewer round {state['round']} verdict: {kind}" + (f"\n{found}" if found else ""))
+                agents.note(log, f"[engine] reviewer round {state['round']} verdict file:\n{seen.get('verdict') or '(none)'}")
         next_state, actions = step(state, seen, clock())
         starts_agent = any(action["do"] in ("start-resolver", "start-reviewer") for action in actions)
         with (agent_slot() if starts_agent else contextlib.nullcontext(True)) as free:

@@ -836,8 +836,7 @@ class Status(Remote):
         self.finish(code=1)
         stopped = upkeep.advance(SLUG, self.say, clock=lambda: T0)
         self.assertEqual(stopped["phase"], "needs-you")
-        with redirect_stdout(self.out):
-            self.assertEqual(self.entry().main(["--here", "upkeep", "dismiss", SLUG]), 0)
+        self.assertEqual(self.main("--here", "upkeep", "dismiss", SLUG), 0, self.err.getvalue())
         after = upkeep.load(SLUG)
         self.assertEqual((after["phase"], after["reason"], after["run"]), ("dismissed", "", None))
         self.assertEqual((after["folder"], after["serviced"], after["log"]), (stopped["folder"], stopped["serviced"], stopped["log"]))
@@ -850,10 +849,8 @@ class Status(Remote):
         self.tend()
         self.finish(code=1)
         stopped = upkeep.advance(SLUG, self.say, clock=lambda: T0)
-        with redirect_stdout(self.out), redirect_stderr(self.err):
-            entry = self.entry()
-            self.assertEqual(entry.main(["--here", "upkeep", "retry", SLUG]), 0)
-            self.assertEqual(entry.main(["--here", "upkeep", "dismiss", SLUG]), 1)
+        self.assertEqual(self.main("--here", "upkeep", "retry", SLUG), 0, self.err.getvalue())
+        self.assertEqual(self.main("--here", "upkeep", "dismiss", SLUG), 1)
         resumed = upkeep.load(SLUG)
         self.assertEqual((resumed["phase"], resumed["reviewed"], resumed["branch"]), ("reviewing", stopped["base"], stopped["branch"]))
         self.assertIn("engine/new.py", self.git(upkeep.clone_path(SLUG), "status", "--porcelain"))
