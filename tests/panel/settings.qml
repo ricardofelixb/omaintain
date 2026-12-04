@@ -54,6 +54,36 @@ ShellRoot {
       failures.push("fork page: [line, PR, Agent] shown " + JSON.stringify(shown) + ", [line, Agent] after show() " + JSON.stringify(back))
   }
 
+  function expectUpkeepPage() {
+    const repo = {slug: "owner/project", enabled: true, changelog: null}
+    forks.upkeep = Object.assign({}, forks.upkeep, {repos: [repo]})
+    view.flipped = false
+    view.showFront("upkeep")
+    const row = objects().find(function(object) { return object.text === "project" })
+    function tap(item) {
+      for (var i = 0; item && i < item.data.length; i++) {
+        if (typeof item.data[i].tapped === "function") {
+          item.data[i].tapped(null, Qt.LeftButton)
+          return true
+        }
+      }
+      return false
+    }
+    const chevron = objects().find(function(object) { return object.text === "󰅀" && row && object.parent === row.parent.parent })
+    if (!tap(chevron) || view.flipped || panel.expandedSlug !== repo.slug || tops("Run now").length === 0)
+      failures.push("upkeep chevron did not open the controls")
+    if (!row || !tap(row.parent) || !view.flipped || tops("No upkeep PR has merged yet.").length !== 1)
+      failures.push("upkeep name did not open the empty changelog")
+    repo.changelog = {pr: 8, url: "https://github.com/owner/project/pull/8",
+      mergedAt: "2026-12-01T10:00:00Z", lines: ["Removed a duplicate parser."]}
+    forks.upkeep = Object.assign({}, forks.upkeep, {repos: [repo]})
+    const shown = [tops("• Removed a duplicate parser.").length, tops("Upkeep PR #8").length, tops("Agent").length]
+    view.show()
+    const back = [tops("• Removed a duplicate parser.").length, tops("Agent").length]
+    if (JSON.stringify([shown, back]) !== JSON.stringify([[1, 2, 0], [0, 1]]))
+      failures.push("upkeep page: [line, PR, Agent] shown " + JSON.stringify(shown) + ", [line, Agent] after show() " + JSON.stringify(back))
+  }
+
   property var forks: null  // the panel's Service
   property var view: null  // the card's state: its side and the settings' tab
 
@@ -79,6 +109,7 @@ ShellRoot {
         expectNote(tab, true)
       })
       expectForkPage()
+      expectUpkeepPage()
       console.log(failures.length === 0 ? "settings: ok" : "settings: " + failures.join("; "))
       Qt.quit()
     }

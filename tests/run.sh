@@ -5,7 +5,11 @@ test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 plugin_dir="$(cd -- "$test_dir/.." && pwd)"
 
 export PYTHONDONTWRITEBYTECODE=1
-python3 -I -m unittest discover -s "$test_dir" -p 'test_*.py' -v
+# Optional unittest filename patterns narrow Python discovery; panel checks still run.
+if (($# == 0)); then set -- 'test_*.py'; fi
+for pattern; do
+  python3 -I -m unittest discover -s "$test_dir" -p "$pattern" -v
+done
 jq empty "$plugin_dir/manifest.json"
 [[ "$(jq -r .version "$plugin_dir/manifest.json")" == "$(<"$plugin_dir/VERSION")" ]] || { echo "VERSION and manifest.json disagree" >&2; exit 1; }
 
