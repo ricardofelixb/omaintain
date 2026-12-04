@@ -586,12 +586,13 @@ def manage_upkeep(args: argparse.Namespace) -> int:
 
 def step(slug: str) -> int:
     """`step`: what a run's exit wakes: the fork's review loop takes its next step, once the step that may have just
-    started this run (and holds the loop's lock) saved it."""
+    started this run (and holds the loop's lock) saved it. A resolver without a loop that exited 0 frees its PR."""
     try:
         say = lambda line: print(line, flush=True)  # noqa: E731
         state = review.advance(slug, say, wait=review.WAKE_WAIT)
         pr = (state or {}).get("facts", {}).get("pr")
-        if state and state.get("phase") == "clean" and pr and slug in config.enabled_slugs():
+        done = review.resolved(slug) if state is None else state.get("phase") == "clean" and pr
+        if done and slug in config.enabled_slugs():
             with schedule.run_lock(wait=True):  # readied: a PR whose checks passed merges now; one whose checks run is watched
                 tend(False, slug, False, wait=review.WAKE_WAIT)
         if not config.anything_on():

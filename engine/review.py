@@ -481,6 +481,13 @@ def finished(run_: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
     return True, None
 
 
+def resolved(slug: str, since: float = 0) -> bool:
+    """Whether the fork's last resolver without a loop on this machine exited 0, at `since` or later (its claim's
+    time): its PR no longer waits for it. A run still going, failed, or of an earlier claim does not count."""
+    run_ = {"done": agents.named(slug, ".done")}
+    return finished(run_) == (True, 0) and (ended(run_) or 0) >= since
+
+
 def over(slug: str, state: Dict[str, Any]) -> None:
     """The loop is dropped, with what its agents left; under an agent that still runs the sweep removes that, once
     it exited. The caller holds the fork's lock."""

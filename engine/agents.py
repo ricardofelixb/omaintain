@@ -873,12 +873,13 @@ def remove(path: str) -> None:
 
 def forget(slug: str, keep: float = KEPT) -> None:
     """What the fork's agents left is removed: the clone with its worktrees, the temp folder and each run's files.
-    The last run's log and the verdict stay until `keep` seconds after they were written, to be read. The caller
-    knows that no agent runs there; a second call, or one with nothing there, does nothing."""
+    The last run's log, the verdict and the exit code of a run without a loop, which frees its PR, stay until `keep`
+    seconds after they were written, to be read. The caller knows that no agent runs there; a second call, or one
+    with nothing there, does nothing."""
 
     last, own = last_log(slug), [named(slug, suffix) for suffix in LOOP]
     for path in leftovers().get(slug.replace("/", "-"), []):
-        read = path == last or (path.endswith(".verdict.md") and os.path.isfile(path))
+        read = path in (last, named(slug, ".done")) or (path.endswith(".verdict.md") and os.path.isfile(path))
         with contextlib.suppress(OSError):
             if read and time.time() - os.path.getmtime(path) < keep:
                 continue

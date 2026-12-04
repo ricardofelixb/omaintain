@@ -642,7 +642,7 @@ class Sweep(ClaimCase):
             self.assertIn("me-app", self.left())  # its agent runs
             (self.agent_dir() / "me-app.done").write_text("0\n")
             self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)
-        self.assertEqual(self.left(), ["me-app.log"])
+        self.assertEqual(self.left(), ["me-app.done", "me-app.log"])  # its exit code stays with its log, a week
 
     def test_a_run_sweeps_what_no_loop_holds_once_no_agent_runs(self):
         child = self.keep_agent_running()

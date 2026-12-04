@@ -216,7 +216,8 @@ class Job:
         claim = bool(claimed)  # an agent is to merge on this branch
         if claimed and now().timestamp() - claimed[1] < CLAIM_WAIT:
             return self.agent_works(tip, claimed[1])  # even forced, with its PR closed, and when upstream merges clean
-        if open_pr and not retired and not claim and self.claimed_since(tip) is not None and self.young(tip):
+        since = self.claimed_since(tip) if open_pr and not retired and not claim else None
+        if since is not None and self.young(tip, since):
             return  # its agent may still push: the branch isn't moved under it, and merge says it waits
         # Don't retry a failed claim in the same slot. Ordinary pushes don't count as sync attempts.
         claimed_this_slot = claimed is not None and claimed[1] >= self.slot.timestamp()
@@ -648,7 +649,7 @@ class Job:
                 continue
             if agent:
                 self.track(pr.number, pr.head, since, False)
-                if self.young(pr.head):
+                if self.young(pr.head, since):
                     self.log(f"sync PR #{pr.number} waits for its agent")
                     continue
             if pr.draft:
@@ -657,9 +658,16 @@ class Job:
             self.settle(pr, *self.checks(pr.head, agent))
         self.merged = not unknown
 
-    def young(self, sha: str) -> bool:
-        """Whether the agent that pushed sha can still be working on it. A commit git doesn't know counts as new."""
-        made = self.made(sha)
+    def young(self, sha: str, since: int) -> bool:
+        """Whether the agent of the claim made at `since` can still be working on the PR at sha: not once this machine's
+        run of it exited 0; else while the branch's newest commit, past the engine's own merges onto it (merge_in's),
+        is younger than CLAIM_WAIT; sha's own when it has none. A commit git doesn't know counts as new."""
+        if review.resolved(self.fork.slug, since):
+            return False
+        ours = (f"Merge origin/{self.base}", f"Merge upstream/{self.theirs}")
+        code, out = self.git("log", "--first-parent", "--format=%ct %s", f"origin/{self.base}..{sha}")
+        found = (line.partition(" ") for line in out.splitlines()) if code == 0 else ()
+        made = next((int(when) for when, _, subject in found if subject not in ours and when.isdigit()), self.made(sha))
         return made is None or now().timestamp() - made < CLAIM_WAIT
 
     def ready(self, number: int) -> None:
