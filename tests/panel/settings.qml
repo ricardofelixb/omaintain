@@ -46,7 +46,7 @@ ShellRoot {
   function expectForkPage() {
     forks.savedForks = [{slug: "owner/app", enabled: true, changelog: {pr: 7, url: "https://github.com/owner/app/pull/7",
       mergedAt: "2026-12-01T10:00:00Z", lines: ["Upstream sped up startup."], titles: [], more: 0}}]
-    view.showFork("owner/app")
+    view.showRepo("owner/app", false)
     const shown = [tops("• Upstream sped up startup.").length, tops("Sync PR #7").length, tops("Agent").length]
     view.show()
     const back = [tops("• Upstream sped up startup.").length, tops("Agent").length]
