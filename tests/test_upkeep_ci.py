@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import agents, ci, config, github, review, schedule, upkeep
 from support import ROOT, load_entry
-from test_upkeep_run import SLUG, T0, Remote
+from test_upkeep_run import SAYS, SLUG, T0, Remote
 
 LATER = T0 + datetime.timedelta(minutes=30)
 LIMIT = "still going after 20 rounds"
@@ -37,6 +37,7 @@ class Ci(Remote):
         self.checks = [{"name": "test", "link": f"https://github.com/{SLUG}/actions/runs/77/job/5", "bucket": "fail"}]
         self.logs, self.merge_answer, self.judged, self.clock, self.after_merge = {"77": LOG}, (0, ""), [], LATER, None
         self.checks_answer, self.real_judge = None, ci.judge
+        self.merged_at = "2025-01-08T12:34:56Z"
         for target, name, stand_in in (
             (ci, "judge", self.judge),
             (ci, "required_checks", lambda slug, base: self.required),
@@ -56,7 +57,7 @@ class Ci(Remote):
         key = args[:2]
         if key == ("pr", "view"):
             self.gh_calls.append((slug, args, None))
-            return 0, json.dumps({"state": self.pr_state, "headRefOid": self.head()})
+            return 0, json.dumps({"state": self.pr_state, "headRefOid": self.head(), "mergedAt": self.merged_at if self.pr_state == "MERGED" else None})
         if key == ("pr", "checks"):
             self.gh_calls.append((slug, args, None))
             return self.checks_answer or (1, json.dumps(self.checks))  # gh exits non-zero while a check fails
@@ -127,7 +128,7 @@ class Phase(Ci):
         state = self.tick()  # the reviewer's exit: no hourly run in between
         self.assertEqual((state["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
 
-    def test_a_clean_review_that_publishes_a_head_whose_checks_passed_merges_in_the_same_step(self):
+    def test_a_clean_review_that_publishes_a_head_whose_checks_passed_merges_and_records_its_changelog_in_the_same_step(self):
         self.tend()
         self.agent_ends()
         self.assertEqual(self.tick()["phase"], "reviewing")
@@ -135,6 +136,7 @@ class Phase(Ci):
         self.verdict = "passed"  # the head's checks ran before the PR opened
         state = self.tick()
         self.assertEqual((state["phase"], len(self.calls("pr", "merge"))), ("merged", 1))
+        self.assertEqual(upkeep.changelog_of(SLUG), {"pr": 12, "url": state["pr"]["url"], "mergedAt": self.clock.isoformat(), "lines": [SAYS]})
 
     def test_pending_checks_wait(self):
         self.in_checks()
@@ -185,8 +187,9 @@ class Phase(Ci):
     def test_a_pr_closed_by_someone_else_ends_the_loop_without_a_judgment_or_a_merge(self):
         self.ends_by_hand("CLOSED")
 
-    def test_a_pr_merged_by_someone_else_ends_the_loop_without_a_judgment_or_a_merge(self):
+    def test_a_pr_merged_by_someone_else_ends_the_loop_and_records_its_changelog(self):
         self.ends_by_hand("MERGED")
+        self.assertEqual(upkeep.changelog_of(SLUG)["mergedAt"], self.merged_at)
 
     def test_missing_checks_need_you_with_the_forks_words(self):
         self.in_checks()
@@ -428,6 +431,14 @@ class Fixing(Ci):
         self.agent_ends("fixed = 1\n", summary=None)
         state = self.tick()
         self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Fix failing checks: test")
+
+    def test_the_changelog_uses_the_pr_summary_not_the_ci_fix_summary(self):
+        self.in_fixing()
+        self.agent_ends("fixed = 1\n", summary="Fix test_a.")
+        self.assertEqual(self.tick()["phase"], "checks")
+        self.verdict = "passed"
+        self.assertEqual(self.tick()["phase"], "merged")
+        self.assertEqual(upkeep.changelog_of(SLUG)["lines"], [SAYS])
 
     def test_failed_then_fixed_then_failed_again_then_fixed_and_green_merges_after_two_launches(self):
         self.in_fixing()
