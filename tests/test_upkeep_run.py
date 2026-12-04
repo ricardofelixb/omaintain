@@ -953,6 +953,33 @@ class Status(Remote):
         self.assertEqual(repos[SLUG]["run"]["phase"], "reviewing")
         self.assertIsNone(repos["me/other"]["run"])
 
+    def test_manually_merged_upkeep_prs_replace_the_changelog_after_releasing_the_summary(self):
+        def repo_status():
+            answer = {"state": "ok", "login": "me", "message": "", "repos": [{"slug": SLUG, "private": False, "enabled": True, "merge": False}]}
+            with mock.patch.object(github, "repo_list", return_value=answer):
+                self.assertEqual(self.main("--here", "upkeep", "status", "--json"), 0)
+            return json.loads(self.out.getvalue())["repos"][0]
+
+        self.assertIsNone(repo_status()["changelog"])
+        for index, (summary, lines) in enumerate((
+            ("# Changes\n- Share the parser.\n1. " + "x" * 310 + "\n- Three\n- Four\n- Five\n- Six\n",
+             ["Share the parser.", "x" * 300, "Three", "Four", "Five"]),
+            (None, ["Use the PR title"]),
+        )):
+            at = T0 + datetime.timedelta(days=7 * index)
+            number, merged_at = 12 + index, (at + datetime.timedelta(hours=1)).isoformat()
+            url = f"https://github.com/{SLUG}/pull/{number}"
+            self.gh_answer = (0, url)
+            self.tend(at)
+            self.finish(summary=summary)
+            self.assertEqual(upkeep.advance(SLUG, self.say, clock=lambda: at)["phase"], "reviewing")
+            self.review_ends()
+            self.assertEqual(upkeep.advance(SLUG, self.say, clock=lambda: at)["phase"], "draft")
+            self.assertFalse(Path(upkeep.named(SLUG, "summary.md")).exists())
+            self.viewed = (0, json.dumps({"state": "MERGED", "headRefOid": "abc", "title": "Use the PR title", "mergedAt": merged_at}))
+            self.tend(at + datetime.timedelta(days=1))
+            self.assertEqual(repo_status()["changelog"], {"pr": number, "url": url, "mergedAt": merged_at, "lines": lines})
+
     def test_the_plain_status_with_no_agent_still_lists_the_repos(self):
         config.set_upkeep_agent({})
         answer = {"state": "ok", "login": "me", "message": "", "repos": [{"slug": SLUG, "private": False, "enabled": True, "merge": False}]}

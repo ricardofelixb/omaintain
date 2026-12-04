@@ -28,7 +28,7 @@ import tempfile
 import time
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
-from engine import agents, ci, config, github, review, watch
+from engine import agents, changelog, ci, config, github, review, watch
 from engine.sync import NOBODY
 
 # Orchestrate's SOURCE, with its flags: the source files of a repo, not its tests, vendored, generated or built ones.
@@ -388,6 +388,35 @@ def status_of(slug: str) -> Optional[Dict[str, Any]]:
     return {**{key: state.get(key) for key in ("phase", "folder", "pr", "reason", "log", "at")}, "findings": state.get("findings", ""), "ci": shown}
 
 
+def changelog_path(slug: str) -> str:
+    # Keep it apart from the run files so a new run or a sweep does not remove it.
+    return os.path.join(agents.changelog_dir(slug), "upkeep.json")
+
+
+def changelog_of(slug: str) -> Optional[Dict[str, Any]]:
+    """The last merged upkeep PR, if it has a record."""
+    try:
+        with open(changelog_path(slug)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def record_merge(slug: str, state: Dict[str, Any], found: Dict[str, str], at: datetime.datetime) -> None:
+    """Save the PR's summary before releasing the run. The record is best effort."""
+    with contextlib.suppress(OSError):
+        pr = state["pr"]
+        number = pr["number"]
+        url = pr.get("url") or f"https://github.com/{slug}/pull/{number}"
+        lines = state.get("pr_summary")
+        if lines is None:  # a run published before summaries were saved with the PR
+            lines = [github.redact(line) for line in changelog.lines_of(named(slug, "summary.md"))]
+        title = github.redact(found.get("title") or title_of("", state.get("folder", "")))[:changelog.LINE]
+        record = {"pr": number, "url": url, "mergedAt": found.get("mergedAt") or stamp(at), "lines": lines or [title]}
+        agents.write_private(changelog_path(slug), json.dumps(record, indent=2) + "\n")
+
+
 def describe(slug: str) -> str:
     """The repo's run on one line for the plain `upkeep status`: its phase, its PR and, while checks fail, their names."""
     found = status_of(slug)
@@ -629,16 +658,21 @@ def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], obje
         return ""
     label = f"PR #{number}"
     try:
-        found = pr_view(slug, number)["state"]
+        found = pr_view(slug, number)
     except agents.Error as error:
         warn(f"upkeep {slug}: {label}: {error}")
         return label
-    new = found.lower() if found in ("MERGED", "CLOSED") else ("draft" if phase == "closed" else phase)
+    status = found["state"]
+    new = status.lower() if status in ("MERGED", "CLOSED") else ("draft" if phase == "closed" else phase)
     if new != phase:
         with lock(slug, wait) as mine:
             held = load(slug) or {}
             if not mine or (held.get("pr") or {}).get("number") != number or held.get("phase") in LIVE:  # or a run began since
                 return label
+            if held.get("phase") == "merged":
+                return ""  # another step already recorded this merge
+            if new == "merged":
+                record_merge(slug, held, found, now())
             save(slug, {**held, "phase": new, "reason": ""})  # its `at` stays: a clone kept for the user goes when sweep says
     return "" if new in ("merged", "closed") else label
 
@@ -775,17 +809,18 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     found = re.search(r"/pull/(\d+)\s*$", out)
     if code or not found:
         raise agents.Error(f"gh pr create failed (exit {code}): {whole(out)}")
+    state["pr_summary"] = changelog.plain_lines(text)  # release and CI fixes can both remove the original summary
     return {"number": int(found.group(1)), "url": out.strip().splitlines()[-1]}
 
 
 def pr_view(slug: str, number: int) -> Dict[str, str]:
-    """The PR's state (OPEN, CLOSED or MERGED) and head, as `gh pr view` has them. Raises agents.Error."""
-    code, out = github.gh(slug, "pr", "view", str(number), "--json", "state,headRefOid", json_out=True)
+    """The PR's state, head, title and merge date, as `gh pr view` has them. Raises agents.Error."""
+    code, out = github.gh(slug, "pr", "view", str(number), "--json", "state,headRefOid,title,mergedAt", json_out=True)
     try:
         if code:
             raise ValueError(whole(out))
         found = json.loads(out)
-        return {"state": str(found["state"]), "head": str(found["headRefOid"])}
+        return {"state": str(found["state"]), "head": str(found["headRefOid"]), "title": str(found.get("title") or ""), "mergedAt": str(found.get("mergedAt") or "")}
     except (ValueError, KeyError, TypeError) as error:
         raise agents.Error(f"gh pr view failed (exit {code}): {error}") from None
 
@@ -879,23 +914,23 @@ def rerun(slug: str, state: Dict[str, Any]) -> None:
             raise agents.Error(f"gh run rerun failed (exit {code}): {whole(out)}")
 
 
-def merge(slug: str, state: Dict[str, Any], head: str) -> bool:
-    """Squash-merge the PR at the head that was judged and delete its branch; False when it moved on meanwhile, which the
-    next run judges again. Raises agents.Error with gh's message when GitHub refuses."""
+def merge(slug: str, state: Dict[str, Any], head: str) -> Optional[Dict[str, str]]:
+    """Squash-merge the judged head and delete its branch. Return merge details if someone else merged it first, an
+    empty dict on success, or None if the head moved and needs judging again. Raises agents.Error when GitHub refuses."""
     number = state["pr"]["number"]
     if not state["branch"].startswith(BRANCH):
         raise agents.Error(f"won't delete {state['branch']}: only {BRANCH}* branches are deleted")
     code, out = github.gh(slug, "pr", "merge", str(number), "--squash", "--delete-branch", "--match-head-commit", head, json_out=True)
     if not code:
-        return True
+        return {}
     try:
         found = pr_view(slug, number)
     except agents.Error:
         found = {"state": "OPEN", "head": head}
     if found["state"] == "MERGED":
-        return True
+        return found
     if found["head"] != head:
-        return False
+        return None
     raise agents.Error(f"gh pr merge failed (exit {code}): {whole(out)}")
 
 
@@ -982,7 +1017,8 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
 
 
 def perform(
-    slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], at: datetime.datetime, start: Optional[Callable[..., Any]] = None
+    slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], at: datetime.datetime, start: Optional[Callable[..., Any]] = None,
+    *, pr: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:  # fmt: skip
     """Do what `step` said: start the reviewer, the fixer or the CI agent, publish, push a CI fix, run failed jobs again or
     merge. A failure leaves the repo needing the user."""
@@ -1012,10 +1048,16 @@ def perform(
                 push(slug, state, at, reviewed=action.get("reviewed", False))
             elif action["do"] == "rerun":
                 rerun(slug, state)
-            elif action["do"] == "merge" and not merge(slug, state, action["head"]):
-                state.update(phase="checks", reason="")
+            elif action["do"] == "merge":
+                merged = merge(slug, state, action["head"])
+                if merged is None:
+                    state.update(phase="checks", reason="")
+                else:
+                    pr = {**(pr or {}), **merged}
         except (agents.Error, OSError) as error:
             failed(state, error)
+    if state["phase"] == "merged":
+        record_merge(slug, state, pr or {}, at)
     return state
 
 
@@ -1144,11 +1186,11 @@ def advance(
                 return state
             if before:
                 agents.note(log, f"[engine] {told(after)}")
-            state = perform(slug, after, actions, at, start)
+            state = perform(slug, after, actions, at, start, pr=seen.get("pr"))
             if reviewed and state["phase"] == "checks" and all(action["do"] in ("publish", "push") for action in actions):  # clean
                 checked = look(slug, state, at, stop)
                 if checked.get("checks") == "passed":  # its checks passed already: it merges now, not at the next run
-                    state = perform(slug, *step(state, {**checked, "merge": merging}, at), at, start)
+                    state = perform(slug, *step(state, {**checked, "merge": merging}, at), at, start, pr=checked.get("pr"))
         if state["phase"] not in ACTIVE:
             agents.remove(tmp_dir(slug))  # the run that ended leaves no scratch files
         if state["phase"] in RELEASED:

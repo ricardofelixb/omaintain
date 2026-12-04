@@ -463,7 +463,8 @@ on the fork's page (click its name; Back returns): `null` before any, else `pr`,
 plain bullets) and, while there are none, `titles` (up to 5 upstream commit titles, merges left out) and `more`. The
 conflict agent writes the lines as part of its work; after a clean merge, one short run of the agent chosen under
 Agent writes them, at its harness's lowest effort. That run never holds up a sync: when it can't start or fails, the
-titles stay. Each merge replaces the last one's, kept in `$XDG_STATE_HOME/omaintain/changelogs/`.
+titles stay. Each merge replaces the last one's, kept in `$XDG_STATE_HOME/omaintain/changelogs/`. Upkeep repos use
+the same page for their last merged upkeep PR.
 
 Every run also writes `$XDG_STATE_HOME/omaintain/status.json` after each fork, the record of the last run
 per fork (a dry run writes none):
@@ -552,6 +553,12 @@ change upkeep allows) but whose first commit holds more than tests. Each send-ba
 
 A repo has one open upkeep PR at a time: while the last one is open (a draft or a PR that needs you), its slots are skipped (and "Run now"
 says it waits on PR #N). Each timer run reads the PR from GitHub; once merged or closed, the next slot takes the next folder (a closed PR is read again, in case you reopen it). A repo switched off keeps its last run while its PR is open, so switching it on again does not open a second one.
+
+In the Upkeep tab, click a repo's name to see what its last merged upkeep PR changed, when it merged, and a link to
+the PR. The chevron opens the merge switch, Run now, and the log. `upkeep status --json` reports each repo's
+`changelog`: `null` until a merge is recorded, then `pr`, `url`, `mergedAt`, and up to five plain summary lines in
+`lines`. If there is no summary, the PR title is shown instead. Each merge replaces the previous record, whether
+the engine or you merged it.
 
 A run's whole story is one log, `upkeep/<owner>.<name>/run-<stamp>.log`, that the panel opens: the agent, each review round,
 each fix round and each CI fix round append to it under a marker line, with the verdicts and the engine's decisions as `[engine]`

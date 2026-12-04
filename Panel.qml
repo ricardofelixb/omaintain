@@ -76,7 +76,7 @@ Panel {
             Layout.fillWidth: true
             spacing: Style.space(1)
 
-            TapHandler { onTapped: view.showFork(forkRow.modelData) }
+            TapHandler { onTapped: view.showRepo(forkRow.modelData, false) }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
 
             Text {
@@ -352,24 +352,17 @@ Panel {
         Layout.fillWidth: true
         spacing: Style.space(8)
 
-        // A click on a switched-on repo's row opens its strip, and closes it.
+        // The name opens the changelog; the chevron opens the controls.
         RowLayout {
           Layout.fillWidth: true
           spacing: Style.space(8)
 
-          TapHandler {
-            enabled: upkeepRow.repo.enabled
-            onTapped: root.expandedSlug = upkeepRow.expanded ? "" : upkeepRow.modelData
-          }
-
-          HoverHandler {
-            enabled: upkeepRow.repo.enabled
-            cursorShape: Qt.PointingHandCursor
-          }
-
           ColumnLayout {
             Layout.fillWidth: true
             spacing: Style.space(1)
+
+            TapHandler { onTapped: view.showRepo(upkeepRow.modelData, true) }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
 
             Text {
               textFormat: Text.PlainText
@@ -414,6 +407,9 @@ Panel {
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
             Layout.alignment: Qt.AlignVCenter
+
+            TapHandler { onTapped: root.expandedSlug = upkeepRow.expanded ? "" : upkeepRow.modelData }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
           }
         }
 
@@ -834,8 +830,7 @@ Panel {
     }
   }
 
-  // The card: the forks or the repos on its front; behind it, which the gear turns it to, the settings in a tab for
-  // forks and one for upkeep, opened on the front's, or the machines, which the runner line turns it to.
+  // The card lists forks or upkeep repos on its front. The back shows settings, machines or a repo's changelog.
   QtObject {
     id: view
     property bool flipped: false
@@ -844,11 +839,12 @@ Panel {
     property string tab: "forks"  // the tab of the settings: "forks" | "upkeep"
     property bool machines: false
     readonly property bool forUpkeep: view.tab === "upkeep"
-    property string forkSlug: ""  // the fork whose page the back shows, "" for none
-    readonly property bool onFork: forkSlug !== ""
-    readonly property bool forkSettings: !machines && !onFork && !forUpkeep
-    readonly property bool upkeepSettings: !machines && !onFork && forUpkeep
-    readonly property bool rolesReady: !machines && !onFork && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
+    property string repoSlug: ""  // the repo whose page the back shows, "" for none
+    property bool pageForUpkeep: false
+    readonly property bool onRepo: repoSlug !== ""
+    readonly property bool forkSettings: !machines && !onRepo && !forUpkeep
+    readonly property bool upkeepSettings: !machines && !onRepo && forUpkeep
+    readonly property bool rolesReady: !machines && !onRepo && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
       : forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null)
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
       : (forks.agentSaving ? "" : forks.agentNote)
@@ -859,7 +855,7 @@ Panel {
 
     function show() {
       machines = false
-      forkSlug = ""
+      repoSlug = ""
       backFlick.contentY = 0
       flipped = true
       showTab(view.front)
@@ -882,14 +878,15 @@ Panel {
 
     function showMachines() {
       machines = true
-      forkSlug = ""
+      repoSlug = ""
       backFlick.contentY = 0
       flipped = true
     }
 
-    function showFork(slug) {
+    function showRepo(slug, upkeep) {
       machines = false
-      forkSlug = slug
+      pageForUpkeep = upkeep
+      repoSlug = slug
       backFlick.contentY = 0
       flipped = true
     }
@@ -1147,7 +1144,7 @@ Panel {
 
             PanelHero {
               width: parent.width
-              title: view.onFork ? Model.shortName(view.forkSlug) : view.machines ? "Machines" : "Settings"
+              title: view.onRepo ? Model.shortName(view.repoSlug) : view.machines ? "Machines" : "Settings"
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconComponent: Component {
@@ -1174,7 +1171,7 @@ Panel {
 
             // Forks and upkeep share no setting: each tab holds its own schedule, agent and reviewer.
             ButtonGroup {
-              visible: !view.machines && !view.onFork
+              visible: !view.machines && !view.onRepo
               options: [{ value: "forks", label: "Forks" }, { value: "upkeep", label: "Upkeep" }]
               value: view.tab
               foreground: root.foreground
@@ -1193,7 +1190,7 @@ Panel {
               textFormat: Text.PlainText
               readonly property bool failed: view.forUpkeep ? !forks.upkeepSettingsReady && forks.upkeepError !== ""
                 : forks.choosing === "" && (forks.unreachable || (!view.rolesReady && forks.error !== ""))
-              visible: !view.machines && !view.onFork && text !== ""
+              visible: !view.machines && !view.onRepo && text !== ""
               width: parent.width
               text: {
                 if (view.forUpkeep) return forks.upkeepSettingsReady ? "" : forks.upkeepError || "Reading your repos…"
@@ -1207,11 +1204,11 @@ Panel {
               wrapMode: Text.WordWrap
             }
 
-            // A fork's page: what its last sync brought in from upstream, in plain lines, and its PR.
+            // What the repo's last sync or upkeep PR changed.
             Column {
-              id: forkPage
-              readonly property var changelog: Model.forkOf(root.listed, view.forkSlug).changelog || null
-              visible: view.onFork
+              id: repoPage
+              readonly property var changelog: Model.forkOf(view.pageForUpkeep ? forks.upkeepRepos : root.listed, view.repoSlug).changelog || null
+              visible: view.onRepo
               width: parent.width
               spacing: Style.space(6)
 
@@ -1219,7 +1216,7 @@ Panel {
                 textFormat: Text.PlainText
                 visible: text !== ""
                 width: parent.width
-                text: Model.changelogMeta(forkPage.changelog, Date.now())
+                text: Model.changelogMeta(repoPage.changelog, Date.now())
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -1227,13 +1224,13 @@ Panel {
               }
 
               Repeater {
-                model: Model.changelogLines(forkPage.changelog)
+                model: Model.changelogLines(repoPage.changelog, view.pageForUpkeep)
 
                 Text {
                   required property string modelData
                   textFormat: Text.PlainText
-                  width: forkPage.width
-                  text: (forkPage.changelog ? "• " : "") + modelData
+                  width: repoPage.width
+                  text: (repoPage.changelog ? "• " : "") + modelData
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
@@ -1242,12 +1239,12 @@ Panel {
               }
 
               Button {
-                visible: !!forkPage.changelog && Model.safeUrl(forkPage.changelog.url) !== ""
-                text: forkPage.changelog ? "Sync PR #" + forkPage.changelog.pr : ""
+                visible: !!repoPage.changelog && Model.safeUrl(repoPage.changelog.url) !== ""
+                text: repoPage.changelog ? (view.pageForUpkeep ? "Upkeep PR #" : "Sync PR #") + repoPage.changelog.pr : ""
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 fontSize: Style.font.caption
-                onClicked: root.browse(forkPage.changelog.url)
+                onClicked: root.browse(repoPage.changelog.url)
               }
             }
 

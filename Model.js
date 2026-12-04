@@ -113,10 +113,10 @@ function split(rows) {
   return { on: on, off: off }
 }
 
-// A fork's page: what its last merged sync brought in from upstream, the summary's lines or else upstream's titles.
-function changelogLines(changelog) {
-  if (!changelog) return ["No sync from upstream has merged yet."]
-  if (changelog.lines.length > 0) return changelog.lines
+// What the last merged PR changed. A sync without a summary shows upstream's commits.
+function changelogLines(changelog, forUpkeep) {
+  if (!changelog) return [forUpkeep ? "No upkeep PR has merged yet." : "No sync from upstream has merged yet."]
+  if (forUpkeep || changelog.lines.length > 0) return changelog.lines
   var titles = changelog.titles.slice()
   if (changelog.more > 0) titles.push(plural(changelog.more, "more commit"))
   return titles
@@ -125,7 +125,7 @@ function changelogLines(changelog) {
 function changelogMeta(changelog, nowMs) {
   if (!changelog) return ""
   var at = Date.parse(changelog.mergedAt)
-  var said = changelog.lines.length > 0 ? "" : " · upstream's commits"
+  var said = changelog.titles && !changelog.lines.length ? " · upstream's commits" : ""
   return "Merged " + (isFinite(at) ? agoText(at, nowMs) + " " : "") + "in PR #" + changelog.pr + said
 }
 
