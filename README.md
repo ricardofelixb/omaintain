@@ -51,8 +51,11 @@ unattended with its permissions bypassed, in a clone the engine makes under
 `$XDG_STATE_HOME/omaintain/agents/`, with your instructions or the shipped `prompts/fork-conflicts.md`;
 its session is the `.log` beside the clone (the commands it ran, their output, the files it read and edited), which the panel opens. The agent merges upstream
 into `sync/upstream` and pushes. With the review on (see Review, the default) a second agent reviews that merge before
-the PR can be readied; with it off, the engine leaves that PR alone until its head is 6 hours old, marks it ready, and
-merges it once every check but the CLA's passed. An agent that pushes nothing within 6 hours is a "stuck" warning on the
+the PR can be readied; with it off, the engine takes that PR on as soon as the agent it started on this machine exits
+with code 0, from that exit: it marks it ready, starts or reads its checks (local ones too) and merges it once every
+check but the CLA's passed. An agent it can't see end that way (another machine's, one still running or one that
+failed) has until the PR's head is 6 hours old, not counting the merges of upstream's or the fork's news the engine
+itself puts on the branch. An agent that pushes nothing within 6 hours is a "stuck" warning on the
 panel; with no agent installed, the chosen one gone, or the fork's agent switched off, the conflict is a plain
 warning and nothing is claimed.
 

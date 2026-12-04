@@ -608,8 +608,10 @@ class Choice(SyncCase):
 
     def test_a_scheduled_run_starts_the_scratch_command_in_a_unit_of_its_own(self):
         """As a timer's run does: through systemd-run, whose own expansion of ${...} would empty each value. The
-        stand-in of the tests runs it, which refuses a command systemd would expand."""
-        self.scratch_conflict(lambda argv, kwargs: [argv[0], "--wait", *argv[1:]], under_systemd=True)
+        stand-in of the tests runs it, which refuses a command systemd would expand. Not the wake at its exit, which
+        tends the fork against GitHub itself once the command exited 0: the claim tests cover it."""
+        at = lambda argv: argv.index("--after")  # noqa: E731
+        self.scratch_conflict(lambda argv, kwargs: [argv[0], "--wait", *argv[1 : at(argv)], *argv[at(argv) + 2 :]], under_systemd=True)
 
     def scratch_conflict(self, run_as, under_systemd=False):
         self.login_shell()
