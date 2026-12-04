@@ -28,7 +28,7 @@ import tempfile
 import time
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
-from engine import agents, ci, config, github, review, watch
+from engine import agents, changelog, ci, config, github, review, watch
 from engine.sync import NOBODY
 
 # Orchestrate's SOURCE, with its flags: the source files of a repo, not its tests, vendored, generated or built ones.
@@ -388,6 +388,33 @@ def status_of(slug: str) -> Optional[Dict[str, Any]]:
     return {**{key: state.get(key) for key in ("phase", "folder", "pr", "reason", "log", "at")}, "findings": state.get("findings", ""), "ci": shown}
 
 
+def changelog_path(slug: str) -> str:
+    # Keep it apart from the run files so a new run or a sweep does not remove it.
+    return os.path.join(agents.changelog_dir(slug), "upkeep.json")
+
+
+def changelog_of(slug: str) -> Optional[Dict[str, Any]]:
+    """The last merged upkeep PR, if it has a record."""
+    try:
+        with open(changelog_path(slug)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def record_merge(slug: str, state: Dict[str, Any], found: Dict[str, str], at: datetime.datetime) -> None:
+    """Save the PR's summary before releasing the run. The record is best effort."""
+    with contextlib.suppress(OSError):
+        pr = state["pr"]
+        lines = state.get("pr_summary")
+        if lines is None:  # a run published before summaries were saved with the PR
+            lines = [github.redact(line) for line in changelog.lines_of(named(slug, "summary.md"))]
+        title = github.redact(found.get("title") or title_of("", state.get("folder", "")))[:changelog.LINE]
+        record = {"pr": pr["number"], "url": pr["url"], "mergedAt": found.get("mergedAt") or stamp(at), "lines": lines or [title]}
+        agents.write_private(changelog_path(slug), json.dumps(record, indent=2) + "\n")
+
+
 def describe(slug: str) -> str:
     """The repo's run on one line for the plain `upkeep status`: its phase, its PR and, while checks fail, their names."""
     found = status_of(slug)
@@ -629,16 +656,21 @@ def waits(slug: str, state: Optional[Dict[str, Any]], warn: Callable[[str], obje
         return ""
     label = f"PR #{number}"
     try:
-        found = pr_view(slug, number)["state"]
+        found = pr_view(slug, number)
     except agents.Error as error:
         warn(f"upkeep {slug}: {label}: {error}")
         return label
-    new = found.lower() if found in ("MERGED", "CLOSED") else ("draft" if phase == "closed" else phase)
+    status = found["state"]
+    new = status.lower() if status in ("MERGED", "CLOSED") else ("draft" if phase == "closed" else phase)
     if new != phase:
         with lock(slug, wait) as mine:
             held = load(slug) or {}
             if not mine or (held.get("pr") or {}).get("number") != number or held.get("phase") in LIVE:  # or a run began since
                 return label
+            if held.get("phase") == "merged":
+                return ""  # another step already recorded this merge
+            if new == "merged":
+                record_merge(slug, held, found, now())
             save(slug, {**held, "phase": new, "reason": ""})  # its `at` stays: a clone kept for the user goes when sweep says
     return "" if new in ("merged", "closed") else label
 
@@ -775,17 +807,18 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     found = re.search(r"/pull/(\d+)\s*$", out)
     if code or not found:
         raise agents.Error(f"gh pr create failed (exit {code}): {whole(out)}")
+    state["pr_summary"] = changelog.plain_lines(text)  # release and CI fixes can both remove the original summary
     return {"number": int(found.group(1)), "url": out.strip().splitlines()[-1]}
 
 
 def pr_view(slug: str, number: int) -> Dict[str, str]:
-    """The PR's state (OPEN, CLOSED or MERGED) and head, as `gh pr view` has them. Raises agents.Error."""
-    code, out = github.gh(slug, "pr", "view", str(number), "--json", "state,headRefOid", json_out=True)
+    """The PR's state, head, title and merge date, as `gh pr view` has them. Raises agents.Error."""
+    code, out = github.gh(slug, "pr", "view", str(number), "--json", "state,headRefOid,title,mergedAt", json_out=True)
     try:
         if code:
             raise ValueError(whole(out))
         found = json.loads(out)
-        return {"state": str(found["state"]), "head": str(found["headRefOid"])}
+        return {"state": str(found["state"]), "head": str(found["headRefOid"]), "title": str(found.get("title") or ""), "mergedAt": str(found.get("mergedAt") or "")}
     except (ValueError, KeyError, TypeError) as error:
         raise agents.Error(f"gh pr view failed (exit {code}): {error}") from None
 

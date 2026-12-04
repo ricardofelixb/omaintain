@@ -48,7 +48,12 @@ def lines_of(path: str) -> List[str]:
             text = f.read(16384)
     except OSError:
         return []
-    found = [BULLET.sub("", line).strip() for line in text.splitlines()]
+    return plain_lines(text)
+
+
+def plain_lines(text: str) -> List[str]:
+    """The few plain lines shown from a summary."""
+    found = [BULLET.sub("", line).strip() for line in text[:16384].splitlines()]
     return [line[:LINE] for line in found if line and not line.startswith("#")][:LINES]
 
 

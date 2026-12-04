@@ -489,7 +489,10 @@ def upkeep_status() -> int:
             **answer, "schedule": held["schedule"], "agent": agents.summary(agents.installed(), held["agent"], agents.UPKEEP),
             "review": upkeep.review_summary(held),
         }  # fmt: skip
-        answer["repos"] = [{**repo, "run": upkeep.status_of(repo["slug"])} for repo in answer.get("repos", [])]
+        answer["repos"] = [
+            {**repo, "run": upkeep.status_of(repo["slug"]), "changelog": upkeep.changelog_of(repo["slug"])}
+            for repo in answer.get("repos", [])
+        ]
     except config.ConfigError as error:
         answer = {"state": "error", "login": "", "message": github.redact(str(error)), "repos": []}
     print(json.dumps(answer))
