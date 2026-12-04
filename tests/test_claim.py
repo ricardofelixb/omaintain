@@ -359,6 +359,87 @@ class Claim(ClaimCase):
         self.assertEqual((self.readies(), self.merges()), ([], []))
         self.assertEqual(self.said, ["me/app: sync PR #1 waits for its agent"])
 
+    def test_a_successful_local_agent_no_longer_holds_its_young_pr(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        (self.agent_dir() / "me-app.done").write_text("0\n")
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["in_progress null CI"]
+        self.advance(1 / 6)
+        self.said.clear()
+        self.assertEqual(self.run_forks(), [])
+        self.assertIn("me/app: sync PR #1 waits for its checks", self.said)
+        self.assertNotIn("me/app: sync PR #1 waits for its agent", self.said)
+        self.gh.runs[head] = ["completed success CI"]
+        self.assertEqual(self.run_forks(), [])
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_an_agent_that_still_runs_or_failed_keeps_its_young_pr_waiting(self):
+        child = self.keep_agent_running()
+        with mock.patch.object(sync, "spawn", return_value=child):
+            self.claimed_run()
+        head = self.agent_pushes()  # and goes on working
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["completed success CI"]
+        self.advance(1 / 6)
+        for code in (None, "1\n"):  # running, then exited with a failure
+            if code:
+                child.terminate()
+                child.wait()
+                (self.agent_dir() / "me-app.done").write_text(code)
+            self.said.clear()
+            self.assertEqual(self.run_forks(), [])
+            self.assertEqual(self.said, ["me/app: sync PR #1 waits for its agent"])
+        self.assertEqual(self.merges(), [])
+
+    def test_a_success_of_an_earlier_claims_agent_does_not_free_a_newer_claims_pr(self):
+        self.claimed_run()
+        (self.agent_dir() / "me-app.done").write_text("0\n")
+        os.utime(self.agent_dir() / "me-app.done", (time.time() - 3600, time.time() - 3600))  # before this claim
+        head = self.agent_pushes()  # another machine's agent, say
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["completed success CI"]
+        self.advance(1 / 6)
+        self.assertEqual(self.run_forks(), [])
+        self.assertIn("me/app: sync PR #1 waits for its agent", self.said)
+        self.assertEqual(self.merges(), [])
+
+    def test_a_successful_agents_exit_merges_its_pr_whose_checks_passed(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["completed success CI"]
+        (self.agent_dir() / "me-app.done").write_text("0\n")
+        self.advance(1 / 6)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)  # what the agent's exit wakes
+        self.assertEqual(self.merges(), [("pr", "merge", "1", "--merge", "--delete-branch", "--match-head-commit", head)])
+
+    def test_a_successful_agents_exit_watches_its_pr_while_its_checks_run(self):
+        self.claimed_run()
+        head = self.agent_pushes()
+        self.gh.prs[0]["draft"] = False
+        self.gh.runs[head] = ["in_progress null CI"]
+        (self.agent_dir() / "me-app.done").write_text("0\n")
+        self.advance(1 / 6)
+        with mock.patch.object(sync.watch, "keep") as keep, redirect_stdout(io.StringIO()):
+            self.assertEqual(load_entry().main(["--here", "step", "me/app"]), 0)
+        self.assertEqual(keep.call_args.args[:3], ("fork", "me/app", 1))
+        self.assertTrue(keep.call_args.kwargs["poll"])
+        self.assertEqual(self.merges(), [])
+
+    def test_the_engines_own_merge_onto_an_agents_pr_does_not_restart_its_wait(self):
+        self.claimed_run()
+        self.agent_pushes()  # an agent this runner can't see: it waits out its time
+        self.advance(7)
+        self.commit_to(self.upstream, "news.txt", "upstream's newer work\n")
+        self.said.clear()
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": self.clock.isoformat()}):  # the engine merges now
+            self.assertEqual(self.run_forks(now=True), [])
+        self.assertIn("me/app: pushed sync/upstream", self.said)
+        self.assertNotIn("me/app: sync PR #1 waits for its agent", self.said)
+        self.assertEqual(self.readies(), [("pr", "ready", "1")])
+
     def test_the_fork_commit_waits_for_a_young_agent_pr_instead_of_moving_its_branch(self):
         self.claimed_run()
         head = self.agent_pushes()
