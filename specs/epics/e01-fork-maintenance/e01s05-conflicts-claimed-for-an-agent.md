@@ -31,9 +31,11 @@ as body, the fork's tree on top of the fork's default branch) lands on `sync/ups
 and starts the agent; another machine that loses the push sees the claim and leaves it. Later runs wait for a claim
 younger than `CLAIM_WAIT` (6 hours) even when upstream moved on; an older one with its PR open is a warning; a closed
 PR is not; a new upstream commit claims again only once the branch has gone `SYNC_EVERY` days without a push. The
-agent's PR (its branch carries a claim commit) is left alone until its head is `CLAIM_WAIT` old; then every check
-run except the CLA's must have passed, plus the default branch's required statuses and checks; a draft that old is
-marked ready so its checks run, and merges on a later run.
+agent's PR (its branch carries a claim commit) is left alone until its head is `CLAIM_WAIT` old, or, review off, until
+the agent this machine started for the claim exits with code 0 (2026-12-04: its `.done` file; the exit's `step` wake
+tends the fork at once); then every check run except the CLA's must have passed, plus the default branch's required
+statuses and checks; a draft is marked ready so its checks run, and merges on a later run or when its poller sees them
+pass. The engine's own merges of upstream's or the fork's news onto the branch don't make its head younger.
 
 What changes from forks.py: the agent is no longer a pi orchestrate job on the user's own checkout. It runs in a
 checkout the engine makes for it, with an agent of any of the common harnesses, and its prompt is the plugin's
@@ -112,8 +114,9 @@ a harness. The owner's conventions are e01s08's optional extra.
 
 #### ADDED: R4 The agent's PR
 
-`Job.merge` follows forks.py for PRs whose head carries a claim commit: left alone while the head is younger than
-`CLAIM_WAIT`; then a draft is marked ready; it merges once every check run but the CLA's (forks.py's `CLA` pattern)
+`Job.merge` follows forks.py for PRs whose head carries a claim commit: left alone while the head, past the engine's
+own merges onto the branch, is younger than `CLAIM_WAIT`, unless the agent this machine started for the claim exited
+with code 0 (`review.resolved`); then a draft is marked ready; it merges once every check run but the CLA's (forks.py's `CLA` pattern)
 passed and the required statuses and checks did; a required check that never ran is a WARN.
 
 #### ADDED: R5 State
