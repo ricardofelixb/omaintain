@@ -152,7 +152,8 @@ With the review on, the claim commit says `review: on`, an open sync PR goes bac
 can't), and the agent is told to leave the PR a draft. When it exits, a
 second agent, the reviewer, checks its merge in a detached worktree at the head it pushed, read only, with the shipped
 `prompts/review.md` or your own: each conflict kept both sides' intent, no file both sides changed was taken whole from
-one side, no fork change was dropped, the repo's quick checks pass. It writes
+one side, no fork change was dropped that upstream didn't take (one it took is checked against its upstream commit,
+not the fork's old behavior), the repo's quick checks pass. It writes
 `$XDG_STATE_HOME/omaintain/agents/<owner>-<name>.verdict.md`, first line `VERDICT: clean` or
 `VERDICT: findings`, then numbered findings. Findings go back to the agent, in the same clone, for another round, until
 the verdict is clean or the agent has been started 20 times in all, a start again below included (a limit with no
