@@ -145,6 +145,27 @@ class LeftAlone(unittest.TestCase):
 
 
 class Clones(CopiesCase):
+    def test_a_parent_clone_switches_only_if_it_tracks_the_default_branch_on_origin(self):
+        parent_ssh, fork_ssh = "git@github.com:Up/App.git", "git@github.com:me/app.git"
+        clean = self.parent_copy("Work/clean", parent_ssh, fork_ssh)
+        untracked = self.parent_copy("Work/no-tracking")
+        other = self.parent_copy("Work/other-branch")
+        blocked = self.parent_copy("Work/blocked")
+        self.git("branch", "--unset-upstream", cwd=untracked)
+        self.git("config", "branch.main.merge", "refs/heads/other", cwd=other)
+        (blocked / "new.txt").write_text("mine\n")
+        before, head = self.head(clean), self.moved()
+        self.assertEqual(self.update(), [])
+        self.assertEqual((self.origin_url(clean), self.head(clean)), (fork_ssh, head))
+        self.assertEqual(self.record(clean)["switchedFrom"], "up/app")
+        for path in (untracked, other, blocked):
+            with self.subTest(path=path):
+                self.assertEqual((self.origin_url(path), self.head(path)), (PARENT_URL, before))
+                record = self.record(path)
+                self.assertEqual(record["state"], "left-alone")
+                self.assertTrue(record["reason"])
+                self.assertNotIn("switchedFrom", record)
+
     def test_a_clean_clone_on_the_default_branch_fast_forwards_to_the_forks_head(self):
         clone = self.clone("Work/app")
         head = self.moved()
@@ -360,6 +381,34 @@ class Plugins(CopiesCase):
         self.assertEqual(self.omarchy_called(), ["plugin update me.app --yes"])
         copy = self.status_fork()["copies"]["copies"][0]
         self.assertEqual((copy["state"], copy["switchedFrom"]), ("updated", "up/app"))
+
+    def test_parent_plugins_that_cannot_update_keep_their_origin(self):
+        diverged = self.parent_copy(".config/omarchy/plugins/me.diverged")
+        dirty = self.parent_copy(".config/omarchy/plugins/me.dirty")
+        invalid = self.parent_copy(".config/omarchy/plugins/me.invalid")
+        self.commit_to(self.upstream, "upstream-only.txt", "upstream\n")
+        self.git("pull", "-q", cwd=diverged)
+        (dirty / "README").write_text("mine\n")
+        before = {path: self.head(path) for path in (diverged, dirty, invalid)}
+        self.moved()
+        with mock.patch.dict(os.environ, {"OMARCHY_INVALID": "yes"}):
+            self.assertEqual(self.update(), [])
+        self.assertEqual(self.omarchy_called(), ["plugin update me.invalid --yes"])
+        for path, reason in ((diverged, "has commits the fork lacks"), (dirty, "uncommitted changes"),
+                             (invalid, "failed validation; rolled back")):
+            with self.subTest(path=path):
+                self.assertEqual((self.origin_url(path), self.head(path)), (PARENT_URL, before[path]))
+                record = self.record(path)
+                self.assertEqual(record["state"], "left-alone")
+                self.assertIn(reason, record["reason"])
+                self.assertNotIn("switchedFrom", record)
+
+    def test_a_parent_plugin_already_at_the_forks_head_still_switches(self):
+        plugin = self.parent_copy(".config/omarchy/plugins/me.app")
+        before = self.head(plugin)
+        self.assertEqual(self.update(), [])
+        self.assertEqual((self.origin_url(plugin), self.head(plugin)), (URL, before))
+        self.assertEqual(self.record(plugin)["switchedFrom"], "up/app")
 
     def test_a_plugin_copy_updates_through_omarchy_and_counts_by_its_head(self):
         plugin = self.plugin()
