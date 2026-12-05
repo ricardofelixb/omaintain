@@ -620,7 +620,11 @@ ShellRoot {
       rows: [{text: "~/dirty · clone · left alone: uncommitted changes"},
         {text: "~/plugin · Omarchy plugin · failed: fetch failed"},
         {text: "~/build · clone · updated · update command failed (exit 2)"}]
-    }, "keep details only for local update exceptions")
+    }, "keep details for local update exceptions")
+    const moved = {path: "/home/me/plugin", kind: "plugin", state: "updated", switchedFrom: "upstream/plugin"}
+    const row = {text: "~/plugin · Omarchy plugin · updated · switched from upstream/plugin"}
+    expect(note([moved]), {summary: "Local updates: 1 copy switched to the fork", rows: [row]}, "show local switches")
+    expect(Model.copyRows([moved], "/home/me"), [row], "show switches in other machine details")
   }
 
   function warnings() {
