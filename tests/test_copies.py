@@ -508,6 +508,146 @@ class Plugins(CopiesCase):
         self.assertEqual(fork["needsYou"], [])
 
 
+class PiPackages(CopiesCase):
+    source = "git:github.com/me/app"
+
+    def setUp(self):
+        super().setUp()
+        self.settings = self.home / ".pi/agent/settings.json"
+        self.settings.parent.mkdir(parents=True)
+        self.pi_calls = self.home / "pi-calls"
+        self.pi = self.base / "tools/pi"
+        self.pi.write_text(r'''#!/bin/sh
+printf '%s\n' "$*" >> "$PI_CALLS"
+[ "$1" = update ] || exit 2
+agent="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+grep -qF "\"$2\"" "$agent/settings.json" || exit 3
+repo="${2#git:github.com/}"
+dir="$agent/git/github.com/$repo"
+if [ ! -d "$dir" ]; then
+    git clone -q "$PI_FORK_ORIGIN" "$dir" || exit 1
+    url="https://github.com/$repo.git"
+    git -C "$dir" remote set-url origin "$url"
+    git -C "$dir" config "url.$PI_FORK_ORIGIN.insteadOf" "$url"
+else
+    git -C "$dir" fetch -q origin HEAD && git -C "$dir" reset -q --hard FETCH_HEAD || exit 1
+fi
+exit "${PI_EXIT:-0}"
+''')
+        self.pi.chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PI_CALLS": str(self.pi_calls), "PI_CODING_AGENT_DIR": "",
+                                            "PI_FORK_ORIGIN": str(self.origin)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def write_settings(self, *packages, **other):
+        self.settings.write_text(json.dumps({"packages": packages, **other}, indent=2) + "\n")
+
+    def pi_called(self):
+        return self.pi_calls.read_text().splitlines() if self.pi_calls.exists() else []
+
+    def package(self, slug="me/app", origin=None):
+        return self.clone(f".pi/agent/git/github.com/{slug}", f"https://github.com/{slug}.git", origin)
+
+    def test_a_pi_package_updates_through_pi_and_counts_by_its_head(self):
+        self.write_settings(self.source)
+        checkout = self.package()
+        head = self.moved()
+        with mock.patch.dict(os.environ, {"PI_EXIT": "1"}):
+            self.assertEqual(self.update(), [])
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        self.assertEqual(self.head(checkout), head)
+        self.assertEqual((self.record(checkout)["kind"], self.record(checkout)["state"]), ("pi package", "updated"))
+        self.update()
+        self.assertEqual(self.record(checkout)["state"], "current")
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+
+    def test_pi_updates_a_detached_checkout_with_a_modified_lockfile(self):
+        self.write_settings(self.source)
+        self.commit_to(self.origin, "package-lock.json", '{"lockfileVersion": 2}\n')
+        checkout = self.package()
+        self.git("checkout", "--detach", "HEAD", cwd=checkout)
+        (checkout / "package-lock.json").write_text('{"lockfileVersion": 3}\n')
+        head = self.moved()
+
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.record(checkout)["state"], "updated")
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        self.assertEqual(self.head(checkout), head)
+
+    def test_a_parent_pi_package_switches_to_the_fork_and_keeps_settings(self):
+        old = {"source": "git:github.com/up/app", "extensions": ["+use.ts"], "skills": [], "future": {"keep": True}}
+        unrelated = {"source": "npm:other", "themes": []}
+        self.write_settings(unrelated, old, "./local", theme="dark")
+        parent = self.package("up/app", self.upstream)
+        before = self.head(parent)
+        head = self.moved()
+        self.assertEqual(self.update(), [])
+        self.assertEqual(json.loads(self.settings.read_text()),
+                         {"packages": [unrelated, dict(old, source=self.source), "./local"], "theme": "dark"})
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        checkout = parent.parent.parent / "me/app"
+        self.assertEqual(self.head(checkout), head)
+        self.assertEqual(self.head(parent), before)
+        self.assertEqual(self.record(checkout), {"path": str(checkout), "state": "updated", "kind": "pi package",
+                                                "reason": "", "command": None, "switchedFrom": "up/app"})
+
+    def test_a_streamed_job_switches_a_pi_package_declared_as_a_string(self):
+        from engine import sync
+
+        head = self.moved()
+        self.assertEqual(self.update(), [])  # export is populated before the package exists on the other machine
+        self.write_settings("git:github.com/up/app")
+
+        def ssh(target, command, script, timeout):
+            self.assertEqual(target, "vps")
+            done = subprocess.run(["sh", "-c", command], input=script, capture_output=True, timeout=10, check=False)
+            return done.returncode, done.stdout.decode()
+
+        with mock.patch.object(sync.runner, "ssh", side_effect=ssh):
+            sync.push_to("vps", sync.job(), self.said.append, self.fail)
+        self.assertEqual(json.loads(self.settings.read_text())["packages"], [self.source])
+        result = sync.load_copies()["machines"]["vps"]["forks"]["me/app"]
+        row, = result["copies"]
+        self.assertEqual((row["kind"], row["state"], row["switchedFrom"]), ("pi package", "updated", "up/app"))
+        self.assertEqual(self.head(Path(row["path"])), head)
+
+    def test_a_failed_pi_install_restores_the_parent_settings(self):
+        self.write_settings("git:github.com/up/app", theme="dark")
+        self.settings.chmod(0o600)
+        before = self.settings.read_bytes()
+        parent = self.package("up/app", self.upstream)
+        with mock.patch.dict(os.environ, {"PI_FORK_ORIGIN": str(self.home / "missing.git")}):
+            self.assertEqual(len(self.update()), 1)
+        self.assertEqual(self.record(parent)["state"], "failed")
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.settings.with_suffix(".json.lock").exists())
+
+    def test_a_pinned_pi_package_stays_put_even_when_the_same_repo_is_also_unpinned(self):
+        pinned = f"{self.source}@release/v1"
+        self.write_settings(self.source, {"source": pinned, "extensions": []})
+        before = self.settings.read_bytes()
+        checkout = self.package()
+        at = self.head(checkout)
+        self.assertEqual(self.update(), [])  # a pin is reported even if the checkout already matches the fork
+        self.assertEqual(self.record(checkout)["reason"], "pinned to release/v1")
+        self.moved()
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.pi_called(), [])
+        self.assertEqual(self.head(checkout), at)
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.record(checkout)["state"], "left-alone")
+
+    def test_pi_packages_are_not_discovered_without_pi_on_path(self):
+        self.write_settings(self.source)
+        self.package()
+        with mock.patch.dict(os.environ, {"PATH": str(self.pi.parent / "missing")}):
+            self.assertEqual(copies.find([], ["me/app"]), [])
+        self.assertEqual(self.pi_called(), [])
+
+
 class Command(CopiesCase):
     def test_the_update_command_runs_in_each_updated_copy_and_its_output_is_logged(self):
         self.assertEqual(self.main("set", "me/app", "update-command", "pwd; echo built"), 0, self.err.getvalue())

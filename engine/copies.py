@@ -10,18 +10,23 @@ results as one JSON line, the update commands' output under "log"."""
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import datetime
 import json
 import os
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 VERSION = 1
 PLUGINS = "~/.config/omarchy/plugins"
+PI_AGENT = "~/.pi/agent"
 HOME = "~"  # searched one level down: a `git clone` run in the home folder
 # Omarchy's own work folder first, then the usual homes of clones; each searched DEPTH levels down when it exists.
 DEFAULT_FOLDERS = ["~/Work", "~/Projects", "~/projects", "~/Code", "~/code", "~/src", "~/dev", "~/git", "~/repos", HOME]
@@ -33,6 +38,13 @@ COMMAND_TIMEOUT = 900
 PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # Omarchy's own, which also refuses ".."
 GITHUB = re.compile(
     r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+PI_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+PI_GIT = re.compile(
+    r"^(?:git:)?(?:https?://github\.com/|ssh://git@github\.com/|git://github\.com/|"
+    r"(?<=git:)(?:github\.com/|git@github\.com:))"
+    r"(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?(?:[@#](?P<ref>.+))?$",
     re.IGNORECASE,
 )
 OPERATIONS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
@@ -109,6 +121,67 @@ def search(folder: str) -> List[str]:
     return found
 
 
+def pi_copy_path(agent: str, repo: str) -> str:
+    return os.path.join(agent, "git", "github.com", repo)
+
+
+def pi_settings(raw: bytes) -> Dict[str, Any]:
+    settings = json.loads(raw.decode("utf-8-sig"))
+    return settings if isinstance(settings, dict) and isinstance(settings.get("packages"), list) else {}
+
+
+def valid_pi_repo(repo: str) -> bool:
+    return bool(PI_REPO.fullmatch(repo)) and not {".", ".."}.intersection(repo.split("/"))
+
+
+def pi_source(entry: Any) -> Optional[re.Match[str]]:
+    source = entry.get("source") if isinstance(entry, dict) else entry
+    parsed = PI_GIT.fullmatch(source.strip()) if isinstance(source, str) else None
+    return parsed if parsed and valid_pi_repo(parsed["repo"]) else None
+
+
+def pi_paths(_folders: List[str]) -> List[str]:
+    agent = os.environ.get("PI_CODING_AGENT_DIR", "").strip() or PI_AGENT
+    return [os.path.abspath(os.path.expanduser(agent))]
+
+
+def pi_sources(agent: str, slugs: List[str], parents: Dict[str, str]) -> List[Dict[str, Any]]:
+    pi = shutil.which("pi")
+    slugs = [slug for slug in slugs if valid_pi_repo(slug)]
+    if not pi or not slugs:
+        return []
+    settings = os.path.join(agent, "settings.json")
+    try:
+        packages = pi_settings(Path(settings).read_bytes()).get("packages", [])
+    except (OSError, ValueError):
+        return []
+    # Pi updates by repo identity, not by ref. One pinned declaration protects the whole checkout.
+    sources: Dict[str, re.Match[str]] = {}
+    for entry in packages:
+        source = pi_source(entry)
+        if source and (source["ref"] or source["repo"] not in sources):
+            sources[source["repo"]] = source
+    forks = {slug.lower(): slug for slug in slugs}
+    found = []
+    for repo, source in sources.items():
+        direct = forks.get(repo.lower())
+        matches = [direct] if direct else [fork for fork in slugs if parents.get(fork, "").lower() == repo.lower()]
+        if not matches:
+            continue
+        path = pi_copy_path(agent, repo)
+        at = out(path, "rev-parse", "HEAD") if is_clone(path) else ""
+        for fork in matches:
+            blocked = f"pinned to {source['ref']}" if source["ref"] else ""
+            if not blocked and len(matches) > 1:
+                blocked = "more than one switched-on fork has this parent"
+            copy = {"fork": fork, "path": path, "at": at, "pi": os.path.abspath(pi), "settings": settings,
+                    "source": source[0], "blocked": blocked}
+            if not direct:
+                copy.update(parent=parents[fork], destination=pi_copy_path(agent, fork), repo=repo)
+            found.append(copy)
+    return found
+
+
 def plugin_paths(folders: List[str]) -> List[str]:
     root = os.path.expanduser(PLUGINS)
     try:
@@ -126,8 +199,9 @@ def find(folders: List[str], slugs: List[str], parents: Optional[Dict[str, str]]
     found = []
     seen = set()
     for kind, (paths, sources, _) in KINDS.items():
-        for path in paths(folders):
-            for copy in sources(path, slugs, parents or {}):
+        for candidate in paths(folders):
+            for copy in sources(candidate, slugs, parents or {}):
+                path = copy.get("path", candidate)
                 key = os.path.realpath(path), copy["fork"]
                 if key not in seen:
                     seen.add(key)
@@ -320,6 +394,109 @@ def update_plugin(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, st
     return "left-alone", lines[-1].strip() if lines else "omarchy plugin update did not reach the fork's head"
 
 
+@contextmanager
+def pi_settings_lock(settings: str) -> Iterator[Path]:
+    # Pi's settings manager also takes this directory lock. Never hold it while calling Pi.
+    lock = settings + ".lock"
+    os.mkdir(lock)
+    try:
+        yield Path(settings).resolve()
+    finally:
+        os.rmdir(lock)
+
+
+def replace_pi_settings(path: Path, raw: bytes) -> None:
+    mode = stat.S_IMODE(path.stat().st_mode)
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        temp = Path(folder) / path.name
+        temp.write_bytes(raw)
+        temp.chmod(mode)
+        os.replace(temp, path)
+
+
+def switch_pi(copy: Dict[str, Any], source: str) -> Tuple[Optional[Tuple[bytes, bytes]], str]:
+    """Switch only the matching unpinned entries. Save both snapshots in case Pi cannot install the fork."""
+    with pi_settings_lock(copy["settings"]) as path:
+        before = path.read_bytes()
+        settings = pi_settings(before)
+        packages = settings.get("packages", [])
+        matches = []
+        for index, entry in enumerate(packages):
+            parsed = pi_source(entry)
+            if not parsed or parsed["repo"] not in (copy["repo"], copy["fork"]):
+                continue
+            if parsed["ref"]:
+                return None, f"{parsed['repo']} pinned to {parsed['ref']}"
+            if parsed["repo"] == copy["repo"]:
+                matches.append(index)
+        if not matches:
+            return None, "Pi settings no longer list the parent"
+        for index in matches:
+            entry = packages[index]
+            packages[index] = {**entry, "source": source} if isinstance(entry, dict) else source
+        after = (json.dumps(settings, indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
+        replace_pi_settings(path, after)
+        return (before, after), ""
+
+
+def pi_checkout_block(path: str, fork: str) -> str:
+    """Check cache ownership without applying clone rules: Pi can detach HEAD and rewrite lockfiles."""
+    if not os.path.lexists(path):
+        return ""
+    if os.path.islink(path) or not is_clone(path):
+        return "not Pi's checkout of the fork"
+    origin = pi_source("git:" + out(path, "config", "--get-all", "remote.origin.url"))
+    if not origin or origin["repo"].lower() != fork.lower() or origin["ref"]:
+        return "not Pi's checkout of the fork"
+    if operation := operation_of(path):
+        return f"{operation} in progress"
+    return ""
+
+
+def call_pi_update(copy: Dict[str, Any], source: str) -> str:
+    try:
+        # A targeted Pi update still checks both scopes. An empty cwd keeps it out of project settings.
+        with tempfile.TemporaryDirectory() as cwd:
+            env = {**git_env(), "PI_CODING_AGENT_DIR": os.path.dirname(copy["settings"])}
+            done = subprocess.run([copy["pi"], "update", source], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=COMMAND_TIMEOUT, check=False)  # fmt: skip
+            return (done.stdout + done.stderr).decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError) as error:
+        return str(error)
+
+
+def update_pi(copy: Dict[str, Any], _branch: str, head: str) -> Tuple[str, str]:
+    path, source = copy.get("destination", copy["path"]), copy["source"]
+    if blocked := pi_checkout_block(path, copy["fork"]):
+        return "left-alone", blocked
+    switched = None
+    if copy.get("parent"):
+        parsed = PI_GIT.fullmatch(source)
+        assert parsed is not None  # Pi discovery supplied the validated source.
+        source = source[:parsed.start("repo")] + copy["fork"] + source[parsed.end("repo"):]
+        try:
+            switched, reason = switch_pi(copy, source)
+        except (OSError, ValueError) as error:
+            return "failed", f"could not change Pi settings: {error}"
+        if switched is None:
+            return "left-alone", reason
+    if is_clone(path) and out(path, "rev-parse", "HEAD") == head:
+        return ("updated" if switched else "current"), ""
+    said = call_pi_update(copy, source)
+    if is_clone(path) and out(path, "rev-parse", "HEAD") == head:
+        return "updated", ""
+    reason = "pi update did not reach the fork's head" + (f": {why(said)}" if said.strip() else "")
+    if switched:
+        before, after = switched
+        try:
+            with pi_settings_lock(copy["settings"]) as settings:
+                if settings.read_bytes() == after:
+                    replace_pi_settings(settings, before)
+        except OSError as error:
+            reason += f"; could not restore Pi settings: {error}"
+    return "failed", reason
+
+
 def run_command(command: str, path: str, slug: str, log: Optional[str]) -> str:
     """The fork's update command in a copy that just updated, through the user's login shell: "ok" or its failure.
     Its output goes to the log, or nowhere without one."""
@@ -349,9 +526,10 @@ def run_command(command: str, path: str, slug: str, log: Optional[str]) -> str:
     return "ok" if code == 0 else f"update command failed (exit {code})"
 
 
-# Each kind supplies its paths, how they match forks, and how they follow one. Plugin copies take precedence over clones.
+# Each kind supplies its candidates, how they match forks, and how they follow one. Managed copies precede clones.
 KINDS = {
     "plugin": (plugin_paths, lambda path, slugs, parents: git_sources(path, slugs, parents, True), update_plugin),
+    "pi package": (pi_paths, pi_sources, update_pi),
     "clone": (clone_paths, lambda path, slugs, parents: git_sources(path, slugs, parents, False), update_clone),
 }
 
@@ -368,7 +546,8 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
         slug, head, command = task["slug"], task["head"], task.get("command") or ""
         done = []
         for copy in (copy for copy in found if copy["fork"] == slug):
-            ran, real = None, os.path.realpath(copy["path"])
+            path = copy["path"]
+            ran, real = None, os.path.realpath(path)
             parent = copy.get("parent")
             before = moved.get(real, copy["at"])
             if copy.get("blocked"):
@@ -378,10 +557,11 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
             else:
                 state, reason = KINDS[copy["kind"]][2](copy, task["branch"], head)
             if state == "updated":
-                moved[real] = head
+                path = copy.get("destination", path)
+                moved[os.path.realpath(path)] = head
                 if command and before != head:
-                    ran = run_command(command, copy["path"], slug, log)
-            row = {"path": copy["path"], "kind": copy["kind"], "state": state, "reason": reason, "command": ran}
+                    ran = run_command(command, path, slug, log)
+            row = {"path": path, "kind": copy["kind"], "state": state, "reason": reason, "command": ran}
             if state == "updated" and parent:
                 row["switchedFrom"] = parent
             done.append(row)

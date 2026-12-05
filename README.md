@@ -258,20 +258,24 @@ off first (or run `skills remove`).
 
 After each run, the copies of each switched-on fork on the machine that runs the maintenance are brought to the
 fork's default branch on GitHub. There is nothing to set up: the switch "Update my machines after a merge" is on by
-default, and copies are found by their remote URL, not from a list.
+default, and copies are found by their Git remote or package source, not from a list.
 
 A copy is:
 
 - an Omarchy plugin: a folder in `~/.config/omarchy/plugins` whose `origin` is the fork or its GitHub parent. It
   updates with Omarchy's own `omarchy plugin update <id> --yes`, which checks the new version and reloads the shell's
   plugins.
+- a pi package: a GitHub source in `~/.pi/agent/settings.json` (or the directory set by `PI_CODING_AGENT_DIR`). Pi
+  must be on that machine's `PATH`. An unpinned source on the fork updates with `pi update <source>` when its
+  checkout is behind or differs. A source on the parent switches to the fork, keeping its resource filters.
+  Pinned sources stay put and show why. Project `.pi/settings.json` files aren't changed.
 - a clone: a git repository with a remote that is the fork, or whose `origin` is its parent, in `~/Work`, `~/Projects`, `~/projects`, `~/Code`,
   `~/code`, `~/src`, `~/dev`, `~/git` or `~/repos` (up to three levels down), or directly in your home folder. Hidden
   folders, `node_modules`, symlinks and linked worktrees are not looked in. A clean clone on its default branch
   fast-forwards.
 
-If you installed from the parent, omaintain switches `origin` to your fork after a safe fast-forward, keeping HTTPS
-or SSH as it was. A clone must also be on the fork's default branch and track that branch on `origin`. If the copy
+For plugins and clones installed from the parent, omaintain switches `origin` to your fork after a safe
+fast-forward, keeping HTTPS or SSH as it was. A clone must also be on the fork's default branch and track that branch on `origin`. If the copy
 can't update safely, `origin` stays unchanged and the panel says why. A successful switch is shown in the panel too.
 
 If you keep clones elsewhere, change the list (the panel's "Change" under Updates, comma separated):
@@ -289,6 +293,10 @@ with the reason in the fork's strip, when it is on another branch, when its bran
 files have changes, when a merge, rebase, cherry-pick or revert is in progress, when it has commits the fork lacks, or
 when an untracked file is in the way. It is updated at a later run once it is clean again. A fetch that fails (no
 network, a key that needs a passphrase) is tried again at the next run; git never prompts.
+
+Pi manages its own package checkouts: its updater can reset the cache, clean ignored files and reinstall dependencies.
+Keep work in a separate clone. If Pi can't bring a switched package to the fork's head, omaintain restores its original
+settings unless the file has changed in the meantime.
 
 Some forks need a step after their code changes, a rebuild or a reinstall. Give the fork an update command (the
 fork's strip, "After an update, run"); it runs in each copy that updated, in that copy's folder, through your
