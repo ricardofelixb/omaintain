@@ -1,12 +1,10 @@
 """This machine's copies of the switched-on forks, brought to each fork's head.
 
-A copy is a plugin copy, a direct child of Omarchy's plugins folder whose `origin` is the fork, updated with Omarchy's
-own `omarchy plugin update <id> --yes`; or a clone, a git repository in the folders searched with a remote that is the
-fork, fast-forwarded only when it is clean and on the fork's default branch. Any other copy is left alone with why:
-nothing is ever reset, stashed, rebased or force-updated.
+An Omarchy plugin updates with `omarchy plugin update <id> --yes`. A clone fast-forwards on its default branch.
+Both also match a fork by its parent at `origin`; they switch to the fork only after a safe update.
 
 One job in, results out: `run(job)` takes {"version": 1, "folders": [...], "tasks": [{"kind": "fork", "slug",
-"branch", "head", "command"}]}. The module uses the standard library alone and imports nothing of the engine, so that
+"branch", "head", "parent", "command"}]}. The module uses the standard library alone and imports nothing of the engine, so that
 the same file can be streamed to a machine without the plugin: `python3 - '<job>'` with this file on stdin prints the
 results as one JSON line, the update commands' output under "log"."""
 
@@ -359,8 +357,7 @@ KINDS = {
 
 
 def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """The job's tasks done: {"forks": {slug: {"head", "at", "copies": [{"path", "kind", "state", "reason",
-    "command"}]}}}. `found` is what `find` already said of these forks."""
+    """Run each task and report its head, parent and copy results. `found` can reuse a local discovery pass."""
     tasks = [task for task in job["tasks"] if task.get("kind") == "fork"]
     parents = {task["slug"]: task["parent"] for task in tasks if isinstance(task.get("parent"), str)}
     if found is None:
