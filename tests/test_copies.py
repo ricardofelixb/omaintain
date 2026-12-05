@@ -551,6 +551,21 @@ exit "${PI_EXIT:-0}"
         self.assertEqual(self.record(checkout)["state"], "current")
         self.assertEqual(self.pi_called(), [f"update {self.source}"])
 
+    def test_a_pinned_pi_package_stays_put_even_when_the_same_repo_is_also_unpinned(self):
+        pinned = f"{self.source}@release/v1"
+        self.write_settings(self.source, {"source": pinned, "extensions": []})
+        before = self.settings.read_bytes()
+        checkout = self.package()
+        at = self.head(checkout)
+        self.assertEqual(self.update(), [])  # a pin is reported even if the checkout already matches the fork
+        self.assertEqual(self.record(checkout)["reason"], "pinned to release/v1")
+        self.moved()
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.pi_called(), [])
+        self.assertEqual(self.head(checkout), at)
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.record(checkout)["state"], "left-alone")
+
 
 class Command(CopiesCase):
     def test_the_update_command_runs_in_each_updated_copy_and_its_output_is_logged(self):
