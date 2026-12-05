@@ -508,6 +508,50 @@ class Plugins(CopiesCase):
         self.assertEqual(fork["needsYou"], [])
 
 
+class PiPackages(CopiesCase):
+    source = "git:github.com/me/app"
+
+    def setUp(self):
+        super().setUp()
+        self.settings = self.home / ".pi/agent/settings.json"
+        self.settings.parent.mkdir(parents=True)
+        self.pi_calls = self.home / "pi-calls"
+        self.pi = self.base / "tools/pi"
+        self.pi.write_text(r'''#!/bin/sh
+printf '%s\n' "$*" >> "$PI_CALLS"
+[ "$1" = update ] || exit 2
+dir="$HOME/.pi/agent/git/github.com/${2#git:github.com/}"
+git -C "$dir" fetch -q origin HEAD && git -C "$dir" reset -q --hard FETCH_HEAD || exit 1
+exit "${PI_EXIT:-0}"
+''')
+        self.pi.chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PI_CALLS": str(self.pi_calls), "PI_CODING_AGENT_DIR": ""})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def write_settings(self, *packages, **other):
+        self.settings.write_text(json.dumps({"packages": packages, **other}, indent=2) + "\n")
+
+    def pi_called(self):
+        return self.pi_calls.read_text().splitlines() if self.pi_calls.exists() else []
+
+    def package(self, slug="me/app", origin=None):
+        return self.clone(f".pi/agent/git/github.com/{slug}", f"https://github.com/{slug}.git", origin)
+
+    def test_a_pi_package_updates_through_pi_and_counts_by_its_head(self):
+        self.write_settings(self.source)
+        checkout = self.package()
+        head = self.moved()
+        with mock.patch.dict(os.environ, {"PI_EXIT": "1"}):
+            self.assertEqual(self.update(), [])
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        self.assertEqual(self.head(checkout), head)
+        self.assertEqual((self.record(checkout)["kind"], self.record(checkout)["state"]), ("pi package", "updated"))
+        self.update()
+        self.assertEqual(self.record(checkout)["state"], "current")
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+
+
 class Command(CopiesCase):
     def test_the_update_command_runs_in_each_updated_copy_and_its_output_is_logged(self):
         self.assertEqual(self.main("set", "me/app", "update-command", "pwd; echo built"), 0, self.err.getvalue())
