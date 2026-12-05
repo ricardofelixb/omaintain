@@ -576,7 +576,41 @@ exit "${PI_EXIT:-0}"
         checkout = parent.parent.parent / "me/app"
         self.assertEqual(self.head(checkout), head)
         self.assertEqual(self.head(parent), before)
-        self.assertEqual((self.record(checkout)["state"], self.record(checkout)["kind"]), ("updated", "pi package"))
+        self.assertEqual(self.record(checkout), {"path": str(checkout), "state": "updated", "kind": "pi package",
+                                                "reason": "", "command": None, "switchedFrom": "up/app"})
+
+    def test_a_streamed_job_switches_a_pi_package_declared_as_a_string(self):
+        from engine import sync
+
+        head = self.moved()
+        self.assertEqual(self.update(), [])  # export is populated before the package exists on the other machine
+        self.write_settings("git:github.com/up/app")
+
+        def ssh(target, command, script, timeout):
+            self.assertEqual(target, "vps")
+            done = subprocess.run(["sh", "-c", command], input=script, capture_output=True, timeout=10, check=False)
+            return done.returncode, done.stdout.decode()
+
+        with mock.patch.object(sync.runner, "ssh", side_effect=ssh):
+            sync.push_to("vps", sync.job(), self.said.append, self.fail)
+        self.assertEqual(json.loads(self.settings.read_text())["packages"], [self.source])
+        result = sync.load_copies()["machines"]["vps"]["forks"]["me/app"]
+        row, = result["copies"]
+        self.assertEqual((row["kind"], row["state"], row["switchedFrom"]), ("pi package", "updated", "up/app"))
+        self.assertEqual(self.head(Path(row["path"])), head)
+
+    def test_a_failed_pi_install_restores_the_parent_settings(self):
+        self.write_settings("git:github.com/up/app", theme="dark")
+        self.settings.chmod(0o600)
+        before = self.settings.read_bytes()
+        parent = self.package("up/app", self.upstream)
+        with mock.patch.dict(os.environ, {"PI_FORK_ORIGIN": str(self.home / "missing.git")}):
+            self.assertEqual(len(self.update()), 1)
+        self.assertEqual(self.record(parent)["state"], "failed")
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(self.settings.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.settings.with_suffix(".json.lock").exists())
 
     def test_a_pinned_pi_package_stays_put_even_when_the_same_repo_is_also_unpinned(self):
         pinned = f"{self.source}@release/v1"
