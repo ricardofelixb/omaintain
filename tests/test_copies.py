@@ -593,6 +593,13 @@ exit "${PI_EXIT:-0}"
         self.assertEqual(self.settings.read_bytes(), before)
         self.assertEqual(self.record(checkout)["state"], "left-alone")
 
+    def test_pi_packages_are_not_discovered_without_pi_on_path(self):
+        self.write_settings(self.source)
+        self.package()
+        with mock.patch.dict(os.environ, {"PATH": str(self.pi.parent / "missing")}):
+            self.assertEqual(copies.find([], ["me/app"]), [])
+        self.assertEqual(self.pi_called(), [])
+
 
 class Command(CopiesCase):
     def test_the_update_command_runs_in_each_updated_copy_and_its_output_is_logged(self):
