@@ -520,12 +520,23 @@ class PiPackages(CopiesCase):
         self.pi.write_text(r'''#!/bin/sh
 printf '%s\n' "$*" >> "$PI_CALLS"
 [ "$1" = update ] || exit 2
-dir="$HOME/.pi/agent/git/github.com/${2#git:github.com/}"
-git -C "$dir" fetch -q origin HEAD && git -C "$dir" reset -q --hard FETCH_HEAD || exit 1
+agent="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+grep -qF "\"$2\"" "$agent/settings.json" || exit 3
+repo="${2#git:github.com/}"
+dir="$agent/git/github.com/$repo"
+if [ ! -d "$dir" ]; then
+    git clone -q "$PI_FORK_ORIGIN" "$dir" || exit 1
+    url="https://github.com/$repo.git"
+    git -C "$dir" remote set-url origin "$url"
+    git -C "$dir" config "url.$PI_FORK_ORIGIN.insteadOf" "$url"
+else
+    git -C "$dir" fetch -q origin HEAD && git -C "$dir" reset -q --hard FETCH_HEAD || exit 1
+fi
 exit "${PI_EXIT:-0}"
 ''')
         self.pi.chmod(0o755)
-        patch = mock.patch.dict(os.environ, {"PI_CALLS": str(self.pi_calls), "PI_CODING_AGENT_DIR": ""})
+        patch = mock.patch.dict(os.environ, {"PI_CALLS": str(self.pi_calls), "PI_CODING_AGENT_DIR": "",
+                                            "PI_FORK_ORIGIN": str(self.origin)})
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -550,6 +561,22 @@ exit "${PI_EXIT:-0}"
         self.update()
         self.assertEqual(self.record(checkout)["state"], "current")
         self.assertEqual(self.pi_called(), [f"update {self.source}"])
+
+    def test_a_parent_pi_package_switches_to_the_fork_and_keeps_settings(self):
+        old = {"source": "git:github.com/up/app", "extensions": ["+use.ts"], "skills": [], "future": {"keep": True}}
+        unrelated = {"source": "npm:other", "themes": []}
+        self.write_settings(unrelated, old, "./local", theme="dark")
+        parent = self.package("up/app", self.upstream)
+        before = self.head(parent)
+        head = self.moved()
+        self.assertEqual(self.update(), [])
+        self.assertEqual(json.loads(self.settings.read_text()),
+                         {"packages": [unrelated, dict(old, source=self.source), "./local"], "theme": "dark"})
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        checkout = parent.parent.parent / "me/app"
+        self.assertEqual(self.head(checkout), head)
+        self.assertEqual(self.head(parent), before)
+        self.assertEqual((self.record(checkout)["state"], self.record(checkout)["kind"]), ("updated", "pi package"))
 
     def test_a_pinned_pi_package_stays_put_even_when_the_same_repo_is_also_unpinned(self):
         pinned = f"{self.source}@release/v1"
