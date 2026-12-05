@@ -439,7 +439,8 @@ def switch_pi(copy: Dict[str, Any], source: str) -> Tuple[Optional[Tuple[bytes, 
         return (before, after), ""
 
 
-def pi_checkout_block(path: str, fork: str, branch: str) -> str:
+def pi_checkout_block(path: str, fork: str) -> str:
+    """Check cache ownership without applying clone rules: Pi can detach HEAD and rewrite lockfiles."""
     if not os.path.lexists(path):
         return ""
     if os.path.islink(path) or not is_clone(path):
@@ -447,15 +448,9 @@ def pi_checkout_block(path: str, fork: str, branch: str) -> str:
     origin = pi_source("git:" + out(path, "config", "--get-all", "remote.origin.url"))
     if not origin or origin["repo"].lower() != fork.lower() or origin["ref"]:
         return "not Pi's checkout of the fork"
-    code, status = git(path, "status", "--porcelain")
-    if code:
-        return "could not read git status"
-    current = out(path, "branch", "--show-current")
-    tracked = out(path, "rev-parse", "--abbrev-ref", "@{upstream}") if current else ""
-    reason = left_alone(current, branch, tracked, f"origin/{branch}", operation_of(path), bool(status))
-    if not reason and tracked and git(path, "merge-base", "--is-ancestor", "HEAD", "@{upstream}")[0]:
-        return "has local commits ahead of its upstream"
-    return reason
+    if operation := operation_of(path):
+        return f"{operation} in progress"
+    return ""
 
 
 def call_pi_update(copy: Dict[str, Any], source: str) -> str:
@@ -470,9 +465,9 @@ def call_pi_update(copy: Dict[str, Any], source: str) -> str:
         return str(error)
 
 
-def update_pi(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, str]:
+def update_pi(copy: Dict[str, Any], _branch: str, head: str) -> Tuple[str, str]:
     path, source = copy.get("destination", copy["path"]), copy["source"]
-    if blocked := pi_checkout_block(path, copy["fork"], branch):
+    if blocked := pi_checkout_block(path, copy["fork"]):
         return "left-alone", blocked
     switched = None
     if copy.get("parent"):
