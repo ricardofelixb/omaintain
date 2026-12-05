@@ -562,6 +562,19 @@ exit "${PI_EXIT:-0}"
         self.assertEqual(self.record(checkout)["state"], "current")
         self.assertEqual(self.pi_called(), [f"update {self.source}"])
 
+    def test_pi_updates_a_detached_checkout_with_a_modified_lockfile(self):
+        self.write_settings(self.source)
+        self.commit_to(self.origin, "package-lock.json", '{"lockfileVersion": 2}\n')
+        checkout = self.package()
+        self.git("checkout", "--detach", "HEAD", cwd=checkout)
+        (checkout / "package-lock.json").write_text('{"lockfileVersion": 3}\n')
+        head = self.moved()
+
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.record(checkout)["state"], "updated")
+        self.assertEqual(self.pi_called(), [f"update {self.source}"])
+        self.assertEqual(self.head(checkout), head)
+
     def test_a_parent_pi_package_switches_to_the_fork_and_keeps_settings(self):
         old = {"source": "git:github.com/up/app", "extensions": ["+use.ts"], "skills": [], "future": {"keep": True}}
         unrelated = {"source": "npm:other", "themes": []}
