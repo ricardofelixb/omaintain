@@ -545,14 +545,20 @@ function homePath(path, home) {
   return home && (path === home || path.indexOf(home + "/") === 0) ? "~" + path.slice(home.length) : path
 }
 
-// Local copies only need a note when the update or its follow-up command didn't finish cleanly.
+// Show switches and problems, not routine local updates.
 function localCopyNote(fork, home, local) {
-  var exceptions = copyList(fork, local).filter(function(copy) {
-    return copy.state === "left-alone" || copy.state === "failed" || (copy.command && copy.command !== "ok")
+  var list = copyList(fork, local)
+  var attention = 0, switched = 0
+  var details = list.filter(function(copy) {
+    var problem = copy.state === "left-alone" || copy.state === "failed" || (copy.command && copy.command !== "ok")
+    if (problem) attention++
+    if (copy.switchedFrom) switched++
+    return problem || copy.switchedFrom
   })
-  var count = exceptions.length
-  var summary = count === 1 ? "1 copy needs attention" : count + " copies need attention"
-  return { summary: count > 0 ? "Local updates: " + summary : "", rows: copyRows(exceptions, home) }
+  var parts = []
+  if (attention) parts.push(attention === 1 ? "1 copy needs attention" : attention + " copies need attention")
+  if (switched) parts.push((switched === 1 ? "1 copy" : switched + " copies") + " switched to the fork")
+  return { summary: parts.length ? "Local updates: " + parts.join(", ") : "", rows: copyRows(details, home) }
 }
 
 // Each copy's path, kind, state and reason, and how its update command went.
@@ -561,8 +567,10 @@ function copyRows(list, home) {
   COPY_STATES.forEach(function(pair) { words[pair[0]] = pair[1] })
   return list.map(function(copy) {
     var state = (words[copy.state] || copy.state) + (copy.reason ? ": " + String(copy.reason) : "")
+    var switched = copy.switchedFrom ? " · switched from " + String(copy.switchedFrom) : ""
     var ran = copy.command === "ok" ? " · update command ran" : copy.command ? " · " + String(copy.command) : ""
-    return { text: homePath(copy.path, home) + " · " + (copy.kind === "plugin" ? "Omarchy plugin" : "clone") + " · " + state + ran }
+    var kind = copy.kind === "plugin" ? "Omarchy plugin" : copy.kind || "clone"
+    return { text: homePath(copy.path, home) + " · " + kind + " · " + state + switched + ran }
   })
 }
 

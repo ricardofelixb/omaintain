@@ -262,13 +262,17 @@ default, and copies are found by their remote URL, not from a list.
 
 A copy is:
 
-- an Omarchy plugin installed from the fork: a folder in `~/.config/omarchy/plugins` whose `origin` is the fork. It
+- an Omarchy plugin: a folder in `~/.config/omarchy/plugins` whose `origin` is the fork or its GitHub parent. It
   updates with Omarchy's own `omarchy plugin update <id> --yes`, which checks the new version and reloads the shell's
   plugins.
-- a clone: a git repository with a remote that is the fork, in `~/Work`, `~/Projects`, `~/projects`, `~/Code`,
+- a clone: a git repository with a remote that is the fork, or whose `origin` is its parent, in `~/Work`, `~/Projects`, `~/projects`, `~/Code`,
   `~/code`, `~/src`, `~/dev`, `~/git` or `~/repos` (up to three levels down), or directly in your home folder. Hidden
   folders, `node_modules`, symlinks and linked worktrees are not looked in. A clean clone on its default branch
   fast-forwards.
+
+If you installed from the parent, omaintain switches `origin` to your fork after a safe fast-forward, keeping HTTPS
+or SSH as it was. A clone must also be on the fork's default branch and track that branch on `origin`. If the copy
+can't update safely, `origin` stays unchanged and the panel says why. A successful switch is shown in the panel too.
 
 If you keep clones elsewhere, change the list (the panel's "Change" under Updates, comma separated):
 
@@ -308,16 +312,16 @@ server; an unreachable runner changes nothing there.
 
 A machine without Omarchy, a server or a Mac, can be listed instead (the panel's "Other machines", "Add a machine").
 It needs `python3` 3.9 or later, `git` and an SSH server that accepts `ssh -o BatchMode=yes` from the runner with
-your own keys and ssh config; the plugin sets up no keys and installs nothing there. After each run that moved a
-fork, the runner streams its updater over ssh (`python3 -` with the script on stdin), which updates the copies there
+your own keys and ssh config; the plugin sets up no keys and installs nothing there. When a fork head or parent
+changes, the runner streams its updater over ssh (`python3 -` with the script on stdin), which updates the copies there
 by the same rules and leaves nothing behind; the output of the update commands goes to the runner's `updates.log`,
 under the machine's name. A machine that was unreachable, or whose last update failed, is tried again at the next
-run; one at the fork's head is not reached again until the fork moves.
+run; an up-to-date machine is otherwise left alone.
 
 ```sh
 omaintain updates add vps          # check it has python3 and git, add it and update it now
 omaintain updates remove vps       # stop keeping it updated; its copies stay as they are
-omaintain updates show --json      # the job a machine gets: folders, forks' heads, update commands
+omaintain updates show --json      # the job: folders, forks' heads and parents, update commands
 omaintain machines --json --any-os # the tailnet's Linux and macOS machines the panel offers
 ```
 

@@ -1,12 +1,10 @@
 """This machine's copies of the switched-on forks, brought to each fork's head.
 
-A copy is a plugin copy, a direct child of Omarchy's plugins folder whose `origin` is the fork, updated with Omarchy's
-own `omarchy plugin update <id> --yes`; or a clone, a git repository in the folders searched with a remote that is the
-fork, fast-forwarded only when it is clean and on the fork's default branch. Any other copy is left alone with why:
-nothing is ever reset, stashed, rebased or force-updated.
+An Omarchy plugin updates with `omarchy plugin update <id> --yes`. A clone fast-forwards on its default branch.
+Both also match a fork by its parent at `origin`; they switch to the fork only after a safe update.
 
 One job in, results out: `run(job)` takes {"version": 1, "folders": [...], "tasks": [{"kind": "fork", "slug",
-"branch", "head", "command"}]}. The module uses the standard library alone and imports nothing of the engine, so that
+"branch", "head", "parent", "command"}]}. The module uses the standard library alone and imports nothing of the engine, so that
 the same file can be streamed to a machine without the plugin: `python3 - '<job>'` with this file on stdin prints the
 results as one JSON line, the update commands' output under "log"."""
 
@@ -34,7 +32,7 @@ PLUGIN_TIMEOUT = 300  # Omarchy's fetch has no timeout of its own
 COMMAND_TIMEOUT = 900
 PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # Omarchy's own, which also refuses ".."
 GITHUB = re.compile(
-    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
     re.IGNORECASE,
 )
 OPERATIONS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
@@ -44,7 +42,7 @@ OPERATIONS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-appl
 def slug_of(url: str) -> Optional[str]:
     """The GitHub owner/repo a remote URL names, lower case; None for any other URL."""
     found = GITHUB.match(url.strip())
-    return f"{found.group(1)}/{found.group(2)}".lower() if found else None
+    return found.group(2).lower() if found else None
 
 
 def git_env() -> Dict[str, str]:
@@ -111,36 +109,55 @@ def search(folder: str) -> List[str]:
     return found
 
 
-def find(folders: List[str], slugs: List[str]) -> List[Dict[str, Any]]:
-    """The copies of the forks named: {"fork", "path", "kind", "remotes", "at"}, plugin copies first. A clone with
-    remotes for two of them is a copy of each. A folder met twice for a fork (a plugin linked to a clone) counts once
-    for it, as a plugin copy."""
-    wanted = {slug.lower(): slug for slug in slugs}
-    found: List[Dict[str, Any]] = []
-    seen = set()
-    plugins = os.path.expanduser(PLUGINS)
+def plugin_paths(folders: List[str]) -> List[str]:
+    root = os.path.expanduser(PLUGINS)
     try:
-        names = sorted(os.listdir(plugins))
+        return [os.path.join(root, name) for name in sorted(os.listdir(root))]
     except OSError:
-        names = []
-    candidates = [(os.path.join(plugins, name), "plugin") for name in names]
-    for folder in folders:
-        candidates += [(path, "clone") for path in search(folder)]
-    for path, kind in candidates:
-        real = os.path.realpath(path)
-        if not os.path.isdir(os.path.join(path, ".git")):
+        return []
+
+
+def clone_paths(folders: List[str]) -> List[str]:
+    return [path for folder in folders for path in search(folder)]
+
+
+def find(folders: List[str], slugs: List[str], parents: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """The copies of the named forks. A folder met twice (a plugin linked to a clone) counts once per fork."""
+    found = []
+    seen = set()
+    for kind, (paths, sources, _) in KINDS.items():
+        for path in paths(folders):
+            for copy in sources(path, slugs, parents or {}):
+                key = os.path.realpath(path), copy["fork"]
+                if key not in seen:
+                    seen.add(key)
+                    found.append({**copy, "path": path, "kind": kind})
+    return found
+
+
+def git_sources(path: str, slugs: List[str], parents: Dict[str, str], plugin: bool) -> List[Dict[str, Any]]:
+    if not os.path.isdir(os.path.join(path, ".git")):
+        return []
+    held = remotes(path)
+    origin = held.get("origin")
+    if plugin:
+        held = {"origin": origin} if origin else {}
+    at = None
+    found = []
+    for fork in slugs:
+        names = [name for name, slug in held.items() if slug == fork.lower()]
+        parent = parents.get(fork, "")
+        follows_parent = origin and origin == parent.lower() and origin != fork.lower()
+        if not (names or follows_parent):
             continue
-        held = remotes(path)
-        if kind == "plugin":
-            held = {name: slug for name, slug in held.items() if name == "origin"}
-        at = ""
-        for fork in dict.fromkeys(wanted[slug] for slug in held.values() if slug in wanted):
-            if (real, fork) in seen:
-                continue
-            seen.add((real, fork))
-            at = at or out(path, "rev-parse", "HEAD")
-            names_ = [name for name, slug in held.items() if wanted.get(slug) == fork]
-            found.append({"fork": fork, "path": path, "kind": kind, "remotes": names_, "at": at})
+        if at is None:
+            at = out(path, "rev-parse", "HEAD")
+        copy = {"fork": fork, "remotes": names, "at": at}
+        if follows_parent:
+            copy["parent"] = parent
+            if sum(origin == other.lower() for other in parents.values()) > 1:
+                copy["blocked"] = "more than one switched-on fork has this parent"
+        found.append(copy)
     return found
 
 
@@ -178,19 +195,29 @@ def update_clone(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, str
     path = copy["path"]
     current = out(path, "symbolic-ref", "--short", "-q", "HEAD")
     tracked = out(path, "config", f"branch.{current}.remote") if current else ""
-    remote = tracked if tracked in copy["remotes"] else copy["remotes"][0]
-    changed = bool(out(path, "status", "--porcelain", "--untracked-files=no"))
-    reason = left_alone(current, branch, tracked, remote, operation_of(path), changed)
+    parent = copy.get("parent")
+    remote = "origin" if parent else tracked if tracked in copy["remotes"] else copy["remotes"][0]
+    code, status = git(path, "status", "--porcelain", "--untracked-files=no")
+    if code:
+        return "failed", "could not read git status"
+    reason = left_alone(current, branch, tracked, remote, operation_of(path), bool(status))
     if reason:
         return "left-alone", reason
-    if git(path, "fetch", "--quiet", "--no-tags", remote, branch)[0]:
+    old, new = "", ""
+    if parent:
+        if tracked != "origin" or out(path, "config", "--get-all", f"branch.{branch}.merge") != f"refs/heads/{branch}":
+            return "left-alone", f"does not track origin/{branch}"
+        old, new = fork_origin(path, copy["fork"], parent)
+        if not new:
+            return "left-alone", "origin is no longer a single URL for the parent"
+    if git(path, "fetch", "--quiet", "--no-tags", new or remote, branch)[0]:
         return "failed", "fetch failed"
     if git(path, "merge-base", "--is-ancestor", head, "FETCH_HEAD")[0]:
         return "left-alone", f"{branch} moved since its head was read"
     if git(path, "merge-base", "--is-ancestor", "HEAD", head)[0]:
         return "left-alone", "has commits the fork lacks"
     code, said = git(path, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", head)
-    return ("updated", "") if code == 0 else ("left-alone", why(said) or "git refused the merge")
+    return ("left-alone", why(said) or "git refused the merge") if code else switch_origin(path, old, new)
 
 
 def in_the_way(path: str, target: str) -> str:
@@ -219,31 +246,76 @@ def in_the_way(path: str, target: str) -> str:
     return ""
 
 
+def fork_origin(path: str, fork: str, parent: str) -> Tuple[str, str]:
+    """The old and new URLs for a switch, or empty strings when origin is no longer a single parent URL."""
+    urls = out(path, "config", "--get-all", "remote.origin.url").splitlines()
+    if len(urls) == 1 and slug_of(urls[0]) == parent.lower() and slug_of(f"https://github.com/{fork}.git"):
+        found = GITHUB.fullmatch(urls[0].strip())
+        if found:
+            return urls[0], f"{found.group(1)}{fork}.git"
+    return "", ""
+
+
+def switch_origin(path: str, old: str, new: str) -> Tuple[str, str]:
+    if old and (out(path, "config", "--get-all", "remote.origin.url") != old
+                or git(path, "remote", "set-url", "origin", new)[0]):
+        return "failed", "could not switch origin to the fork"
+    return "updated", ""
+
+
+def origin_override(url: str) -> Dict[str, str]:
+    """Let Omarchy update from the fork without writing origin to disk before the update succeeds."""
+    env = git_env()
+    if url:
+        count = int(env.get("GIT_CONFIG_COUNT") or "0")
+        # remote.origin.url is multi-valued; an empty entry clears the preceding URLs.
+        env.update({"GIT_CONFIG_COUNT": str(count + 2), f"GIT_CONFIG_KEY_{count}": "remote.origin.url",
+                    f"GIT_CONFIG_VALUE_{count}": "", f"GIT_CONFIG_KEY_{count + 1}": "remote.origin.url",
+                    f"GIT_CONFIG_VALUE_{count + 1}": url})
+    return env
+
+
 def update_plugin(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, str]:
     """(state, reason) of a plugin copy after Omarchy's own update, judged by where its HEAD is: Omarchy's shell
     reload may fail where no shell runs, and the copy is updated all the same."""
-    name = os.path.basename(copy["path"])
+    path = copy["path"]
+    name = os.path.basename(path)
     if not PLUGIN_ID.match(name) or ".." in name:
         return "left-alone", "not a plugin id Omarchy accepts"
     # Omarchy rolls back a version that fails its validation with `reset --hard`, which would take the user's changes.
-    if out(copy["path"], "status", "--porcelain", "--untracked-files=no"):
+    code, status = git(path, "status", "--porcelain", "--untracked-files=no")
+    if code:
+        return "failed", "could not read git status"
+    if status:
         return "left-alone", "uncommitted changes"
+    operation = operation_of(path)
+    if operation:
+        return "left-alone", f"{operation} in progress"
+    old, new = "", ""
+    if copy.get("parent"):
+        old, new = fork_origin(path, copy["fork"], copy["parent"])
+        if not new:
+            return "left-alone", "origin is no longer a single URL for the parent"
     # What Omarchy will merge is origin's HEAD: check that very commit, and only when it is the fork's head.
-    if git(copy["path"], "fetch", "--quiet", "--no-tags", "origin", "HEAD")[0]:
+    if git(path, "fetch", "--quiet", "--no-tags", new or "origin", "HEAD")[0]:
         return "failed", "fetch failed"
-    if out(copy["path"], "rev-parse", "FETCH_HEAD") != head:
-        return "left-alone", f"origin's HEAD is not the head of {branch}"
-    blocking = in_the_way(copy["path"], head)
+    if out(path, "rev-parse", "FETCH_HEAD") != head:
+        return "left-alone", f"{'fork' if new else 'origin'}'s HEAD is not the head of {branch}"
+    if new and git(path, "merge-base", "--is-ancestor", "HEAD", head)[0]:
+        return "left-alone", "has commits the fork lacks"
+    blocking = in_the_way(path, head)
     if blocking:
         return "left-alone", blocking
+    if new and out(path, "rev-parse", "HEAD") == head:
+        return switch_origin(path, old, new)
     try:
-        done = subprocess.run(["omarchy", "plugin", "update", name, "--yes"], stdin=subprocess.DEVNULL,
+        done = subprocess.run(["omarchy", "plugin", "update", name, "--yes"], stdin=subprocess.DEVNULL, env=origin_override(new),
                               capture_output=True, timeout=PLUGIN_TIMEOUT, check=False)  # fmt: skip
         said = (done.stdout + done.stderr).decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError) as error:
         said = str(error)
-    if out(copy["path"], "rev-parse", "HEAD") == head:
-        return "updated", ""
+    if out(path, "rev-parse", "HEAD") == head:
+        return switch_origin(path, old, new)
     lines = said.strip().splitlines()
     return "left-alone", lines[-1].strip() if lines else "omarchy plugin update did not reach the fork's head"
 
@@ -277,12 +349,19 @@ def run_command(command: str, path: str, slug: str, log: Optional[str]) -> str:
     return "ok" if code == 0 else f"update command failed (exit {code})"
 
 
+# Each kind supplies its paths, how they match forks, and how they follow one. Plugin copies take precedence over clones.
+KINDS = {
+    "plugin": (plugin_paths, lambda path, slugs, parents: git_sources(path, slugs, parents, True), update_plugin),
+    "clone": (clone_paths, lambda path, slugs, parents: git_sources(path, slugs, parents, False), update_clone),
+}
+
+
 def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """The job's tasks done: {"forks": {slug: {"head", "at", "copies": [{"path", "kind", "state", "reason",
-    "command"}]}}}. `found` is what `find` already said of these forks."""
+    """Run each task and report its head, parent and copy results. `found` can reuse a local discovery pass."""
     tasks = [task for task in job["tasks"] if task.get("kind") == "fork"]
+    parents = {task["slug"]: task["parent"] for task in tasks if isinstance(task.get("parent"), str)}
     if found is None:
-        found = find(job["folders"], [task["slug"] for task in tasks])
+        found = find(job["folders"], [task["slug"] for task in tasks], parents)
     results: Dict[str, Any] = {"forks": {}}
     moved: Dict[str, str] = {}  # where a folder that is a copy of two forks went when the first one updated it
     for task in tasks:
@@ -290,19 +369,24 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
         done = []
         for copy in (copy for copy in found if copy["fork"] == slug):
             ran, real = None, os.path.realpath(copy["path"])
-            if moved.get(real, copy["at"]) == head:
+            parent = copy.get("parent")
+            before = moved.get(real, copy["at"])
+            if copy.get("blocked"):
+                state, reason = "left-alone", copy["blocked"]
+            elif not parent and before == head:
                 state, reason = "current", ""
-            elif copy["kind"] == "plugin":
-                state, reason = update_plugin(copy, task["branch"], head)
             else:
-                state, reason = update_clone(copy, task["branch"], head)
+                state, reason = KINDS[copy["kind"]][2](copy, task["branch"], head)
             if state == "updated":
                 moved[real] = head
-            if state == "updated" and command:
-                ran = run_command(command, copy["path"], slug, log)
-            done.append({"path": copy["path"], "kind": copy["kind"], "state": state, "reason": reason, "command": ran})
+                if command and before != head:
+                    ran = run_command(command, copy["path"], slug, log)
+            row = {"path": copy["path"], "kind": copy["kind"], "state": state, "reason": reason, "command": ran}
+            if state == "updated" and parent:
+                row["switchedFrom"] = parent
+            done.append(row)
         at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-        results["forks"][slug] = {"head": head, "at": at, "copies": done}
+        results["forks"][slug] = {"head": head, "parent": parents.get(slug, ""), "at": at, "copies": done}
     return results
 
 

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import config, runner, sync, tailnet
 from support import ROOT
-from test_copies import URL, CopiesCase
+from test_copies import PARENT_URL, URL, CopiesCase
 
 TAILSCALE = json.loads((ROOT / "tests/fixtures/tailscale-status.json").read_text())
 # ssh as the user's own: options until --, then the target and the command its login shell runs. $SSH_DOWN names the
@@ -88,7 +88,7 @@ class Job(MachinesCase):
     def test_the_run_records_each_forks_head_even_with_no_copy_here(self):
         head = self.moved()
         self.assertEqual(self.update(), [])
-        self.assertEqual(self.held()["heads"], {"me/app": {"branch": "main", "head": head}})
+        self.assertEqual(self.held()["heads"], {"me/app": {"branch": "main", "head": head, "parent": "up/app"}})
 
     def test_updates_show_prints_the_job_from_the_config_and_the_heads_without_github(self):
         head = self.moved()
@@ -100,7 +100,8 @@ class Job(MachinesCase):
         job = json.loads(self.out.getvalue())
         self.assertEqual(job["enabled"], True)
         self.assertEqual(job["folders"], sync.folders())
-        self.assertEqual(job["tasks"], [{"kind": "fork", "slug": "me/app", "branch": "main", "head": head, "command": "make install"}])
+        self.assertEqual(job["tasks"], [{"kind": "fork", "slug": "me/app", "branch": "main", "head": head,
+                                         "parent": "up/app", "command": "make install"}])
         self.assertEqual(job["machines"], [{"target": "vps"}])
         self.assertEqual(self.head_reads, [])
 
@@ -144,6 +145,23 @@ class Due(unittest.TestCase):
 
 
 class Push(MachinesCase):
+    def test_an_already_current_machine_gets_the_parent_in_the_next_streamed_job(self):
+        clone = self.parent_copy("far/vps/Projects/app")
+        self.listed("vps")
+        head = self.moved()
+
+        def old_record(data):
+            data["machines"]["vps"] = {"reached": True, "error": "", "forks": {"me/app": {"head": head, "copies": []}}}
+
+        sync.change_copies(old_record)
+        self.assertEqual(self.origin_url(clone), PARENT_URL)
+        self.assertEqual(self.update(), [])
+        self.assertEqual((self.origin_url(clone), self.head(clone)), (URL, head))
+        record = self.held()["machines"]["vps"]["forks"]["me/app"]
+        self.assertEqual(record["copies"][0]["switchedFrom"], "up/app")
+        self.assertEqual(self.update(), [])
+        self.assertEqual(self.ssh_targets(), ["vps"])
+
     def test_a_server_without_omarchy_is_updated_over_ssh_and_keeps_nothing_of_the_plugin(self):
         clone = self.far_clone("vps")
         self.main("set", "me/app", "update-command", "echo built here")
@@ -342,6 +360,17 @@ class Pull(MachinesCase):
         self.assertEqual(self.held()["forks"]["me/app"]["copies"][0]["state"], "updated")
         self.assertIn("pulled", self.log())
         self.assertEqual(self.head_reads, [])
+
+    def test_a_pulled_job_can_follow_a_parent_origin(self):
+        clone = self.parent_copy("Work/app")
+        head = self.moved()
+        work = self.job(head)
+        work["tasks"][0]["parent"] = "up/app"
+        runner.save("box")
+        with mock.patch.object(runner, "call", return_value=(0, json.dumps(work))):
+            self.assertEqual(self.main("updates", "pull"), 0, self.err.getvalue())
+        self.assertEqual((self.origin_url(clone), self.head(clone)), (URL, head))
+        self.assertEqual(self.record(clone)["switchedFrom"], "up/app")
 
     def test_updates_off_on_the_runner_pulls_nothing(self):
         clone = self.clone("Work/app")
