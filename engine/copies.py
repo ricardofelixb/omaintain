@@ -14,6 +14,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = 1
 PLUGINS = "~/.config/omarchy/plugins"
+PI_AGENT = "~/.pi/agent"
 HOME = "~"  # searched one level down: a `git clone` run in the home folder
 # Omarchy's own work folder first, then the usual homes of clones; each searched DEPTH levels down when it exists.
 DEFAULT_FOLDERS = ["~/Work", "~/Projects", "~/projects", "~/Code", "~/code", "~/src", "~/dev", "~/git", "~/repos", HOME]
@@ -33,6 +35,12 @@ COMMAND_TIMEOUT = 900
 PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")  # Omarchy's own, which also refuses ".."
 GITHUB = re.compile(
     r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+PI_GIT = re.compile(
+    r"^(?:git:)?(?:https?://github\.com/|ssh://git@github\.com/|git://github\.com/|"
+    r"(?<=git:)(?:github\.com/|git@github\.com:))"
+    r"(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?(?:[@#](?P<ref>.+))?$",
     re.IGNORECASE,
 )
 OPERATIONS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
@@ -109,6 +117,49 @@ def search(folder: str) -> List[str]:
     return found
 
 
+def pi_copy_path(agent: str, repo: str) -> str:
+    return os.path.join(agent, "git", "github.com", repo)
+
+
+def pi_settings(path: str) -> Dict[str, Any]:
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            settings = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return settings if isinstance(settings, dict) and isinstance(settings.get("packages"), list) else {}
+
+
+def pi_source(entry: Any) -> Optional[re.Match[str]]:
+    source = entry.get("source") if isinstance(entry, dict) else entry
+    parsed = PI_GIT.fullmatch(source.strip()) if isinstance(source, str) else None
+    return parsed if parsed and not {".", ".."}.intersection(parsed["repo"].split("/")) else None
+
+
+def pi_paths(folders: List[str]) -> List[str]:
+    agent = os.environ.get("PI_CODING_AGENT_DIR", "").strip() or PI_AGENT
+    return [os.path.abspath(os.path.expanduser(agent))]
+
+
+def pi_sources(agent: str, slugs: List[str], parents: Dict[str, str]) -> List[Dict[str, Any]]:
+    pi = shutil.which("pi")
+    if not pi or not slugs:
+        return []
+    wanted = {slug.lower(): slug for slug in slugs}
+    settings = os.path.join(agent, "settings.json")
+    found = []
+    for entry in pi_settings(settings).get("packages", []):
+        source = pi_source(entry)
+        if not source or source["repo"].lower() not in wanted:
+            continue
+        path = pi_copy_path(agent, source["repo"])
+        found.append({"fork": wanted[source["repo"].lower()], "path": path,
+                      "at": out(path, "rev-parse", "HEAD") if is_clone(path) else "", "pi": os.path.abspath(pi),
+                      "settings": settings, "source": source[0],
+                      "blocked": f"pinned to {source['ref']}" if source["ref"] else ""})  # fmt: skip
+    return found
+
+
 def plugin_paths(folders: List[str]) -> List[str]:
     root = os.path.expanduser(PLUGINS)
     try:
@@ -126,8 +177,9 @@ def find(folders: List[str], slugs: List[str], parents: Optional[Dict[str, str]]
     found = []
     seen = set()
     for kind, (paths, sources, _) in KINDS.items():
-        for path in paths(folders):
-            for copy in sources(path, slugs, parents or {}):
+        for candidate in paths(folders):
+            for copy in sources(candidate, slugs, parents or {}):
+                path = copy.get("path", candidate)
                 key = os.path.realpath(path), copy["fork"]
                 if key not in seen:
                     seen.add(key)
@@ -320,6 +372,33 @@ def update_plugin(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, st
     return "left-alone", lines[-1].strip() if lines else "omarchy plugin update did not reach the fork's head"
 
 
+def update_pi(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, str]:
+    path, source = copy["path"], copy["source"]
+    if is_clone(path) and out(path, "rev-parse", "HEAD") == head:
+        return "current", ""
+    if os.path.lexists(path):
+        if not is_clone(path) or remotes(path).get("origin") != copy["fork"].lower():
+            return "left-alone", "not Pi's checkout of the fork"
+        if operation := operation_of(path):
+            return "left-alone", f"{operation} in progress"
+        code, status = git(path, "status", "--porcelain", "--untracked-files=no")
+        if code or status:
+            return "left-alone", "could not read git status" if code else "uncommitted changes"
+    try:
+        # A targeted Pi update still checks both scopes. An empty cwd keeps it out of project settings.
+        with tempfile.TemporaryDirectory() as cwd:
+            env = {**git_env(), "PI_CODING_AGENT_DIR": os.path.dirname(copy["settings"])}
+            done = subprocess.run([copy["pi"], "update", source], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=COMMAND_TIMEOUT, check=False)  # fmt: skip
+            said = (done.stdout + done.stderr).decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError) as error:
+        said = str(error)
+    if is_clone(path) and out(path, "rev-parse", "HEAD") == head:
+        return "updated", ""
+    return "failed", f"pi update did not reach the fork's head: {why(said)}" if said.strip() else (
+        "pi update did not reach the fork's head")
+
+
 def run_command(command: str, path: str, slug: str, log: Optional[str]) -> str:
     """The fork's update command in a copy that just updated, through the user's login shell: "ok" or its failure.
     Its output goes to the log, or nowhere without one."""
@@ -349,9 +428,10 @@ def run_command(command: str, path: str, slug: str, log: Optional[str]) -> str:
     return "ok" if code == 0 else f"update command failed (exit {code})"
 
 
-# Each kind supplies its paths, how they match forks, and how they follow one. Plugin copies take precedence over clones.
+# Each kind supplies its candidates, how they match forks, and how they follow one. Managed copies precede clones.
 KINDS = {
     "plugin": (plugin_paths, lambda path, slugs, parents: git_sources(path, slugs, parents, True), update_plugin),
+    "pi package": (pi_paths, pi_sources, update_pi),
     "clone": (clone_paths, lambda path, slugs, parents: git_sources(path, slugs, parents, False), update_clone),
 }
 
