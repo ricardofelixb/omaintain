@@ -147,13 +147,16 @@ def pi_sources(agent: str, slugs: List[str], parents: Dict[str, str]) -> List[Di
         return []
     wanted = {slug.lower(): slug for slug in slugs}
     settings = os.path.join(agent, "settings.json")
-    found = []
+    # Pi can reconcile every declaration of a repository in one targeted update. A pin wins over an unpinned entry.
+    sources: Dict[str, re.Match[str]] = {}
     for entry in pi_settings(settings).get("packages", []):
         source = pi_source(entry)
-        if not source or source["repo"].lower() not in wanted:
-            continue
-        path = pi_copy_path(agent, source["repo"])
-        found.append({"fork": wanted[source["repo"].lower()], "path": path,
+        if source and source["repo"].lower() in wanted and (source["ref"] or source["repo"] not in sources):
+            sources[source["repo"]] = source
+    found = []
+    for repo, source in sources.items():
+        path = pi_copy_path(agent, repo)
+        found.append({"fork": wanted[repo.lower()], "path": path,
                       "at": out(path, "rev-parse", "HEAD") if is_clone(path) else "", "pi": os.path.abspath(pi),
                       "settings": settings, "source": source[0],
                       "blocked": f"pinned to {source['ref']}" if source["ref"] else ""})  # fmt: skip
