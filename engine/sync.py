@@ -1123,6 +1123,23 @@ def shown(path: str) -> str:
     return "~" + path[len(home) :] if path == home or path.startswith(home + os.sep) else path
 
 
+def copy_parents(slugs: List[str], answer: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """Parents of the named forks. A standalone copy listing uses cached jobs when it can."""
+    if not slugs:
+        return {}
+    if answer is None:
+        held = load_copies()["heads"]
+        cached = {slug: held[slug]["parent"] for slug in slugs
+                  if isinstance(held.get(slug), dict) and isinstance(held[slug].get("parent"), str)}
+        if len(cached) == len(slugs):
+            return cached
+        answer = github.fork_list(())
+        if answer["state"] != "ok":
+            return cached
+    on = set(slugs)
+    return {fork["slug"]: fork.get("parent") or "" for fork in answer["forks"] if fork["slug"] in on}
+
+
 def heads(slugs: List[str], answer: Dict[str, Any], warn: Callable[[str], None]) -> Dict[str, Tuple[str, str]]:
     """(default branch, head) of each switched-on, unarchived fork named, one GitHub read each."""
     if answer["state"] != "ok":
@@ -1172,7 +1189,8 @@ def tell_copies(results: Dict[str, Any], say: Callable[[str], object], warn: Cal
         for copy in result["copies"]:
             at = f"{where}:{copy['path']}" if where else shown(copy["path"])
             if copy["state"] == "updated":
-                say(github.redact(f"{slug}: updated {at}"))
+                parent = copy.get("switchedFrom")
+                say(github.redact(f"{slug}: updated {at}" + (f", switched from {parent}" if parent else "")))
             elif copy["state"] == "left-alone":
                 say(github.redact(f"{slug}: left alone {at}: {copy['reason']}"))
             elif copy["state"] == "failed":
@@ -1195,14 +1213,15 @@ def update_copies(slugs: List[str], say: Callable[[str], object], answer: Option
     try:
         if not slugs or not config.updates()["enabled"]:
             return warnings
-        found = copies.find(folders(), slugs)
+        answer = answer if answer is not None else github.fork_list(())
+        found = copies.find(folders(), slugs, copy_parents(slugs, answer))
         needed = {c["fork"] for c in found} | (set(slugs) if config.updates()["machines"] else set())
 
         def warn_needed(line: str) -> None:  # a head nothing here or listed waits on is read for plugin machines quietly
             if any(line.startswith(f"{slug}: ") for slug in needed) or (line.startswith("updates: ") and needed):
                 warn(line)
 
-        branches = heads(slugs, answer or github.fork_list(()), warn_needed)
+        branches = heads(slugs, answer, warn_needed)
         found = [c for c in found if c["fork"] in branches]
         tasks = [{"kind": "fork", "slug": slug, "branch": branch, "head": head, "command": config.update_command(slug)}
                  for slug, (branch, head) in branches.items()]  # fmt: skip

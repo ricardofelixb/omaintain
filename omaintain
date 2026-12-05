@@ -829,7 +829,8 @@ def list_machines(as_json: bool, any_os: bool = False) -> int:
 def list_copies(as_json: bool) -> int:
     """`copies`: this machine's copies of the switched-on forks and where each is, changing nothing."""
     try:
-        found = copies.find(sync.folders(), config.enabled_slugs())
+        slugs = config.enabled_slugs()
+        found = copies.find(sync.folders(), slugs, sync.copy_parents(slugs))
     except config.ConfigError as error:
         return refuse(str(error))
     listed = [{key: copy[key] for key in ("fork", "path", "kind", "at")} for copy in found]
