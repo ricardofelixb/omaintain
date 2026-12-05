@@ -18,6 +18,7 @@ from support import listed as repo_entry
 from test_settings import SettingsCase
 
 URL = "https://github.com/me/app.git"
+PARENT_URL = "https://github.com/up/app.git"
 # Omarchy's own command as far as a copy is concerned: what it was asked, then its fetch and fast-forward of origin's
 # HEAD; it exits $OMARCHY_EXIT afterwards, as when the shell can't be told to reload. With $OMARCHY_INVALID it rolls
 # back as Omarchy does when the new version fails validation: `reset --hard ORIG_HEAD`, local changes and all.
@@ -70,6 +71,14 @@ class CopiesCase(SettingsCase):
         self.git("remote", "set-url", "origin", url, cwd=path)
         self.git("config", f"url.{origin or self.origin}.insteadOf", url, cwd=path)
         return path
+
+    def parent_copy(self, where, url=PARENT_URL, fork_url=URL):
+        path = self.clone(where, url=url, origin=self.upstream)
+        self.git("config", "--add", f"url.{self.origin}.insteadOf", fork_url, cwd=path)
+        return path
+
+    def origin_url(self, path):
+        return self.git("config", "remote.origin.url", cwd=path)
 
     def plugin(self, name="me.app"):
         return self.clone(f".config/omarchy/plugins/{name}")
@@ -337,6 +346,20 @@ class Search(CopiesCase):
 class Plugins(CopiesCase):
     def omarchy_called(self):
         return self.omarchy_calls.read_text().splitlines() if self.omarchy_calls.exists() else []
+
+    def test_a_parent_plugin_is_found_switched_and_updated_through_omarchy(self):
+        plugin = self.parent_copy(".config/omarchy/plugins/me.app")
+        head = self.moved()
+        self.assertEqual(self.main("copies", "--json"), 0, self.err.getvalue())
+        self.assertEqual([(c["fork"], c["path"], c["kind"]) for c in json.loads(self.out.getvalue())],
+                         [("me/app", str(plugin), "plugin")])
+        self.assertEqual(self.origin_url(plugin), PARENT_URL)
+        self.assertEqual(self.main("updates", "now", "--fork", "me/app"), 0, self.out.getvalue())
+        self.assertIn("switched from up/app", self.out.getvalue())
+        self.assertEqual((self.origin_url(plugin), self.head(plugin)), (URL, head))
+        self.assertEqual(self.omarchy_called(), ["plugin update me.app --yes"])
+        copy = self.status_fork()["copies"]["copies"][0]
+        self.assertEqual((copy["state"], copy["switchedFrom"]), ("updated", "up/app"))
 
     def test_a_plugin_copy_updates_through_omarchy_and_counts_by_its_head(self):
         plugin = self.plugin()
