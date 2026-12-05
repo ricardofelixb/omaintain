@@ -1160,13 +1160,17 @@ def heads(slugs: List[str], answer: Dict[str, Any], warn: Callable[[str], None])
     return found
 
 
-def job() -> Dict[str, Any]:
-    """What a machine gets to bring its copies to the forks' heads: the switched-on forks' heads the run last read
-    and their update commands, and the folders searched. Reads no GitHub."""
-    held, on = load_copies()["heads"], set(config.enabled_slugs())
-    tasks = [{"kind": "fork", "slug": slug, "branch": head["branch"], "head": head["head"], "command": config.update_command(slug)}
-             for slug, head in sorted(held.items()) if slug in on and isinstance(head, dict)]  # fmt: skip
+def copy_job(held: Dict[str, Any]) -> Dict[str, Any]:
+    tasks = [{"kind": "fork", "slug": slug, "branch": head["branch"], "head": head["head"],
+              "parent": head.get("parent", ""), "command": config.update_command(slug)}
+             for slug, head in held.items() if isinstance(head, dict)]
     return {"version": copies.VERSION, "folders": folders(), "tasks": tasks}
+
+
+def job() -> Dict[str, Any]:
+    """The switched-on forks' heads and parents from the last run, plus settings. Reads no GitHub."""
+    held, on = load_copies()["heads"], set(config.enabled_slugs())
+    return copy_job({slug: head for slug, head in sorted(held.items()) if slug in on})
 
 
 def counted(forks: Dict[str, Any]) -> str:
@@ -1214,19 +1218,18 @@ def update_copies(slugs: List[str], say: Callable[[str], object], answer: Option
         if not slugs or not config.updates()["enabled"]:
             return warnings
         answer = answer if answer is not None else github.fork_list(())
-        found = copies.find(folders(), slugs, copy_parents(slugs, answer))
+        parents = copy_parents(slugs, answer)
+        found = copies.find(folders(), slugs, parents)
         needed = {c["fork"] for c in found} | (set(slugs) if config.updates()["machines"] else set())
 
         def warn_needed(line: str) -> None:  # a head nothing here or listed waits on is read for plugin machines quietly
             if any(line.startswith(f"{slug}: ") for slug in needed) or (line.startswith("updates: ") and needed):
                 warn(line)
 
-        branches = heads(slugs, answer, warn_needed)
-        found = [c for c in found if c["fork"] in branches]
-        tasks = [{"kind": "fork", "slug": slug, "branch": branch, "head": head, "command": config.update_command(slug)}
-                 for slug, (branch, head) in branches.items()]  # fmt: skip
+        held = {slug: {"branch": branch, "head": head, "parent": parents.get(slug, "")}
+                for slug, (branch, head) in heads(slugs, answer, warn_needed).items()}
         os.makedirs(config.state_dir(), exist_ok=True)
-        results = copies.run({"version": copies.VERSION, "folders": folders(), "tasks": tasks}, log_path(), found)
+        results = copies.run(copy_job(held), log_path(), found)
         tell_copies(results, say, warn)
         on = set(config.enabled_slugs())
 
@@ -1234,7 +1237,7 @@ def update_copies(slugs: List[str], say: Callable[[str], object], answer: Option
             for slug in slugs:
                 data["forks"].pop(slug, None)  # a fork without a copy here any more shows none
             data["forks"].update(results["forks"])
-            data["heads"].update({slug: {"branch": branch, "head": head} for slug, (branch, head) in branches.items()})
+            data["heads"].update(held)
             data["heads"] = {slug: head for slug, head in data["heads"].items() if slug in on}
 
         change_copies(record)
@@ -1249,8 +1252,8 @@ PUSH_TIMEOUT = 20 * 60  # seconds a listed machine has to update its copies
 
 def due(listed: List[str], heads_: Dict[str, Any], records: Dict[str, Any]) -> List[str]:
     """The machines listed that a run pushes to: none while no head is known; else each never reached, unreachable
-    or failed the last time, a copy there included, or whose last push brought a fork to another head than its head
-    now. A copy left alone waits for the fork's next head. A record of another shape is a failed push."""
+    or failed the last time, a copy there included, or whose last push used a different head or parent. A copy left
+    alone waits for a changed job. A record of another shape is a failed push."""
     if not heads_:
         return []
     found = []
@@ -1260,7 +1263,8 @@ def due(listed: List[str], heads_: Dict[str, Any], records: Dict[str, Any]) -> L
             found.append(target)
             continue
         got = record["forks"]
-        moved = any(slug not in got or got[slug]["head"] != head.get("head") for slug, head in heads_.items())
+        moved = any(slug not in got or got[slug]["head"] != head.get("head")
+                    or got[slug].get("parent", "") != head.get("parent", "") for slug, head in heads_.items())
         failed = any(copy["state"] == "failed" for fork in got.values() for copy in fork["copies"])
         if record.get("reached") is not True or record.get("error") or moved or failed:
             found.append(target)

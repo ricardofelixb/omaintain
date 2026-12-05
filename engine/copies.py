@@ -149,7 +149,7 @@ def git_sources(path: str, slugs: List[str], parents: Dict[str, str], plugin: bo
     for fork in slugs:
         names = [name for name, slug in held.items() if slug == fork.lower()]
         parent = parents.get(fork, "")
-        follows_parent = plugin and origin and origin == parent.lower() and origin != fork.lower()
+        follows_parent = origin and origin == parent.lower() and origin != fork.lower()
         if not (names or follows_parent):
             continue
         if at is None:
@@ -157,6 +157,8 @@ def git_sources(path: str, slugs: List[str], parents: Dict[str, str], plugin: bo
         copy = {"fork": fork, "remotes": names, "at": at}
         if follows_parent:
             copy["parent"] = parent
+            if sum(origin == other.lower() for other in parents.values()) > 1:
+                copy["blocked"] = "more than one switched-on fork has this parent"
         found.append(copy)
     return found
 
@@ -195,19 +197,29 @@ def update_clone(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, str
     path = copy["path"]
     current = out(path, "symbolic-ref", "--short", "-q", "HEAD")
     tracked = out(path, "config", f"branch.{current}.remote") if current else ""
-    remote = tracked if tracked in copy["remotes"] else copy["remotes"][0]
-    changed = bool(out(path, "status", "--porcelain", "--untracked-files=no"))
-    reason = left_alone(current, branch, tracked, remote, operation_of(path), changed)
+    parent = copy.get("parent")
+    remote = "origin" if parent else tracked if tracked in copy["remotes"] else copy["remotes"][0]
+    code, status = git(path, "status", "--porcelain", "--untracked-files=no")
+    if code:
+        return "failed", "could not read git status"
+    reason = left_alone(current, branch, tracked, remote, operation_of(path), bool(status))
     if reason:
         return "left-alone", reason
-    if git(path, "fetch", "--quiet", "--no-tags", remote, branch)[0]:
+    old, new = "", ""
+    if parent:
+        if tracked != "origin" or out(path, "config", "--get-all", f"branch.{branch}.merge") != f"refs/heads/{branch}":
+            return "left-alone", f"does not track origin/{branch}"
+        old, new = fork_origin(path, copy["fork"], parent)
+        if not new:
+            return "left-alone", "origin is no longer a single URL for the parent"
+    if git(path, "fetch", "--quiet", "--no-tags", new or remote, branch)[0]:
         return "failed", "fetch failed"
     if git(path, "merge-base", "--is-ancestor", head, "FETCH_HEAD")[0]:
         return "left-alone", f"{branch} moved since its head was read"
     if git(path, "merge-base", "--is-ancestor", "HEAD", head)[0]:
         return "left-alone", "has commits the fork lacks"
     code, said = git(path, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", head)
-    return ("updated", "") if code == 0 else ("left-alone", why(said) or "git refused the merge")
+    return ("left-alone", why(said) or "git refused the merge") if code else switch_origin(path, old, new)
 
 
 def in_the_way(path: str, target: str) -> str:
@@ -239,7 +251,7 @@ def in_the_way(path: str, target: str) -> str:
 def fork_origin(path: str, fork: str, parent: str) -> Tuple[str, str]:
     """The old and new URLs for a switch, or empty strings when origin is no longer a single parent URL."""
     urls = out(path, "config", "--get-all", "remote.origin.url").splitlines()
-    if len(urls) == 1 and slug_of(urls[0]) == parent.lower():
+    if len(urls) == 1 and slug_of(urls[0]) == parent.lower() and slug_of(f"https://github.com/{fork}.git"):
         found = GITHUB.fullmatch(urls[0].strip())
         if found:
             return urls[0], f"{found.group(1)}{fork}.git"
@@ -296,6 +308,8 @@ def update_plugin(copy: Dict[str, Any], branch: str, head: str) -> Tuple[str, st
     blocking = in_the_way(path, head)
     if blocking:
         return "left-alone", blocking
+    if new and out(path, "rev-parse", "HEAD") == head:
+        return switch_origin(path, old, new)
     try:
         done = subprocess.run(["omarchy", "plugin", "update", name, "--yes"], stdin=subprocess.DEVNULL, env=origin_override(new),
                               capture_output=True, timeout=PLUGIN_TIMEOUT, check=False)  # fmt: skip
@@ -348,8 +362,9 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
     """The job's tasks done: {"forks": {slug: {"head", "at", "copies": [{"path", "kind", "state", "reason",
     "command"}]}}}. `found` is what `find` already said of these forks."""
     tasks = [task for task in job["tasks"] if task.get("kind") == "fork"]
+    parents = {task["slug"]: task["parent"] for task in tasks if isinstance(task.get("parent"), str)}
     if found is None:
-        found = find(job["folders"], [task["slug"] for task in tasks])
+        found = find(job["folders"], [task["slug"] for task in tasks], parents)
     results: Dict[str, Any] = {"forks": {}}
     moved: Dict[str, str] = {}  # where a folder that is a copy of two forks went when the first one updated it
     for task in tasks:
@@ -358,20 +373,23 @@ def run(job: Dict[str, Any], log: Optional[str] = None, found: Optional[List[Dic
         for copy in (copy for copy in found if copy["fork"] == slug):
             ran, real = None, os.path.realpath(copy["path"])
             parent = copy.get("parent")
-            if not parent and moved.get(real, copy["at"]) == head:
+            before = moved.get(real, copy["at"])
+            if copy.get("blocked"):
+                state, reason = "left-alone", copy["blocked"]
+            elif not parent and before == head:
                 state, reason = "current", ""
             else:
                 state, reason = KINDS[copy["kind"]][2](copy, task["branch"], head)
             if state == "updated":
                 moved[real] = head
-                if command:
+                if command and before != head:
                     ran = run_command(command, copy["path"], slug, log)
             row = {"path": copy["path"], "kind": copy["kind"], "state": state, "reason": reason, "command": ran}
             if state == "updated" and parent:
                 row["switchedFrom"] = parent
             done.append(row)
         at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-        results["forks"][slug] = {"head": head, "at": at, "copies": done}
+        results["forks"][slug] = {"head": head, "parent": parents.get(slug, ""), "at": at, "copies": done}
     return results
 
 
