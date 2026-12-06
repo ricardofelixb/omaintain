@@ -142,6 +142,27 @@ exec /bin/sh -c "$7"
         self.assertEqual(self.git("rev-parse", self.ref), self.oid)
         self.assertFalse((self.repo / "NO").exists())
 
+    def test_confirm_returns_restore_for_long_unicode_target(self):
+        repo = self.home
+        while len(str(repo)) + 102 < 1024:
+            repo /= "é" * 100
+        repo /= "é" * (1023 - len(str(repo)))
+        repo.parent.mkdir(parents=True)
+        self.repo.rename(repo)
+        self.repo = repo
+        branch = "/".join(["é" * 100] * 2)
+        self.git("branch", "-m", self.branch, branch)
+        self.branch, self.ref = branch, "refs/heads/" + branch
+
+        preview = self.preview()
+        self.unused()
+        code, result = self.cli(preview)
+        self.assertEqual(self.git("rev-parse", RECOVERY), self.oid)
+        self.assertEqual(self.git("branch", "--list", self.branch), "")
+        self.assertEqual(code, 0, result)
+        subprocess.run(["/bin/sh", "-c", result["restore"]], cwd=self.repo, env=self.env, check=True, timeout=5)
+        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
+
     def test_refuses_stale_or_unsupported_targets(self):
         preview = self.preview()
         self.git("branch", "other", self.oid)
