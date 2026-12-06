@@ -614,6 +614,10 @@ omaintain upkeep run [--repo owner/repo [--now]]       # a run now; --now starts
 
 The **Unsaved Work** tab lists uncommitted files, unpushed commits and stale worktrees here and on discovered tailnet peers, regardless of the maintenance runner. It checks on the first visit and when you click Refresh or press `r`. If a machine is offline or its scan fails, the tab keeps its last successful report and shows when it was collected. Maintenance warnings are not part of this list.
 
+Click **Ask** on an item from a successful scan, then choose a harness and, optionally, its model and effort. The panel checks the item's machine, not the maintenance runner. If the harness cannot list models there, enter a model name or use the harness default. These choices do not change Forks or Upkeep settings.
+
+**Open terminal** starts an interactive session in that checkout, using SSH for a peer. The peer needs the selected harness on its login shell’s `PATH`, not Omaintain. Ask starts with a read-only briefing: inspect the work, recommend what to do, then wait for your decision. It does not bypass tool approvals or start a maintenance run. Pi starts with read-only tools because it does not prompt for tool approval.
+
 `omaintain unsaved fetch [--drift PATH]` prints the same report as JSON. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
 
 ## Development

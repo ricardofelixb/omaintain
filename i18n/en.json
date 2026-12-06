@@ -9,5 +9,13 @@
   "unsaved.statusAndLastGood": "%1 · Last good: %2",
   "unsaved.lastGood": "Last good: %1",
   "unsaved.clean": "No unsaved work",
-  "unsaved.refreshFailed": "Could not refresh Unsaved Work."
+  "unsaved.refreshFailed": "Could not refresh Unsaved Work.",
+  "unsaved.ask": "Ask",
+  "unsaved.chooseHarness": "Choose a harness",
+  "unsaved.checkingHarnesses": "Checking for interactive harnesses on this item's machine…",
+  "unsaved.noHarnesses": "No supported interactive harness found on this item's machine.",
+  "unsaved.unlistedModels": "This harness did not list models on this machine. Type a model or use its default.",
+  "unsaved.askFailed": "Could not complete Ask on this item's machine.",
+  "unsaved.openTerminal": "Open terminal",
+  "unsaved.cancelAsk": "Cancel"
 }

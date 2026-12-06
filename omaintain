@@ -46,6 +46,7 @@ checks pass.
                                                    the macOS ones
   omaintain unsaved fetch [--drift PATH]
                                                    read unsaved work here and on tailnet peers, regardless of runner
+  omaintain unsaved ask --preset ID --path PATH --kind KIND [--machine PEER] [--model ID] [--effort LEVEL]
   omaintain merge-report [--json] [--merge <commit>] [--fresh] [--timeout <seconds>]
                                                    for the agents of a conflict, in a checkout whose HEAD holds the
                                                    merge of upstream: the files that conflicted and how each was
@@ -103,8 +104,20 @@ def parser() -> argparse.ArgumentParser:
     top.add_argument("--here", action="store_true", help="run on this machine, not on the runner the panel chose")
     commands = top.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("unsaved", allow_abbrev=False, help="report unsaved work here and on tailnet peers")
-    fetch = scan.add_subparsers(dest="action", required=True).add_parser("fetch", allow_abbrev=False)
+    scans = scan.add_subparsers(dest="action", required=True)
+    fetch = scans.add_parser("fetch", allow_abbrev=False)
     fetch.add_argument("--drift", default=unsaved.DRIFT, metavar="PATH", help="the drift.py to read on each machine")
+    for action in ("harnesses", "models", "ask"):
+        work = scans.add_parser(action, allow_abbrev=False)
+        work.add_argument("--machine", help="the item's tailnet machine name; omit for this machine")
+        if action != "harnesses":
+            work.add_argument("--preset", required=True)
+        if action == "ask":
+            work.add_argument("--path", required=True)
+            work.add_argument("--kind", required=True, choices=("uncommitted", "unpushed", "worktree"))
+            work.add_argument("--return-on-start", action="store_true", help="return when the terminal starts")
+            for flag in ("detail", "model", "effort"):
+                work.add_argument("--" + flag, default="")
     forks = commands.add_parser("forks", allow_abbrev=False, help="list your forks and their switches")
     forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
     for name in ("enable", "disable"):
@@ -1004,7 +1017,9 @@ def main(argv: List[str]) -> int:
         top.error("--now needs --repo")
     if args.command == "merge-report":  # about the checkout it runs in, so here whatever machine runs the maintenance
         return report_merge(args.merge, args.fresh, args.timeout, args.json)
-    if args.command == "unsaved":  # discover and scan from the machine that opened the tab
+    if args.command == "unsaved":  # never forwarded to the maintenance runner
+        if args.action != "fetch":
+            return unsaved.ask_command(args)
         print(json.dumps(unsaved.fetch(args.drift)))
         return 0
     chosen = (tailnet.LOCAL, "") if args.here else runner.choice()

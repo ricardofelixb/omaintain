@@ -4,6 +4,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -71,6 +72,158 @@ exit "$(<"$HOME/peer.exit")"
         self.assertEqual(code, 0, err.getvalue())
         report = json.loads(out.getvalue())
         return report, {machine["name"]: machine for machine in report["machines"]}
+
+    def ask_cli(self, *args):
+        return subprocess.run([str(Path(self.entry.__file__).resolve()), "unsaved", *args],
+                              capture_output=True, text=True, input="\n", timeout=10)
+
+    def ask_tools(self):
+        self.tool("omarchy-launch-terminal", 'test "$1" = -- || exit 2; shift; exec "$@"')
+        self.tool("ssh", '''
+if [ "$*" = "-G -- peer-alias" ]; then echo 'hostname 100.0.0.2'; exit 0; fi
+if [ "$1" = -tt ]; then echo tty >> "$HOME/ssh.calls"; shift; fi
+[ "$1 $2 $3 $4 $5 $6" = "-o BatchMode=yes -o ConnectTimeout=5 -- peer-alias" ] || exit 255
+exec /bin/sh -c "$7"
+''')
+        self.path = self.home / "-repo with 'quotes' \\; $signs"
+        self.path.mkdir()
+        self.model = 'name "with quotes" \\ $(touch SHOULD_NOT_EXIST)'
+        self.detail = '-p --yolo; `touch SHOULD_NOT_EXIST`\n"quote" \\'
+        self.tool("harness-log", '''
+python3 -c 'import json, os, sys; print(json.dumps([os.getcwd(), *sys.argv[1:]]))' "$@"
+''')
+
+    def ask(self, preset, *args, model=None, effort=""):
+        return self.ask_cli("ask", f"--preset={preset}", f"--path={self.path}", "--kind=unpushed",
+                            f"--detail={self.detail}", f"--model={self.model if model is None else model}",
+                            f"--effort={effort}", *args)
+
+    def test_ask_uses_each_interactive_preset_and_passes_the_model_as_data(self):
+        self.ask_tools()
+        cases = {
+            "claude": (["--permission-mode", "plan", "--model", self.model, "--effort", "high"], "high"),
+            "codex": (["--sandbox", "read-only", "--ask-for-approval", "on-request", "-m", self.model,
+                       "-c", 'model_reasoning_effort="high"'], "high"),
+            "pi": (["--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls", "--model", self.model,
+                    "--thinking", "high"], "high"),
+            "agy": (["--mode", "plan", "--model", self.model, "--effort", "high", "--prompt-interactive"], "high"),
+            "gemini": (["--approval-mode", "default", "-m", self.model, "--prompt-interactive"], ""),
+        }
+        for preset, (expected, effort) in cases.items():
+            with self.subTest(preset=preset):
+                self.tool(preset, 'exec harness-log "$@"')
+                done = self.ask(preset, effort=effort)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                path, *args, prompt = json.loads(done.stdout)
+                self.assertEqual(path, str(self.path))
+                self.assertEqual(args, expected)
+                self.assertIn(json.dumps(self.detail), prompt)
+                self.assertIn("Do not change", prompt)
+                self.assertFalse((self.path / "SHOULD_NOT_EXIST").exists())
+
+    def test_remote_ask_uses_discovered_peer_not_runner_and_quotes_every_argument(self):
+        self.ask_tools()
+        self.tool("codex", 'exec harness-log "$@"')
+        argv = ["unsaved", "ask", "--machine=away", "--preset=codex", f"--path={self.path}",
+                "--kind=unpushed", f"--detail={self.detail}", f"--model={self.model}"]
+        run = subprocess.run
+        launches = []
+
+        def capture(command, **kwargs):
+            if command[0] != "omarchy-launch-terminal":
+                return run(command, **kwargs)
+            launches.append(run(command, capture_output=True, text=True, timeout=10, **kwargs))
+            return launches[-1]
+
+        with patch.object(self.entry.runner, "choice", side_effect=AssertionError("runner consulted")), \
+                patch.object(self.entry.unsaved.subprocess, "run", side_effect=capture):
+            self.assertEqual(self.entry.main(argv), 0)
+        done, = launches
+        self.assertEqual(done.returncode, 0, done.stderr)
+        path, *args, prompt = json.loads(done.stdout)
+        self.assertEqual(path, str(self.path))
+        self.assertEqual(args[-2:], ["-m", self.model])
+        self.assertIn(json.dumps(self.detail), prompt)
+        self.assertEqual((self.home / "ssh.calls").read_text().splitlines(), ["tty"])
+        self.assertFalse((self.path / "SHOULD_NOT_EXIST").exists())
+        self.assertNotEqual(self.ask("codex", "--machine=-oProxyCommand=bad").returncode, 0)
+
+    def test_panel_launch_returns_when_the_terminal_starts_and_reports_startup_failure(self):
+        self.ask_tools()
+        self.tool("codex", "exit 0")
+        self.tool("omarchy-launch-terminal", "echo 'could not open terminal' >&2; exit 45")
+        failed = self.ask("codex", "--return-on-start")
+        self.assertEqual(failed.returncode, 45, failed.stderr)
+        self.assertIn("could not open terminal", failed.stderr)
+
+        self.tool("omarchy-launch-terminal", '''
+shift
+: > "$HOME/window-open"
+"$@" || exit $?
+# Stay open until the test cleans up its home. Waiting for this process would time out the CLI call.
+while [ -d "$HOME" ]; do sleep 0.05; done
+''')
+        launched = self.ask("codex", "--return-on-start")
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertTrue((self.home / "window-open").exists())
+
+    def test_ask_rejects_options_and_reports_missing_harness_or_directory(self):
+        self.ask_tools()
+        patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin"}).start()
+        self.tool("gemini", "exit 88")
+        for args in (("custom",), ("gemini", "--machine=asleep")):
+            self.assertNotEqual(self.ask(*args).returncode, 0)
+        done = self.ask("gemini", model="--yolo")
+        self.assertNotEqual(done.returncode, 88)
+        self.assertNotEqual(done.returncode, 0)
+        (self.bin / "gemini").unlink()
+        done = self.ask("gemini")
+        self.assertEqual(done.returncode, 127, done.stderr)
+        self.assertIn("gemini is not installed", done.stderr)
+        self.path = Path("-bad-option")
+        self.assertNotEqual(self.ask("gemini").returncode, 0)
+        self.path = self.home / "nonexistent"
+        done = self.ask("gemini")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("nonexistent", done.stderr)
+
+    def test_ask_uses_the_peer_login_path_without_changing_maintenance_models(self):
+        self.ask_tools()
+        tool = '''
+if [ "$*" != 'debug models' ]; then exec harness-log "$@"; fi
+printf '%s\\n' '{"models":[{"slug":"'"${ITEM_HOST:-local}"'","supported_reasoning_levels":[{"effort":"high"}]}]}'
+'''
+        self.tool("codex", tool)
+        self.tool("peer-shell", '''
+[ "$1" = -lc ] || exit 2
+export PATH="$HOME/bin:/usr/bin:/bin"
+echo 'login banner, not a path or model'
+exec /bin/sh -c "$2"
+''')
+        ssh = self.bin / "ssh"
+        ssh.write_text(ssh.read_text().replace('exec /bin/sh', '''
+export ITEM_HOST=away SHELL="$HOME/bin/peer-shell" PATH="$HOME/no-tools"
+exec /bin/sh'''))
+        done = self.ask_cli("harnesses", "--machine=away")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("codex", [p["id"] for p in json.loads(done.stdout)])
+        peer = self.ask_cli("models", "--machine=away", "--preset=codex")
+        local = self.ask_cli("models", "--preset=codex")
+        self.assertEqual(peer.returncode, 0, peer.stderr)
+        self.assertEqual(local.returncode, 0, local.stderr)
+        self.assertEqual(json.loads(peer.stdout)["models"][0], {"id": "away", "name": "away", "efforts": ["high"]})
+        maintenance = subprocess.run([self.entry.__file__, "--here", "models", "--json", "codex"],
+                                     capture_output=True, text=True, timeout=10)
+        self.assertEqual(maintenance.returncode, 0, maintenance.stderr)
+        self.assertEqual(json.loads(local.stdout), json.loads(maintenance.stdout))
+        rejected = self.ask("codex", "--machine=away", model="away", effort="low")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("Unsupported effort", rejected.stderr)
+        launched = self.ask("codex", "--machine=away", model="away", effort="high")
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        path, *args, _ = json.loads(launched.stdout)
+        self.assertEqual(path, str(self.path))
+        self.assertEqual(args[-4:], ["-m", "away", "-c", 'model_reasoning_effort="high"'])
 
     def test_maintenance_noise_is_not_unsaved_work(self):
         when = "2026-11-20T10:00:00Z"
