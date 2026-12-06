@@ -11,8 +11,8 @@ import sys
 import tempfile
 import time
 
-from . import agents
-from .tailnet import resolve_ssh, self_name, shell_path, ssh_aliases, tailnet_peers, tailscale_status
+from . import agents, discard
+from .tailnet import node_name, resolve_ssh, self_name, shell_path, ssh_aliases, tailnet_peers, tailscale_status
 
 ORCHESTRATOR = "~/Projects/orchestrator"
 DRIFT = f"{ORCHESTRATOR}/maintenance/drift.py"
@@ -189,10 +189,11 @@ exec "$@"
 '''
 
 
-def item_target(machine):
+def item_target(machine, *, status=None):
     if machine is None:
         return None
-    peers = [p for p in tailnet_peers(tailscale_status()) if p["name"] == machine]
+    status = tailscale_status() if status is None else status
+    peers = [p for p in tailnet_peers(status) if p["name"] == machine]
     if len(peers) != 1 or not peers[0]["online"]:
         raise agents.Error(f"{machine}: cannot identify an online tailnet peer by that name")
     return resolve_ssh(peers[0], ssh_aliases())
@@ -209,6 +210,48 @@ def on_item_host(target, argv, *, tty=False):
     ssh = [*SSH[:1], "-tt", *SSH[1:]] if tty else SSH
     command = ["/bin/sh", "-c", WITH_LOGIN_PATH, "ask", *argv]
     return [*ssh, target, " ".join(map(literal, command))]
+
+
+def discard_command(args):
+    sent = False
+    try:
+        status = tailscale_status(require_success=True) or {}
+        here, peers = status.get("Self") or {}, status.get("Peer") or {}
+        machine = args.machine if args.machine is not None else node_name(here)
+        nodes = [node for node in [here, *peers.values()] if node_name(node) == machine]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", machine) or len(nodes) != 1:
+            raise ValueError("Cannot identify a unique item machine")
+        node_id = nodes[0].get("ID")
+        if not isinstance(node_id, str) or not node_id or nodes[0].get("Online") is False:
+            raise ValueError("Cannot prove the item's online machine identity")
+        target = item_target(args.machine, status=status)
+        oid, fingerprint = getattr(args, "oid", None), getattr(args, "fingerprint", None)
+        if args.step == "confirm" and (not discard.OID.fullmatch(oid) or not oid.strip("0")
+                                       or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
+            raise ValueError("Confirm requires the original preview's full commit ID and fingerprint")
+        worker = Path(discard.__file__).read_text(encoding="utf-8")
+        request = dict(machine=machine, node=node_id, path=args.path, ref=args.ref, oid=oid, fingerprint=fingerprint)
+        sent = True
+        done = subprocess.run(on_item_host(target, ["python3", "-I", "-B", "-c", worker]),
+                              input=json.dumps(request), capture_output=True, text=True, errors="replace", timeout=85)
+        prefix = "omaintain-discard:"
+        replies = [line.removeprefix(prefix) for line in done.stdout.splitlines() if line.startswith(prefix)]
+        if len(replies) != 1 or len(replies[0]) > 8192:
+            raise ValueError(done.stderr.strip()[:1200] or "No unambiguous reply from the item's machine")
+        result = json.loads(replies[0])
+        if not isinstance(result, dict) or (done.returncode != 0) != ("error" in result):
+            raise ValueError("Invalid reply from the item's machine")
+        if not done.returncode and (result.get("machine") != machine or result.get("ref") != args.ref
+                                    or (oid is not None and (result.get("oid"), result.get("fingerprint"),
+                                         result.get("repo")) != (oid, fingerprint, args.path))):
+            raise ValueError("The reply does not match the requested branch")
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError, agents.Error) as failure:
+        error = "The item's machine did not respond in time" if isinstance(failure, subprocess.TimeoutExpired) else str(failure)
+        result = {"error": error[:1500]}
+        if sent and args.step == "confirm":
+            result["error"] += "\n" + discard.INSPECT_RECOVERY
+    print(json.dumps(result))
+    return int("error" in result)
 
 
 def interactive_harnesses(target):

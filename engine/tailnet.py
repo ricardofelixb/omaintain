@@ -40,12 +40,12 @@ def tailnet_peers(status: Any) -> List[Dict[str, Any]]:
     return peers
 
 
-def tailscale_status() -> Any:
+def tailscale_status(*, require_success: bool = False) -> Any:
     """`tailscale status --json`, None when tailscale is missing or stopped."""
     try:
         done = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=15,
                               stdin=subprocess.DEVNULL)
-        return json.loads(done.stdout)
+        return None if require_success and done.returncode else json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 

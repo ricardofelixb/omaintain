@@ -118,6 +118,15 @@ def parser() -> argparse.ArgumentParser:
             work.add_argument("--return-on-start", action="store_true", help="return when the terminal starts")
             for flag in ("detail", "model", "effort"):
                 work.add_argument("--" + flag, default="")
+    discard = scans.add_parser("discard", allow_abbrev=False, help="preview or discard one unpushed branch")
+    discard_steps = discard.add_subparsers(dest="step", required=True)
+    for step in ("preview", "confirm"):
+        action = discard_steps.add_parser(step, allow_abbrev=False)
+        for flag in ("path", "ref", "machine"):
+            action.add_argument("--" + flag, required=flag != "machine")
+        if step == "confirm":
+            action.add_argument("--oid", required=True)
+            action.add_argument("--fingerprint", required=True)
     forks = commands.add_parser("forks", allow_abbrev=False, help="list your forks and their switches")
     forks.add_argument("--json", action="store_true", help="print the answer the panel reads")
     for name in ("enable", "disable"):
@@ -1018,6 +1027,8 @@ def main(argv: List[str]) -> int:
     if args.command == "merge-report":  # about the checkout it runs in, so here whatever machine runs the maintenance
         return report_merge(args.merge, args.fresh, args.timeout, args.json)
     if args.command == "unsaved":  # never forwarded to the maintenance runner
+        if args.action == "discard":
+            return unsaved.discard_command(args)
         if args.action != "fetch":
             return unsaved.ask_command(args)
         print(json.dumps(unsaved.fetch(args.drift)))
