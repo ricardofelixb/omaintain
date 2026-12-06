@@ -616,7 +616,7 @@ The **Unsaved Work** tab lists uncommitted files, unpushed commits and stale wor
 
 Click **Ask** on an item from a successful scan, then choose a harness and, optionally, its model and effort. The panel checks the item's machine, not the maintenance runner. If the harness cannot list models there, enter a model name or use the harness default. These choices do not change Forks or Upkeep settings.
 
-**Open terminal** starts an interactive session in that checkout, using SSH for a peer. The peer needs the selected harness on its SSH `PATH`, not Omaintain. Ask starts with a read-only briefing: inspect the work, recommend what to do, then wait for your decision. It does not bypass tool approvals or start a maintenance run. Pi starts with read-only tools because it does not prompt for tool approval.
+**Open terminal** starts an interactive session in that checkout, using SSH for a peer. The peer needs the selected harness on its login shell’s `PATH`, not Omaintain. Ask starts with a read-only briefing: inspect the work, recommend what to do, then wait for your decision. It does not bypass tool approvals or start a maintenance run. Pi starts with read-only tools because it does not prompt for tool approval.
 
 `omaintain unsaved fetch [--drift PATH]` prints the same report as JSON. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
 

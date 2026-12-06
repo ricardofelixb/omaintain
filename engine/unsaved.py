@@ -168,6 +168,14 @@ if [ "$status" -ne 0 ]; then
 fi
 exit "$status"
 '''
+# SSH starts non-login commands with a smaller PATH. Keep login banners out of probe/catalog output,
+# and pass the actual command as argv so the login shell never sees checkout data as code.
+WITH_LOGIN_PATH = '''
+if login_path=$("${SHELL:-/bin/sh}" -lc 'printf "%s" "$PATH" >&3' 3>&1 >/dev/null 2>&1) && [ -n "$login_path" ]; then
+    export PATH="$login_path"
+fi
+exec "$@"
+'''
 IN_CHECKOUT = '''
 path=$1; shift
 case "$path" in '~/'*) path=${HOME:?}/${path#'~/'};; esac
@@ -196,7 +204,8 @@ def on_item_host(target, argv, *, tty=False):
         return "'" + arg.replace("'", "'\"'\"'").replace("\\", "'\"\\\\\"'") + "'"
 
     ssh = [*SSH[:1], "-tt", *SSH[1:]] if tty else SSH
-    return [*ssh, target, " ".join(map(literal, argv))]
+    command = ["/bin/sh", "-c", WITH_LOGIN_PATH, "ask", *argv]
+    return [*ssh, target, " ".join(map(literal, command))]
 
 
 def interactive_harnesses(target):
