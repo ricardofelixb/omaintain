@@ -54,6 +54,8 @@ class Preset(NamedTuple):
     listing_input: str = ""  # what the listing command reads on its stdin
     model: str = ""  # the user's choice, "" for the harness's default
     effort: str = ""
+    interactive: Tuple[str, ...] = ()  # Ask-only flags; never use the unattended command
+    prompt_flag: str = ""  # a flag for the initial interactive prompt instead of a positional argument
 
 
 LEVELS = ("low", "medium", "high", "xhigh", "max")
@@ -68,21 +70,25 @@ PRESETS = (  # the order they are tried in: the first installed one is the agent
     Preset(
         "claude", "Claude Code", "claude", "claude -p --dangerously-skip-permissions --output-format stream-json --verbose{flags} < {prompt}", "--model",
         ("--effort", "{}"), LEVELS, suggestions=("fable", "opus", "sonnet"),
-        listing=CLAUDE_LISTING, listing_input=CLAUDE_REQUEST,
+        listing=CLAUDE_LISTING, listing_input=CLAUDE_REQUEST, interactive=("--permission-mode", "plan"),
     ),
     Preset(
         "codex", "Codex", "codex", "codex exec --dangerously-bypass-approvals-and-sandbox{flags} - < {prompt}", "-m",
         ("-c", 'model_reasoning_effort="{}"'), LEVELS, listing=("codex", "debug", "models"),
+        interactive=("--sandbox", "read-only", "--ask-for-approval", "on-request"),
     ),
     Preset(
         "pi", "pi", "pi", 'pi -p{flags} "$(cat {prompt})"', "--model", ("--thinking", "{}"),
         ("off", "minimal") + LEVELS, ":", ("pi", "--list-models"),
+        interactive=("--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls"),
     ),
     Preset(
         "agy", "Antigravity", "agy", 'agy -p --dangerously-skip-permissions{flags} "$(cat {prompt})"', "--model",
         ("--effort", "{}"), LEVELS, "-", ("agy", "models"),
+        interactive=("--mode", "plan"), prompt_flag="--prompt-interactive",
     ),
-    Preset("gemini", "Gemini", "gemini", 'gemini --yolo -p{flags} "$(cat {prompt})"', "-m", listing=("gemini", "models")),
+    Preset("gemini", "Gemini", "gemini", 'gemini --yolo -p{flags} "$(cat {prompt})"', "-m", listing=("gemini", "models"),
+           interactive=("--approval-mode", "default"), prompt_flag="--prompt-interactive"),
 )  # fmt: skip
 CUSTOM = "custom"  # the id of the user's own command
 MODEL_LENGTH = 200
@@ -339,13 +345,13 @@ def parse(parser: str, text: str) -> List[Dict[str, Any]]:
     return [m for m in found if not model_problem(m["id"])]
 
 
-def listed_models(preset_: Preset) -> List[Dict[str, Any]]:
-    """The models the harness lists through the login shell, [] when it has no listing or it fails."""
+def listed_models(preset_: Preset, *, argv=None) -> List[Dict[str, Any]]:
+    """List models through the login shell or an explicit argv for a different host."""
     if not preset_.listing:
         return []
     try:
         done = subprocess.run(
-            [login_shell(), "-lc", shlex.join(preset_.listing)], capture_output=True, text=True,
+            argv or [login_shell(), "-lc", shlex.join(preset_.listing)], capture_output=True, text=True,
             input=preset_.listing_input, timeout=LISTED, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -353,16 +359,19 @@ def listed_models(preset_: Preset) -> List[Dict[str, Any]]:
     return parse(preset_.id, done.stdout) if done.returncode == 0 else []
 
 
+def model_catalog(preset_: Preset, found: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {
+        "preset": preset_.id, "listed": bool(found), "models": found, "efforts": efforts_for(preset_, ""),
+        "suggestions": list(preset_.suggestions), "level_suffix": preset_.level_suffix,
+    }  # fmt: skip
+
+
 def models(id_: str) -> Dict[str, Any]:
     """`models --json`: the models the harness lists, and the levels of its default model."""
     preset_ = preset(id_)
     if preset_ is None:
         raise Error(f"{id_} is not a preset; they are " + ", ".join(p.id for p in PRESETS))
-    found = listed_models(preset_)
-    return {
-        "preset": id_, "listed": bool(found), "models": found, "efforts": efforts_for(preset_, ""),
-        "suggestions": list(preset_.suggestions), "level_suffix": preset_.level_suffix,
-    }  # fmt: skip
+    return model_catalog(preset_, listed_models(preset_))
 
 
 def gives_levels(preset_: Preset) -> bool:

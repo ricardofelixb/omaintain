@@ -107,7 +107,7 @@ python3 -c 'import json, os, sys; print(json.dumps([os.getcwd(), *sys.argv[1:]])
             "pi": (["--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls", "--model", self.model,
                     "--thinking", "high"], "high"),
             "agy": (["--mode", "plan", "--model", self.model, "--effort", "high", "--prompt-interactive"], "high"),
-            "gemini": (["--approval-mode", "plan", "-m", self.model, "--prompt-interactive"], ""),
+            "gemini": (["--approval-mode", "default", "-m", self.model, "--prompt-interactive"], ""),
         }
         for preset, (expected, effort) in cases.items():
             with self.subTest(preset=preset):
