@@ -1,0 +1,13 @@
+{
+  "unsaved.tab": "Unsaved Work",
+  "unsaved.refresh": "Refresh Unsaved Work",
+  "unsaved.scanning": "Checking your machines…",
+  "unsaved.count": { "one": "%1 unsaved item", "other": "%1 unsaved items" },
+  "unsaved.offline": "Offline",
+  "unsaved.scanFailed": "Scan failed",
+  "unsaved.unknown": "Tailnet status unavailable",
+  "unsaved.statusAndLastGood": "%1 · Last good: %2",
+  "unsaved.lastGood": "Last good: %1",
+  "unsaved.clean": "No unsaved work",
+  "unsaved.refreshFailed": "Could not refresh Unsaved Work."
+}

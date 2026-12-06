@@ -44,6 +44,8 @@ Panel {
   }
 
   Service { id: forks }
+  UnsavedService { id: unsaved }
+  Translations { id: unsavedStrings; directory: Qt.resolvedUrl("i18n") }
 
   // A fork's row, with its strip under it; the Forks tab's rows, those on and those folded away alike.
   Component {
@@ -830,11 +832,12 @@ Panel {
     }
   }
 
-  // The card lists forks or upkeep repos on its front. The back shows settings, machines or a repo's changelog.
+  // The front lists forks, upkeep repos or unsaved work. The back holds maintenance settings, machines and changelogs.
   QtObject {
     id: view
     property bool flipped: false
-    property string front: "forks"  // the tab of the front: "forks" | "upkeep"
+    property string front: "forks"
+    readonly property bool onUnsaved: view.front === "unsaved"
     property bool offOpen: false  // the fold of the rows that are off
     property string tab: "forks"  // the tab of the settings: "forks" | "upkeep"
     property bool machines: false
@@ -854,6 +857,7 @@ Panel {
     readonly property var reviewer: forUpkeep ? forks.upkeepReview : forks.review
 
     function show() {
+      if (onUnsaved) return
       machines = false
       repoSlug = ""
       backFlick.contentY = 0
@@ -891,12 +895,15 @@ Panel {
       flipped = true
     }
 
-    // A tab of the front, one strip open at a time across both; the Upkeep tab reads its repos when first shown.
     function showFront(which) {
-      if (which !== view.front) offOpen = false
+      if (which !== view.front) {
+        offOpen = false
+        frontFlick.contentY = 0
+      }
       view.front = which
       root.expandedSlug = ""
       if (which === "upkeep") forks.showUpkeep()
+      if (onUnsaved && !unsaved.requested) unsaved.refresh()
     }
   }
 
@@ -909,8 +916,8 @@ Panel {
   property var forkOffSlugs: []
   property var repoOnSlugs: []
   property var repoOffSlugs: []
-  readonly property var onSlugs: view.front === "forks" ? forkOnSlugs : repoOnSlugs
-  readonly property var offSlugs: view.front === "forks" ? forkOffSlugs : repoOffSlugs
+  readonly property var onSlugs: view.onUnsaved ? [] : view.front === "forks" ? forkOnSlugs : repoOnSlugs
+  readonly property var offSlugs: view.onUnsaved ? [] : view.front === "forks" ? forkOffSlugs : repoOffSlugs
   readonly property string upkeepState: forks.upkeep ? forks.upkeep.state : ""
   function slugsOf(rows, before) {
     var slugs = rows.map(function(row) { return row.slug })
@@ -943,7 +950,11 @@ Panel {
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      onTextKey: function(text) { if (text === "r" || text === "R") forks.refresh(true) }
+      onTextKey: function(text) {
+        if (text !== "r" && text !== "R") return
+        if (!view.flipped && view.onUnsaved) unsaved.refresh()
+        else forks.refresh(true)
+      }
 
       Flipable {
         id: card
@@ -976,21 +987,37 @@ Panel {
             PanelHero {
               width: parent.width
               title: "Omaintain"
-              meta: view.front === "upkeep" ? Model.upkeepSummary(root.upkeepState, forks.upkeepRepos) : Model.summary(forks.status, forks.forks)
+              meta: view.onUnsaved ? unsavedWork.summary : view.front === "upkeep"
+                ? Model.upkeepSummary(root.upkeepState, forks.upkeepRepos) : Model.summary(forks.status, forks.forks)
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconComponent: Component {
                 Text {
                   textFormat: Text.PlainText
                   text: root.forkGlyph
-                  color: forks.badgeCount > 0 ? root.urgent : root.foreground
+                  color: !view.onUnsaved && forks.badgeCount > 0 ? root.urgent : root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.display
                   horizontalAlignment: Text.AlignHCenter
                   verticalAlignment: Text.AlignVCenter
                 }
               }
-              trailingControl: Component {
+              trailingControl: view.onUnsaved ? refreshControl : settingsControl
+
+              Component {
+                id: refreshControl
+                PanelActionButton {
+                  iconText: "󰑐"
+                  tooltipText: unsavedStrings.t("unsaved.refresh")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !unsaved.loading
+                  onClicked: unsaved.refresh()
+                }
+              }
+
+              Component {
+                id: settingsControl
                 PanelActionButton {
                   iconText: "󰒓"
                   tooltipText: "Settings"
@@ -1003,6 +1030,7 @@ Panel {
 
             // The machine that runs both forks and upkeep; it opens the machines.
             Button {
+              visible: !view.onUnsaved
               text: Model.runnerText(forks.runnerName, forks.unreachable, forks.unreachableSince, !forks.remote)
               foreground: forks.unreachable ? root.urgent : root.dim
               fontFamily: root.fontFamily
@@ -1016,7 +1044,8 @@ Panel {
               spacing: Style.space(8)
 
               Repeater {
-                model: [{ id: "forks", title: "Forks" }, { id: "upkeep", title: "Upkeep" }]
+                model: [{ id: "forks", title: "Forks" }, { id: "upkeep", title: "Upkeep" },
+                  { id: "unsaved", title: unsavedStrings.t("unsaved.tab") }]
 
                 Button {
                   required property var modelData
@@ -1029,12 +1058,24 @@ Panel {
               }
             }
 
+            UnsavedWork {
+              id: unsavedWork
+              visible: view.onUnsaved
+              width: parent.width
+              scan: unsaved
+              strings: unsavedStrings
+              foreground: root.foreground
+              dim: root.dim
+              urgent: root.urgent
+              fontFamily: root.fontFamily
+            }
+
             // The engine's words are shown as they come, never as rich text.
             Text {
               textFormat: Text.PlainText
               visible: text !== ""
               width: parent.width
-              text: forks.error || (forks.settingFailed ? forks.settingNote : "")
+              text: view.onUnsaved ? "" : forks.error || (forks.settingFailed ? forks.settingNote : "")
                 || (view.front === "upkeep" && forks.upkeepFailed ? forks.upkeepNote : "")
                 || (view.front === "upkeep" && forks.upkeepRepos.length > 0 ? forks.upkeepError : "")
               color: root.urgent
@@ -1043,11 +1084,14 @@ Panel {
               wrapMode: Text.WordWrap
             }
 
-            ReviewFeedback { width: parent.width }
+            ReviewFeedback {
+              width: parent.width
+              visible: !view.onUnsaved && text !== ""
+            }
 
             Text {
               textFormat: Text.PlainText
-              visible: forks.status !== "ok" && forks.message !== ""
+              visible: !view.onUnsaved && forks.status !== "ok" && forks.message !== ""
               width: parent.width
               text: forks.message
               color: forks.status === "error" ? root.urgent : root.foreground
@@ -1057,7 +1101,7 @@ Panel {
             }
 
             Button {
-              visible: forks.status === "logged-out"
+              visible: !view.onUnsaved && forks.status === "logged-out"
               text: "Sign in to GitHub"
               bordered: true
               foreground: root.foreground
@@ -1111,8 +1155,8 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              visible: view.front === "forks" ? (forks.forks.length === 0 || forks.status !== "ok")
-                : forks.upkeepRepos.length === 0
+              visible: !view.onUnsaved && (view.front === "forks" ? (forks.forks.length === 0 || forks.status !== "ok")
+                : forks.upkeepRepos.length === 0)
               width: parent.width
               text: view.front === "forks" ? Model.emptyText(forks.status, forks.loading)
                 : forks.upkeepError || (forks.upkeep === null ? "Reading your repos…"

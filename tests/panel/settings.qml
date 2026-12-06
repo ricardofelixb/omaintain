@@ -112,7 +112,7 @@ ShellRoot {
             || !objects().some(object => object.visible && String(object.text).startsWith("Offline · Last good: ")))
           failures.push("unsaved: missing refresh, plain work rows, count or per-machine status")
         if (tops("fork listing failed").length || tops("fork review note").length || tops("Sign in to GitHub").length
-            || objects().some(object => object.visible && object.tooltipText === "Settings"))
+            || tops("Runs here").length || objects().some(object => object.visible && object.tooltipText === "Settings"))
           failures.push("unsaved: fork status or controls leaked into the tab")
         view.showFront("forks")
         view.showFront("unsaved")
@@ -126,7 +126,15 @@ ShellRoot {
         phase = 2
       } else if (phase === 2 && tops(error).length === 1) {
         if (tops(work).length !== 1) failures.push("unsaved: refresh failure hid last good work")
-        finish()
+        const found = objects()
+        const keys = found.find(object => typeof object.textKey === "function")
+        const refresh = found.find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
+        if (keys) keys.textKey("r", 0)
+        if (!refresh || refresh.enabled) failures.push("unsaved: r did not start a scan")
+        phase = 3
+      } else if (phase === 3) {
+        const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
+        if (refresh && refresh.enabled && tops(error).length === 1) finish()
       }
     }
   }

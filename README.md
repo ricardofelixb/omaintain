@@ -610,6 +610,12 @@ omaintain instructions edit|reset|show --upkeep-review # the upkeep reviewer's i
 omaintain upkeep run [--repo owner/repo [--now]]       # a run now; --now starts that repo even when not due
 ```
 
+## Unsaved Work
+
+The **Unsaved Work** tab lists uncommitted files, unpushed commits and stale worktrees here and on discovered tailnet peers, regardless of the maintenance runner. It checks on the first visit and when you click Refresh or press `r`. If a machine is offline or its scan fails, the tab keeps its last successful report and shows when it was collected. Maintenance warnings are not part of this list.
+
+`omaintain unsaved fetch [--drift PATH]` prints the same report as JSON. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
+
 ## Development
 
 ```sh
