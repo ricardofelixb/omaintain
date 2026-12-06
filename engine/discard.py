@@ -54,17 +54,26 @@ def direct_oid(ref):
     return oid
 
 
-def installed_helper():
+def installed_helper() -> list[str]:
     try:
         helper = (Path.home() / ".pi/agent/scripts/git-drop-merged").resolve(strict=True)
         if not stat.S_ISREG(helper.stat().st_mode) or not os.access(helper, os.X_OK):
             raise ValueError
         with helper.open("rb") as source:
-            if ("# " + PROTOCOL).encode() not in source.read(256 * 1024).split(b"\n")[:-1]:
-                raise ValueError
+            before = os.fstat(source.fileno())
+            limit = 64 * 1024
+            script = source.read(limit + 1)
+            after = os.fstat(source.fileno())
+        lines = script.split(b"\n")
+        if (len(script) != before.st_size or len(script) > limit or b"\0" in script
+                or before.st_ctime_ns != after.st_ctime_ns or before.st_mtime_ns != after.st_mtime_ns
+                or lines[0] != b"#!/usr/bin/env bash" or ("# " + PROTOCOL).encode() not in lines[:-1]):
+            raise ValueError
+        # Execute exactly the bytes checked above, not a pathname that can be replaced.
+        # The helper uses $0 to find its maintenance module; -p ignores BASH_ENV.
+        return ["bash", "-p", "-c", script.decode("utf-8"), str(helper)]
     except (OSError, RuntimeError, ValueError):
         raise ValueError("The installed git-drop-merged helper does not support guarded discard") from None
-    return str(helper)
 
 
 def inspect(request):
@@ -82,7 +91,8 @@ def inspect(request):
     if ref == branch or not displayable(branch, 256) or branch.startswith("-") or branch == "HEAD":
         raise ValueError("Expected an exact local branch ref")
     path = Path(request["path"]).expanduser() if request["path"].startswith("~/") else Path(request["path"])
-    if not path.is_absolute() or not displayable(str(path), 1024) or path.resolve(strict=True) != path:
+    if (not path.is_absolute() or not displayable(str(path), 1024) or path.resolve(strict=True) != path
+            or (request["oid"] is not None and request["path"] != str(path))):
         raise ValueError("Expected the canonical main checkout path")
     os.chdir(path)
     if git("rev-parse", "--show-toplevel") != str(path):
@@ -137,7 +147,7 @@ def discard(request):
         raise ValueError("The branch, repository or machine does not match the preview")
     ref, oid = request["ref"], request["oid"]
     try:
-        done = run(helper, "--discard-guarded", ref, oid, timeout=55)
+        done = run(*helper, "--discard-guarded", ref, oid, timeout=55)
         if done.returncode:
             raise ValueError(done.stderr.strip()[:1500] or f"Guarded discard failed (exit {done.returncode})")
         info = json.loads(done.stdout)

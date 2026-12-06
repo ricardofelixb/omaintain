@@ -12,12 +12,14 @@ CLI = Path(__file__).resolve().parents[1] / "omaintain"
 PROTOCOL = "git-drop-merged/discard-guarded/v1"
 MARKER = "# " + PROTOCOL
 RECOVERY = "refs/git-drop-merged/recovery/" + "1" * 32
-HELPER = '''#!/usr/bin/env python3
+HELPER = '''#!/usr/bin/env bash
 __MARKER__
+exec python3 -I -B - "$0" "$@" <<'PY'
 import json, os, shlex, subprocess, sys
 from pathlib import Path
 
 home = Path.home()
+assert Path(sys.argv.pop(1)).resolve() == home / 'bin/helper'
 mode = (home / 'mode').read_text() if (home / 'mode').exists() else ''
 (home / 'helper.calls').write_text(json.dumps([os.getcwd(), os.environ.get('ITEM_HOST'), *sys.argv[1:]]))
 assert len(sys.argv) == 4 and sys.argv[1] == '--discard-guarded'
@@ -35,6 +37,7 @@ if mode in receipt:
 print(json.dumps(receipt))
 if mode == 'nonzero':
     sys.exit('guarded discard: partial failure <job>')
+PY
 '''.replace('__MARKER__', MARKER).replace('__RECOVERY__', RECOVERY).replace('__PROTOCOL__', PROTOCOL)
 
 
@@ -66,7 +69,7 @@ class Discard(unittest.TestCase):
         (self.repo / "untracked").write_text("keep")
         self.installed = self.home / ".pi/agent/scripts/git-drop-merged"
         self.installed.parent.mkdir(parents=True)
-        self.helper = self.tool("helper", HELPER, python=True)
+        self.helper = self.tool("helper", HELPER, literal=True)
         self.installed.symlink_to(self.helper)
         self.tailnet()
         self.tool("tailscale", 'if [ "${ITEM_HOST:-}" = peer ]; then cat "$HOME/peer"; else cat "$HOME/tailnet"; fi')
@@ -78,9 +81,9 @@ export ITEM_HOST=peer
 exec /bin/sh -c "$7"
 ''')
 
-    def tool(self, name, script, python=False):
+    def tool(self, name, script, literal=False):
         path = self.bin / name
-        path.write_text(script if python else "#!/bin/sh\n" + script + "\n")
+        path.write_text(script if literal else "#!/bin/sh\n" + script + "\n")
         path.chmod(0o700)
         return path
 
