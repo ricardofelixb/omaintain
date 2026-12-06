@@ -53,14 +53,8 @@ def plural(number, word):
 
 
 def items_from(report):
-    """Use the legacy row shape on disk, including full warning text and the repo/worktree locations."""
+    """Use the legacy work row shape, with the repo/worktree locations."""
     items = []
-    for problem in rows(report.get("needs_you")):
-        if message := text(problem.get("message")):
-            job = text(problem.get("job"))
-            items.append({"kind": "needs_you", "repo": f"{job} maintenance" if job else "maintenance",
-                          "repo_path": ORCHESTRATOR, "path": ORCHESTRATOR, "job": job,
-                          "since": text(problem.get("since")), "text": message})
     for repo in rows(report["repos"]):
         if not (path := text(repo.get("path"))):
             continue
@@ -95,7 +89,11 @@ def load_cache(path, legacy):
         data = json.loads(raw)
     except (OSError, ValueError):
         return {}
-    return {name: entry for name, entry in data.items() if isinstance(entry, dict)} if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    # Older caches mixed maintenance warnings into the work list. Drop those before reporting or saving it.
+    return {name: {**entry, "items": [row for row in rows(entry.get("items")) if row.get("kind") != "needs_you"]}
+            for name, entry in data.items() if isinstance(entry, dict)}
 
 
 def save_cache(path, cache):
@@ -110,10 +108,8 @@ def save_cache(path, cache):
 
 
 def machine_view(name, local, target, status, entry):
-    items = rows(entry.get("items"))
     return {"name": name, "local": local, "ssh": target, "status": status, "seen_at": entry.get("seen_at"),
-            "items": [item for item in items if item.get("kind") != "needs_you"],
-            "maintenance": [item for item in items if item.get("kind") == "needs_you"]}
+            "items": entry.get("items", [])}
 
 
 def fetch(drift):
