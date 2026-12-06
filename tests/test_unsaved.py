@@ -168,15 +168,23 @@ python3 -c 'import json, os, sys; print(json.dumps([os.getcwd(), *sys.argv[1:]])
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("nonexistent", done.stderr)
 
-    def test_ask_catalog_uses_the_item_host_and_keeps_maintenance_models(self):
+    def test_ask_uses_the_peer_login_path_without_changing_maintenance_models(self):
         self.ask_tools()
         tool = '''
-[ "$*" = 'debug models' ] || exit 10
+if [ "$*" != 'debug models' ]; then exec harness-log "$@"; fi
 printf '%s\\n' '{"models":[{"slug":"'"${ITEM_HOST:-local}"'","supported_reasoning_levels":[{"effort":"high"}]}]}'
 '''
         self.tool("codex", tool)
+        self.tool("peer-shell", '''
+[ "$1" = -lc ] || exit 2
+export PATH="$HOME/bin:/usr/bin:/bin"
+echo 'login banner, not a path or model'
+exec /bin/sh -c "$2"
+''')
         ssh = self.bin / "ssh"
-        ssh.write_text(ssh.read_text().replace('exec /bin/sh', 'export ITEM_HOST=away\nexec /bin/sh'))
+        ssh.write_text(ssh.read_text().replace('exec /bin/sh', '''
+export ITEM_HOST=away SHELL="$HOME/bin/peer-shell" PATH="$HOME/no-tools"
+exec /bin/sh'''))
         done = self.ask_cli("harnesses", "--machine=away")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("codex", [p["id"] for p in json.loads(done.stdout)])
@@ -192,6 +200,11 @@ printf '%s\\n' '{"models":[{"slug":"'"${ITEM_HOST:-local}"'","supported_reasonin
         rejected = self.ask("codex", "--machine=away", model="away", effort="low")
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("Unsupported effort", rejected.stderr)
+        launched = self.ask("codex", "--machine=away", model="away", effort="high")
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        path, *args, _ = json.loads(launched.stdout)
+        self.assertEqual(path, str(self.path))
+        self.assertEqual(args[-4:], ["-m", "away", "-c", 'model_reasoning_effort="high"'])
 
     def test_maintenance_noise_is_not_unsaved_work(self):
         when = "2026-11-20T10:00:00Z"
