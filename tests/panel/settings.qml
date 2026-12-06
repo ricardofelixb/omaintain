@@ -177,6 +177,27 @@ ShellRoot {
       return controls().filter(object => object.text === label && typeof object.clicked === "function")[index]
     }
     function tooltip(label) { return objects().find(object => object.visible && object.tooltipText === label) }
+    function keys() { return objects().find(object => typeof object.moveRequested === "function") }
+    function inViewport(text) {
+      tops(text)
+      const item = controls().find(object => object.text === text)
+      if (!item) return false
+      const y = item.mapToItem(card.front, 0, 0).y
+      return y >= -1 && y + item.height <= card.front.height + 1
+    }
+    function openLastDisclosure() {
+      tops("cached-worktree")
+      const buttons = controls().filter(object => object.iconText === "󰅀" && object.focusable)
+      const last = buttons[buttons.length - 1]
+      card.front.contentY = 0
+      keys().forceActiveFocus()
+      keys().moveRequested(0, -1)
+      if (!last?.focus || card.front.contentY <= 0) {
+        failures.push("unsaved: Up did not focus and scroll to the last disclosure")
+        return
+      }
+      last.clicked()
+    }
     function picker(value) {
       const side = view.flipped ? card.back : card.front
       return objects().find(object => object.visible && onSide(object, side) && typeof object.changed === "function"
@@ -187,15 +208,15 @@ ShellRoot {
       if (tops(longPath).length || tops(description).length || tops("1 uncommitted file on topic").length)
         failures.push("unsaved: full paths and details should be hidden by default")
       const chevrons = controls().filter(object => object.iconText === "󰅀" && object.focusable)
-      const keys = objects().find(object => typeof object.moveRequested === "function")
-      if (chevrons.length !== 5 || !keys) {
+      const keyCatcher = keys()
+      if (chevrons.length !== 5 || !keyCatcher) {
         failures.push("unsaved: each row needs a focusable disclosure")
         return
       }
-      keys.moveRequested(0, 1)
+      keyCatcher.moveRequested(0, 1)
       if (!chevrons[0].focus) failures.push("unsaved: Down did not focus the first disclosure")
-      keys.moveRequested(0, 1)
-      keys.moveRequested(0, 1)
+      keyCatcher.moveRequested(0, 1)
+      keyCatcher.moveRequested(0, 1)
       if (!chevrons[2].focus) failures.push("unsaved: Down did not move between machine groups")
       chevrons[2].clicked()
       const path = controls().find(object => object.text === longPath)
@@ -416,6 +437,39 @@ ShellRoot {
           failures.push("ask settings: reopening did not show the other service's saved choice")
         tooltip("Back to Unsaved Work").clicked()
         card.front.enabled = true
+        openLastDisclosure()
+        phase = 23
+      } else if (phase === 23) {
+        if (!inViewport("worktree archived: idle, idle 6 days") || !inViewport("/work/archive"))
+          failures.push("unsaved: last row opened but its description or path was clipped")
+        compactReport = scan.report
+        const machines = compactReport.machines.slice()
+        const last = machines[machines.length - 1]
+        const item = Object.assign({}, last.items[0], {text: "Another detail line\n".repeat(80)})
+        machines[machines.length - 1] = Object.assign({}, last, {items: [item]})
+        scan.report = Object.assign({}, compactReport, {machines})
+        phase = 24
+      } else if (phase === 24) {
+        openLastDisclosure()
+        phase = 25
+      } else if (phase === 25) {
+        if (!inViewport("cached-worktree") || inViewport("/work/archive"))
+          failures.push("unsaved: oversized details did not open at the start of the row")
+        const start = card.front.contentY
+        let previous = start
+        for (let i = 0; i < 30 && !inViewport("/work/archive"); i++) {
+          keys().moveRequested(0, 1)
+          const next = card.front.contentY
+          if (next <= previous || next - previous >= card.front.height) break
+          previous = next
+        }
+        if (!inViewport("/work/archive") || previous === start)
+          failures.push("unsaved: Down could not scroll through the oversized details to the path")
+        const end = card.front.contentY
+        keys().moveRequested(0, -1)
+        if (card.front.contentY >= end || !tooltip("Hide details")?.focus)
+          failures.push("unsaved: Up did not scroll back within the open row")
+        scan.report = compactReport
         phase = 1
       }
     }
