@@ -338,6 +338,34 @@ exec /bin/sh'''))
         self.assertEqual(json.loads(self.cache.read_text())["asleep"]["items"], [work])
         self.assertEqual(before, (self.legacy.read_bytes(), self.legacy.stat().st_mode, self.legacy.stat().st_mtime_ns))
 
+    def test_mobile_peers_are_reported_without_ssh_and_keep_cached_work(self):
+        seen_at = "2026-11-20T10:00:00Z"
+        work = {"kind": "worktree", "path": "/work/scratch", "text": "a worktree"}
+        self.cache.parent.mkdir(parents=True)
+        self.cache.write_text(json.dumps({"phone": {"seen_at": seen_at, "items": [work]}}))
+        tailnet = self.home / "tailnet"
+        status = json.loads(tailnet.read_text())
+        status["Peer"].update({
+            "three": {"DNSName": "phone.test.", "Online": True, "OS": "android"},
+            "four": {"DNSName": "tablet.test.", "Online": False, "OS": "iOS"},
+            "five": {"DNSName": "mac.test.", "Online": True, "OS": "macOS"},
+        })
+        tailnet.write_text(json.dumps(status))
+        self.peer_report({"repos": [{"path": "/work/project", "uncommitted": 1}]})
+
+        report, machines = self.scan()
+        calls = (self.home / "ssh.calls").read_text().splitlines()
+        self.assertCountEqual([call.split()[5] for call in calls], ["peer-alias", "mac"])
+        self.assertEqual(machines["phone"]["status"], "unsupported")
+        self.assertEqual(machines["phone"]["seen_at"], seen_at)
+        self.assertEqual(machines["phone"]["items"], [work])
+        self.assertEqual(machines["tablet"]["status"], "unsupported")
+        self.assertIsNone(machines["tablet"]["seen_at"])
+        self.assertEqual(machines["mac"]["status"], "failed")
+        self.assertEqual(machines["away"]["status"], "ok")
+        self.assertEqual(report["total"], 2)
+        self.assertEqual(json.loads(self.cache.read_text())["phone"]["items"], [work])
+
     def test_runner_is_not_consulted_and_raw_peers_use_ssh_config(self):
         self.peer_report({"repos": [{"path": "/work/project", "unpushed": [{"branch": "topic", "commits": 2}],
                                      "stale_worktrees": [{"path": "/work/scratch", "idle_days": 6}]}]})
