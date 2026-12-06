@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from . import agents, discard
+from . import agents, config, discard
 from .tailnet import node_name, resolve_ssh, self_name, shell_path, ssh_aliases, tailnet_peers, tailscale_status
 
 ORCHESTRATOR = "~/Projects/orchestrator"
@@ -256,8 +256,16 @@ def discard_command(args):
     return int("error" in result)
 
 
+def supported_harnesses():
+    return [p for p in agents.PRESETS if p.interactive]
+
+
+def describe_harnesses(presets):
+    return [{"id": p.id, "name": p.name} for p in presets]
+
+
 def interactive_harnesses(target):
-    supported = [p for p in agents.PRESETS if p.interactive]
+    supported = supported_harnesses()
     # These words come only from the preset table, never the report or a user-supplied command.
     script = 'for binary do command -v "$binary" >/dev/null && printf "%s\\n" "$binary"; done; exit 0'
     done = subprocess.run(on_item_host(target, ["/bin/sh", "-c", script, "ask", *(p.binary for p in supported)]),
@@ -266,7 +274,49 @@ def interactive_harnesses(target):
     if done.returncode:
         raise agents.Error(done.stderr.strip() or "Could not check the item's machine for harnesses")
     found = set(done.stdout.splitlines())
-    return [{"id": p.id, "name": p.name} for p in supported if p.binary in found]
+    return [p for p in supported if p.binary in found]
+
+
+def require_interactive(preset_id):
+    preset = agents.preset(preset_id)
+    if not preset or not preset.interactive:
+        raise agents.Error("Choose a supported interactive harness")
+    return preset
+
+
+def ask_preference(*, update=None):
+    path = Path(config.config_dir()) / "ask.json"
+    if update is not None:
+        preset, model, effort = update
+        if preset:
+            require_interactive(preset)
+        elif model or effort:
+            raise agents.Error("Choose a harness before setting a model or effort")
+        if model:
+            check_model_name(model)
+        if effort and not re.fullmatch(r"[a-z][a-z0-9-]*", effort):
+            raise agents.Error("Invalid effort level")
+        choice = dict(preset=preset, model=model, effort=effort) if preset else {}
+        with config.locked("ask.lock"):
+            agents.write_private(str(path), json.dumps(choice) + "\n")
+        return choice
+    try:
+        choice = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except ValueError as failure:
+        raise agents.Error(f"Invalid Ask preference in {path}") from failure
+    fields = {"preset", "model", "effort"}
+    if choice == {} or (isinstance(choice, dict) and choice.keys() == fields
+                        and all(isinstance(value, str) for value in choice.values()) and choice["preset"]):
+        return choice
+    raise agents.Error(f"Invalid Ask preference in {path}")
+
+
+def check_model_name(model):
+    problem = agents.model_problem(model)
+    if problem or model.lstrip().startswith("-"):
+        raise agents.Error(problem or "the model name cannot start with '-'")
 
 
 def ask_catalog(target, preset):
@@ -278,9 +328,7 @@ def ask_catalog(target, preset):
 def interactive_args(target, preset, model, effort, kind, detail):
     args = [preset.binary, *preset.interactive]
     if model:
-        problem = agents.model_problem(model)
-        if problem or model.lstrip().startswith("-"):
-            raise agents.Error(problem or "the model name cannot start with '-'")
+        check_model_name(model)
         args += [preset.model_flag, model]
     if effort:
         listed = ask_catalog(target, preset)["models"] if model and agents.gives_levels(preset) else None
@@ -323,21 +371,43 @@ def open_terminal(command, *, return_on_start):
 
 def ask_command(args):
     try:
+        if args.action == "preference":
+            if args.preset is None and (args.model or args.effort):
+                raise agents.Error("Specify --preset when saving a model or effort")
+            update = None if args.preset is None else (args.preset, args.model, args.effort)
+            print(json.dumps({"chosen": ask_preference(update=update),
+                              "harnesses": describe_harnesses(supported_harnesses())}))
+            return 0
         target = item_target(args.machine)
         if args.action == "harnesses":
-            print(json.dumps(interactive_harnesses(target)))
+            print(json.dumps(describe_harnesses(interactive_harnesses(target))))
             return 0
-        preset = agents.preset(args.preset)
-        if not preset or not preset.interactive:
-            raise agents.Error("Choose a supported interactive harness")
         if args.action == "models":
-            print(json.dumps(ask_catalog(target, preset)))
+            print(json.dumps(ask_catalog(target, require_interactive(args.preset))))
             return 0
         if not args.path.startswith(("/", "~/")) or "\0" in args.path:
             raise agents.Error("Ask needs an absolute checkout path or a path starting with ~/")
-        harness = interactive_args(target, preset, args.model, args.effort, args.kind, args.detail)
+        model, effort = args.model, args.effort
+        if args.preset is not None:
+            preset = require_interactive(args.preset)
+        else:
+            if model or effort:
+                raise agents.Error("Specify --preset when passing --model or --effort")
+            choice = ask_preference()
+            installed = interactive_harnesses(target)
+            host = args.machine or "this machine"
+            if choice:
+                preset = require_interactive(choice["preset"])
+                if preset not in installed:
+                    raise agents.Error(f"{preset.name} is not installed on {host} (not on PATH)")
+                model, effort = choice["model"], choice["effort"]
+            elif installed:
+                preset = installed[0]
+            else:
+                raise agents.Error(f"No supported interactive harness is installed on {host}")
+        harness = interactive_args(target, preset, model, effort, args.kind, args.detail)
         command = on_item_host(target, ["/bin/sh", "-c", IN_CHECKOUT, "ask", args.path, *harness], tty=True)
         return open_terminal(command, return_on_start=args.return_on_start)
-    except (agents.Error, OSError, subprocess.SubprocessError, ValueError) as failure:
+    except (agents.Error, config.LockError, OSError, subprocess.SubprocessError, ValueError) as failure:
         print(f"Ask: {failure}", file=sys.stderr)
         return 1

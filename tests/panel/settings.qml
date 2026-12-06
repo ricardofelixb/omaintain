@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "Model.js" as Model
 
 // Exercise the panel beside Omarchy's shell modules. The panel is never opened, so no window maps.
 // This prints "settings: ok" or what went wrong.
@@ -31,15 +32,25 @@ ShellRoot {
       .map(function(item) { return Math.round(item.mapToItem(null, 0, 0).y) })
   }
 
+  readonly property var card: objects().find(object => object.front?.contentItem && object.back?.contentItem)
+  function onSide(item, side) {
+    for (let parent = item; parent; parent = parent.parent)
+      if (parent === side) return true
+    return false
+  }
+
   function expectGeometry() {
     const status = forks.status, error = forks.error, review = forks.reviewActionNote
     forks.status = "ok"
     forks.error = forks.reviewActionNote = ""
-    const card = objects().find(object => object.front?.contentItem && object.back?.contentItem)
-    function point(text, side) {
+    function point(text, side, listStart = false) {
       tops(text)  // settle positioners first
-      const item = objects().find(object => object.visible && object.text === text)
+      let item = objects().find(object => object.visible && object.text === text && onSide(object, side))
       if (!item || !side) return null
+      if (listStart) {
+        // Titles can be centered next to a toggle. Compare the enclosing list/first row instead.
+        while (item.parent && item.parent.parent !== side.contentItem) item = item.parent
+      }
       const p = item.mapToItem(side.contentItem, 0, 0)
       return [Math.round(p.x), Math.round(p.y)]
     }
@@ -50,12 +61,15 @@ ShellRoot {
     const tabs = ["forks", "upkeep", "unsaved"]
     const front = tabs.map((tab, index) => {
       view.showFront(tab)
-      const first = point(["app", "project", "<b>asleep</b>"][index], card?.front)
-      return [point("Omaintain", card?.front), point("Forks", card?.front), first]
+      const first = point(["app", "project", "<b>asleep</b>"][index], card?.front, true)
+      const caption = index === 2 ? "Refresh Unsaved Work"
+        : Model.runnerText(forks.runnerName, forks.unreachable, forks.unreachableSince, !forks.remote)
+      return [point("Omaintain", card?.front), point("Forks", card?.front), first, point(caption, card?.front)]
     })
     same("front title", front.map(entry => entry[0]))
     same("front tabs", front.map(entry => entry[1]))
     same("front list start", front.map(entry => entry[2]))
+    same("front caption action", front.map(entry => entry[3]))
     view.show()
     const settings = tabs.map((tab, index) => {
       view.showTab(tab)
@@ -130,7 +144,9 @@ ShellRoot {
     Qt.quit()
   }
 
-  FileView { id: calls; path: Quickshell.env("PANEL_TEST_CALLS") }
+  FileView { id: calls; path: Quickshell.env("PANEL_TEST_CALLS"); blockAllReads: true }
+  Component { id: preferenceFactory; UnsavedService {} }
+  Item { id: recreationHost }
 
   Timer {
     id: unsavedCheck
@@ -139,6 +155,7 @@ ShellRoot {
     property int ticks: 0
     property int phase: 0
     property string maintenanceSettings: ""
+    property UnsavedService recreated: null
     readonly property string oid: "1111111111111111111111111111111111111111"
     function dialog() { return objects().find(object => object.confirmText === "Discard branch" && object.visible) }
     function controls() {
@@ -155,8 +172,11 @@ ShellRoot {
       return controls().filter(object => object.text === label && typeof object.clicked === "function")[index]
     }
     function tooltip(label) { return objects().find(object => object.visible && object.tooltipText === label) }
-    function picker(value) { return objects().find(object => object.visible && typeof object.changed === "function"
-      && Array.isArray(object.options) && object.options.some(option => (option.value || option) === value)) }
+    function picker(value) {
+      const side = view.flipped ? card.back : card.front
+      return objects().find(object => object.visible && onSide(object, side) && typeof object.changed === "function"
+        && Array.isArray(object.options) && object.options.some(option => (option.value ?? option) === value))
+    }
     onTriggered: {
       const error = "Could not refresh Unsaved Work."
       const work = "1 uncommitted file on topic"
@@ -173,6 +193,7 @@ ShellRoot {
         if (tops("fork listing failed").length || tops("fork review note").length || tops("Sign in to GitHub").length
             || tops("Runs here").length)
           failures.push("unsaved: fork status or controls leaked into the tab")
+        maintenanceSettings = changes()
         expectGeometry()
         const gear = tooltip("Settings")
         if (!gear || !gear.enabled) {
@@ -181,11 +202,13 @@ ShellRoot {
           return
         }
         gear.clicked()
-        if (!view.flipped || view.tab !== "unsaved" || tops("Ask").length !== 1)
+        if (!view.flipped || view.tab !== "unsaved" || !objects().some(object => object.visible
+            && object.text === "Ask" && onSide(object, card.back)))
           failures.push("unsaved: settings gear did not open the Unsaved Work settings")
+        // The unmapped Flipable has no render loop to enable the rotated face.
+        card.back.enabled = true
         phase = 15
       } else if (phase === 1) {
-        maintenanceSettings = changes()
         const ask = button("Ask")
         if (!ask || !ask.enabled) { failures.push("unsaved: no Ask action on the item"); finish(); return }
         ask.clicked()
@@ -286,8 +309,10 @@ ShellRoot {
         picker("low").changed("low")
         phase = 18
       } else if (phase === 18 && picker("low")?.value === "low" && picker("low").enabled) {
-        view.showTab("forks")
-        view.showTab("unsaved")
+        const tabs = picker("unsaved")
+        tabs.changed("forks")
+        if (view.tab !== "forks") failures.push("settings tabs: could not switch to Forks")
+        tabs.changed("unsaved")
         if (picker("codex")?.value !== "codex" || picker("local-model")?.value !== "local-model" || picker("low")?.value !== "low")
           failures.push("ask settings: choices lost after changing tabs")
         const back = tooltip("Back to Unsaved Work")
@@ -295,6 +320,15 @@ ShellRoot {
         if (!back || view.flipped) { failures.push("unsaved: missing standard back navigation"); finish(); return }
         view.showFront("forks")
         view.showFront("unsaved")
+        recreated = preferenceFactory.createObject(recreationHost)
+        recreated.loadPreference()
+        phase = 19
+      } else if (phase === 19 && !recreated.asking) {
+        if (recreated.preset !== "codex" || recreated.model !== "local-model" || recreated.effort !== "low")
+          failures.push("ask settings: saved choice was missing from the recreated service")
+        recreated.destroy()
+        recreated = null
+        card.front.enabled = true
         phase = 1
       }
     }

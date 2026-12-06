@@ -53,7 +53,6 @@ case "$*" in
     if grep -qx 'discard succeeded' "$PANEL_TEST_CALLS"; then extra=''; total=2; fi
     echo '{"fetched_at":"2026-11-21T10:00:00Z","total":'"$total"',"machines":[{"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[]},{"name":"away","ssh":"not-the-machine-name","local":false,"status":"ok","items":[{"kind":"uncommitted","repo":"<b>project</b>","text":"1 uncommitted file on topic","path":"/work/project"}'"$extra"']},{"name":"other","ssh":"another-alias","status":"ok","items":[{"kind":"worktree","repo":"extra","text":"A dirty worktree","path":"/work/extra"}]},{"name":"broken","status":"failed","items":[]}]}'
     ;;
-  'unsaved harnesses --machine=away') echo '[{"id":"codex","name":"Codex"},{"id":"pi","name":"pi"}]' ;; # RED fixture on the base
   'unsaved preference'|'unsaved preference --preset=codex'*)
     preference="$PANEL_TEST_CALLS.preference"
     if [[ $# -gt 2 ]]; then

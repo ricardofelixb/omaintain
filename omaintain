@@ -107,11 +107,15 @@ def parser() -> argparse.ArgumentParser:
     scans = scan.add_subparsers(dest="action", required=True)
     fetch = scans.add_parser("fetch", allow_abbrev=False)
     fetch.add_argument("--drift", default=unsaved.DRIFT, metavar="PATH", help="the drift.py to read on each machine")
+    preference = scans.add_parser("preference", allow_abbrev=False, help="read or save this panel's Ask preference")
+    preference.add_argument("--preset", help="interactive harness; pass an empty value for automatic selection")
+    preference.add_argument("--model", default="")
+    preference.add_argument("--effort", default="")
     for action in ("harnesses", "models", "ask"):
         work = scans.add_parser(action, allow_abbrev=False)
         work.add_argument("--machine", help="the item's tailnet machine name; omit for this machine")
         if action != "harnesses":
-            work.add_argument("--preset", required=True)
+            work.add_argument("--preset", required=action == "models")
         if action == "ask":
             work.add_argument("--path", required=True)
             work.add_argument("--kind", required=True, choices=("uncommitted", "unpushed", "worktree"))
