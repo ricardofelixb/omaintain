@@ -1,10 +1,12 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Commons
+import qs.Ui
 
 Column {
   id: root
   required property UnsavedService scan
+  required property Component askPicker
   required property Translations strings
   required property color foreground
   required property color dim
@@ -96,6 +98,26 @@ Column {
             text: work.modelData.path || ""
             color: root.dim
             font.pixelSize: Style.font.caption
+          }
+
+          Button {
+            x: Style.space(10)
+            visible: !picker.active && machine.modelData.status === "ok" && !!work.modelData.path
+            enabled: root.scan.canAsk(machine.modelData, work.modelData)
+            text: root.strings.t("unsaved.ask")
+            focusable: true
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            onClicked: root.scan.openAsk(work, machine.modelData, work.modelData)
+          }
+
+          Loader {
+            id: picker
+            x: Style.space(10)
+            width: work.width - x
+            active: root.scan.askRow === work
+            sourceComponent: root.askPicker
           }
         }
       }

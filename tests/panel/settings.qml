@@ -99,7 +99,14 @@ ShellRoot {
     property int ticks: 0
     property int phase: 0
     property string maintenanceSettings: ""
-    function controls() { return objects().filter(object => object.visible) }
+    function controls() {
+      return objects().filter(object => {
+        if (!object.visible) return false
+        for (let parent = object.parent; parent; parent = parent.parent)
+          if (parent instanceof UnsavedWork) return true
+        return false
+      })
+    }
     function changes() { return JSON.stringify([forks.agent, forks.review, forks.upkeepAgent, forks.upkeepReview, forks.listings]) }
     function button(label) { return controls().find(object => object.text === label && typeof object.clicked === "function") }
     function picker(value) { return controls().find(object => typeof object.changed === "function"
@@ -131,7 +138,8 @@ ShellRoot {
         phase = 2
       } else if (phase === 2 && picker("codex")) {
         const harness = picker("codex")
-        if (!picker("pi") || harness.value === "pi" || picker("custom") || button("Open terminal").enabled)
+        const launch = button("Open terminal")
+        if (!picker("pi") || harness.value !== "Choose a harness" || picker("custom") || !launch || launch.enabled)
           failures.push("ask: requires an explicit interactive choice, without custom commands")
         harness.changed("codex")
         phase = 3

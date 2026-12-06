@@ -532,12 +532,16 @@ Panel {
     property var owner: null
     property bool forReview: false
     property bool forUpkeep: false
+    property UnsavedService selection: null
+    property string placeholder: ""
     property bool customPicked: false
     onForUpkeepChanged: customPicked = false
     readonly property var agent: !service ? null : forUpkeep ? service.upkeepAgent : service.agent
     readonly property var review: !service ? null : forUpkeep ? service.upkeepReview : service.review
-    readonly property var choices: !service ? [] : forReview ? Model.reviewChoices(review, agent) : Model.agentChoices(agent)
+    readonly property var choices: selection ? selection.choices
+      : !service ? [] : forReview ? Model.reviewChoices(review, agent) : Model.agentChoices(agent)
     readonly property string current: {
+      if (selection) return selection.preset || placeholder
       for (var i = 0; i < choices.length; i++)
         if (choices[i].current) return choices[i].custom ? "custom" : choices[i].id
       return ""
@@ -554,8 +558,9 @@ Panel {
         return { value: choice.custom ? "custom" : choice.id, label: choice.title }
       })
       onChanged: function(value) {
-        harness.customPicked = value === "custom"
-        if (value !== "custom" && value !== harness.current) {
+        harness.customPicked = !harness.selection && value === "custom"
+        if (harness.selection) harness.selection.pickPreset(value)
+        else if (value !== "custom" && value !== harness.current) {
           if (harness.forReview) harness.service.setReviewer(value, harness.forUpkeep)
           else harness.service.setAgent(value, harness.forUpkeep)
         }
@@ -599,10 +604,12 @@ Panel {
     property var owner: null
     property bool forReview: false
     property bool forUpkeep: false  // upkeep's role, saved through `upkeep agent|review`
-    readonly property var role: !tuning.service ? null : forUpkeep
+    property UnsavedService selection: null
+    readonly property var role: selection ? selection.role : !tuning.service ? null : forUpkeep
       ? Model.tuningOf(tuning.service.upkeepAgent, tuning.service.upkeepReview, forReview)
       : Model.tuningOf(tuning.service.agent, tuning.service.review, forReview)
-    readonly property var held: role && role.preset !== "" ? tuning.service.listings[role.preset] : undefined
+    readonly property var held: selection ? selection.held
+      : role && role.preset !== "" ? tuning.service.listings[role.preset] : undefined
     readonly property var listing: typeof held === "object" && held !== null ? held : null
     readonly property string model: role ? role.model : ""
     readonly property string effort: role ? role.effort : ""
@@ -612,7 +619,8 @@ Panel {
 
     function pick(flag, value, current) {
       if (value === (current || Model.DEFAULT)) return
-      tuning.service.setTuning(forReview, flag, value, forUpkeep)
+      if (selection) selection.pickTuning(flag, value)
+      else tuning.service.setTuning(forReview, flag, value, forUpkeep)
     }
 
     function fieldLabel(label, flag) {
@@ -711,6 +719,68 @@ Panel {
         font.family: tuning.owner.fontFamily
         font.pixelSize: Style.font.caption
         onEditingFinished: if (text.trim() !== tuning.effort) tuning.pick("--effort", text.trim() || Model.DEFAULT, tuning.effort)
+      }
+    }
+  }
+
+  Component {
+    id: askControls
+
+    ColumnLayout {
+      spacing: Style.space(6)
+
+      Harness {
+        Layout.fillWidth: true
+        owner: root
+        selection: unsaved
+        placeholder: unsavedStrings.t("unsaved.chooseHarness")
+        visible: unsaved.choices.length > 0
+        enabled: !unsaved.asking
+      }
+
+      Tuning {
+        Layout.fillWidth: true
+        owner: root
+        selection: unsaved
+        enabled: !unsaved.asking
+      }
+
+      Text {
+        Layout.fillWidth: true
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: unsaved.askFailed ? root.urgent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        visible: text !== ""
+        text: unsaved.askFailed ? unsaved.askError || unsavedStrings.t("unsaved.askFailed")
+          : unsaved.askAction === "harnesses" ? unsavedStrings.t("unsaved.checkingHarnesses")
+          : unsaved.choices.length === 0 ? unsavedStrings.t("unsaved.noHarnesses")
+          : unsaved.held && unsaved.held !== "listing" && !unsaved.held.listed ? unsavedStrings.t("unsaved.unlistedModels") : ""
+      }
+
+      RowLayout {
+        spacing: Style.space(8)
+
+        Button {
+          text: unsavedStrings.t("unsaved.openTerminal")
+          focusable: true
+          bordered: true
+          visible: unsaved.choices.length > 0
+          enabled: unsaved.preset !== "" && !unsaved.asking
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: unsaved.launchAsk()
+        }
+
+        Button {
+          text: unsavedStrings.t("unsaved.cancelAsk")
+          focusable: true
+          enabled: !unsaved.asking
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: unsaved.closeAsk()
+        }
       }
     }
   }
@@ -1011,7 +1081,7 @@ Panel {
                   tooltipText: unsavedStrings.t("unsaved.refresh")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  enabled: !unsaved.loading
+                  enabled: !unsaved.loading && !unsaved.asking
                   onClicked: unsaved.refresh()
                 }
               }
@@ -1063,6 +1133,7 @@ Panel {
               visible: view.onUnsaved
               width: parent.width
               scan: unsaved
+              askPicker: askControls
               strings: unsavedStrings
               foreground: root.foreground
               dim: root.dim
