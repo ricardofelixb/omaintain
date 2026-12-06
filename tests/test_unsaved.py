@@ -189,6 +189,9 @@ printf '%s\\n' '{"models":[{"slug":"'"${ITEM_HOST:-local}"'","supported_reasonin
                                      capture_output=True, text=True, timeout=10)
         self.assertEqual(maintenance.returncode, 0, maintenance.stderr)
         self.assertEqual(json.loads(local.stdout), json.loads(maintenance.stdout))
+        rejected = self.ask("codex", "--machine=away", model="away", effort="low")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("Unsupported effort", rejected.stderr)
 
     def test_maintenance_noise_is_not_unsaved_work(self):
         when = "2026-11-20T10:00:00Z"
