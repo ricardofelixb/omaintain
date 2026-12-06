@@ -51,7 +51,9 @@ case "$*" in
     extra=',{"kind":"unpushed","repo":"branches","text":"1 unpushed commit on topic","branch":"topic","path":"/work/<branch>"}'
     total=3
     if grep -qx 'discard succeeded' "$PANEL_TEST_CALLS"; then extra=''; total=2; fi
-    echo '{"fetched_at":"2026-11-21T10:00:00Z","total":'"$total"',"machines":[{"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[]},{"name":"away","ssh":"not-the-machine-name","local":false,"status":"ok","items":[{"kind":"uncommitted","repo":"<b>project</b>","text":"1 uncommitted file on topic","path":"/work/project"}'"$extra"']},{"name":"other","ssh":"another-alias","status":"ok","items":[{"kind":"worktree","repo":"extra","text":"A dirty worktree","path":"/work/extra"}]},{"name":"broken","status":"failed","items":[]}]}'
+    idle=''
+    for n in {1..12}; do idle+=',{"name":"idle-'"$n"'","status":"ok","items":[]}'; done
+    echo '{"fetched_at":"2026-11-21T10:00:00Z","total":'"$total"',"machines":[{"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[]}'"$idle"',{"name":"away","ssh":"not-the-machine-name","local":false,"status":"ok","items":[{"kind":"uncommitted","repo":"<b>project</b>","text":"1 uncommitted file on topic","path":"/work/project"}'"$extra"']},{"name":"other","ssh":"another-alias","status":"ok","items":[{"kind":"worktree","repo":"extra","text":"A dirty worktree","path":"/work/extra"}]},{"name":"broken","status":"failed","items":[]}]}'
     ;;
   'unsaved preference'|'unsaved preference --preset=codex'*)
     preference="$PANEL_TEST_CALLS.preference"

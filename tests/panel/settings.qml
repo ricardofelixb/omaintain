@@ -211,6 +211,8 @@ ShellRoot {
       } else if (phase === 1) {
         const ask = button("Ask")
         if (!ask || !ask.enabled) { failures.push("unsaved: no Ask action on the item"); finish(); return }
+        card.front.contentY = 160
+        if (card.front.contentY < 100) failures.push("ask: fixture did not scroll away from the error area")
         ask.clicked()
         phase = 2
       } else if (phase === 2) {
@@ -220,6 +222,7 @@ ShellRoot {
         if (tops("<b>terminal unavailable</b>").length !== 1) return
         const issue = controls().find(object => object.text === "<b>terminal unavailable</b>")
         if (issue.textFormat !== Text.PlainText) failures.push("ask: did not show launch failure as plain text")
+        if (Math.abs(card.front.contentY) > 1) failures.push("ask: launch error stayed above the viewport")
         button("Ask").clicked()
         phase = 3
       } else if (phase === 3 && action("Ask", 2)?.enabled) {
@@ -307,13 +310,16 @@ ShellRoot {
       } else if (phase === 17 && picker("low")?.enabled && picker("local-model").value === "local-model") {
         if (picker("high")) failures.push("ask settings: model's effort choices were not applied")
         picker("low").changed("low")
-        phase = 18
-      } else if (phase === 18 && picker("low")?.value === "low" && picker("low").enabled) {
         const tabs = picker("unsaved")
         tabs.changed("forks")
         if (view.tab !== "forks") failures.push("settings tabs: could not switch to Forks")
-        tabs.changed("unsaved")
-        if (picker("codex")?.value !== "codex" || picker("local-model")?.value !== "local-model" || picker("low")?.value !== "low")
+        tabs.changed("unsaved")  // reopen while the save is still in flight
+        phase = 18
+      } else if (phase === 18 && picker("low")?.value === "low" && picker("low").enabled) {
+        calls.reload()
+        if (!calls.text().includes("unsaved preference --preset=codex --model=local-model --effort=low\nunsaved preference\n"))
+          failures.push("ask settings: reopening during a save should reread only after it finishes")
+        if (picker("codex")?.value !== "codex" || picker("local-model")?.value !== "local-model")
           failures.push("ask settings: choices lost after changing tabs")
         const back = tooltip("Back to Unsaved Work")
         if (back) back.clicked()
@@ -326,8 +332,20 @@ ShellRoot {
       } else if (phase === 19 && !recreated.asking) {
         if (recreated.preset !== "codex" || recreated.model !== "local-model" || recreated.effort !== "low")
           failures.push("ask settings: saved choice was missing from the recreated service")
+        recreated.pickTuning("--model", "other-model")
+        phase = 20
+      } else if (phase === 20 && !recreated.asking) {
+        if (recreated.model !== "other-model") failures.push("ask settings: the other service did not save its choice")
         recreated.destroy()
         recreated = null
+        card.front.enabled = true
+        tooltip("Settings").clicked()
+        card.back.enabled = true
+        phase = 21
+      } else if (phase === 21 && picker("local-model")?.enabled) {
+        if (picker("local-model")?.value !== "other-model")
+          failures.push("ask settings: reopening did not show the other service's saved choice")
+        tooltip("Back to Unsaved Work").clicked()
         card.front.enabled = true
         phase = 1
       }
