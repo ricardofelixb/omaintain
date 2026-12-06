@@ -31,6 +31,46 @@ ShellRoot {
       .map(function(item) { return Math.round(item.mapToItem(null, 0, 0).y) })
   }
 
+  function expectGeometry() {
+    const status = forks.status, error = forks.error, review = forks.reviewActionNote
+    forks.status = "ok"
+    forks.error = forks.reviewActionNote = ""
+    const card = objects().find(object => object.front?.contentItem && object.back?.contentItem)
+    function point(text, side) {
+      tops(text)  // settle positioners first
+      const item = objects().find(object => object.visible && object.text === text)
+      if (!item || !side) return null
+      const p = item.mapToItem(side.contentItem, 0, 0)
+      return [Math.round(p.x), Math.round(p.y)]
+    }
+    function same(label, measurements) {
+      if (measurements.some(value => !value || JSON.stringify(value) !== JSON.stringify(measurements[0])))
+        failures.push(label + " geometry differs: " + JSON.stringify(measurements))
+    }
+    const tabs = ["forks", "upkeep", "unsaved"]
+    const front = tabs.map((tab, index) => {
+      view.showFront(tab)
+      const first = point(["app", "project", "<b>asleep</b>"][index], card?.front)
+      return [point("Omaintain", card?.front), point("Forks", card?.front), first]
+    })
+    same("front title", front.map(entry => entry[0]))
+    same("front tabs", front.map(entry => entry[1]))
+    same("front list start", front.map(entry => entry[2]))
+    view.show()
+    const settings = tabs.map((tab, index) => {
+      view.showTab(tab)
+      return [point("Settings", card?.back), point("Forks", card?.back),
+        point(index === 2 ? "Ask" : "Schedule", card?.back)]
+    })
+    same("settings title", settings.map(entry => entry[0]))
+    same("settings tabs", settings.map(entry => entry[1]))
+    same("settings first section", settings.map(entry => entry[2]))
+    view.flipped = false
+    forks.status = status
+    forks.error = error
+    forks.reviewActionNote = review
+  }
+
   // A refused save of the agent or the reviewer, on a tab, shows by that role's controls: under its header, above the next.
   function expectNote(tab, forReview) {
     const note = forReview ? "the reviewer's refusal" : "the agent's refusal"
@@ -111,7 +151,11 @@ ShellRoot {
     }
     function changes() { return JSON.stringify([forks.agent, forks.review, forks.upkeepAgent, forks.upkeepReview, forks.listings]) }
     function button(label) { return controls().find(object => object.text === label && typeof object.clicked === "function") }
-    function picker(value) { return controls().find(object => typeof object.changed === "function"
+    function action(label, index) {
+      return controls().filter(object => object.text === label && typeof object.clicked === "function")[index]
+    }
+    function tooltip(label) { return objects().find(object => object.visible && object.tooltipText === label) }
+    function picker(value) { return objects().find(object => object.visible && typeof object.changed === "function"
       && Array.isArray(object.options) && object.options.some(option => (option.value || option) === value)) }
     onTriggered: {
       const error = "Could not refresh Unsaved Work."
@@ -123,47 +167,49 @@ ShellRoot {
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         const repo = objects().find(object => object.text === "<b>project</b>" && object.visible)
         if (!refresh || !repo || repo.textFormat !== Text.PlainText || tops("<b>asleep</b>").length !== 1
-            || tops("2 UNSAVED ITEMS").length !== 1 || tops("Scan failed").length !== 1
+            || tops("3 UNSAVED ITEMS").length !== 1 || tops("Scan failed").length !== 1
             || !objects().some(object => object.visible && String(object.text).startsWith("Offline · Last good: ")))
           failures.push("unsaved: missing refresh, plain work rows, count or per-machine status")
         if (tops("fork listing failed").length || tops("fork review note").length || tops("Sign in to GitHub").length
-            || tops("Runs here").length || objects().some(object => object.visible && object.tooltipText === "Settings"))
+            || tops("Runs here").length)
           failures.push("unsaved: fork status or controls leaked into the tab")
-        view.showFront("forks")
-        view.showFront("unsaved")
-        phase = 1
+        expectGeometry()
+        const gear = tooltip("Settings")
+        if (!gear || !gear.enabled) {
+          failures.push("unsaved: needs the standard settings gear")
+          phase = 1
+          return
+        }
+        gear.clicked()
+        if (!view.flipped || view.tab !== "unsaved" || tops("Ask").length !== 1)
+          failures.push("unsaved: settings gear did not open the Unsaved Work settings")
+        phase = 15
       } else if (phase === 1) {
         maintenanceSettings = changes()
         const ask = button("Ask")
         if (!ask || !ask.enabled) { failures.push("unsaved: no Ask action on the item"); finish(); return }
         ask.clicked()
         phase = 2
-      } else if (phase === 2 && picker("codex")) {
-        const harness = picker("codex")
-        const launch = button("Open terminal")
-        if (!picker("pi") || harness.value !== "Choose a harness" || picker("custom") || !launch || launch.enabled)
-          failures.push("ask: requires an explicit interactive choice, without custom commands")
-        harness.changed("codex")
-        phase = 3
-      } else if (phase === 3 && picker("peer-model")) {
-        picker("peer-model").changed("peer-model")
-        const effort = picker("low")
-        const launch = button("Open terminal")
-        if (!effort || picker("high") || !launch || !launch.enabled) {
-          failures.push("ask: did not apply the peer model's own effort levels"); finish(); return
+      } else if (phase === 2) {
+        if (picker("codex") || button("Open terminal")) {
+          failures.push("ask: picker or second launch button leaked into the front list"); finish(); return
         }
-        effort.changed("low")
-        launch.clicked()
-        phase = 4
-      } else if (phase === 4 && tops("<b>terminal unavailable</b>").length === 1) {
+        if (tops("<b>terminal unavailable</b>").length !== 1) return
         const issue = controls().find(object => object.text === "<b>terminal unavailable</b>")
         if (issue.textFormat !== Text.PlainText) failures.push("ask: did not show launch failure as plain text")
-        button("Open terminal").clicked()
-        phase = 5
-      } else if (phase === 5) {
+        button("Ask").clicked()
+        phase = 3
+      } else if (phase === 3 && action("Ask", 2)?.enabled) {
+        action("Ask", 2).clicked()
+        phase = 4
+      } else if (phase === 4 && button("Ask")?.enabled) {
         calls.reload()
         const commands = calls.text()
-        if (!commands.includes("ask launched") || button("Open terminal")) return
+        const routes = commands.split("\n").filter(line => line.startsWith("unsaved ask "))
+        if (routes.length !== 3 || !routes[0].includes("--machine=away --path=/work/project") || routes[0] !== routes[1]
+            || !routes[2].includes("--machine=other --path=/work/extra") || /--(preset|model|effort)=/.test(routes.join(" "))
+            || (commands.match(/^ask launched$/gm) || []).length !== 2)
+          failures.push("ask: not one click per launch on the exact item hostname: " + JSON.stringify(routes))
         if (changes() !== maintenanceSettings || /^(set-agent|set-review|upkeep (agent|review)) /m.test(commands))
           failures.push("ask: changed Forks or Upkeep settings")
         if (tops(error).length || tops(work).length !== 1 || (commands.match(/^unsaved fetch$/gm) || []).length !== 1)
@@ -227,6 +273,29 @@ ShellRoot {
       } else if (phase === 14) {
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         if (refresh && refresh.enabled && tops(error).length === 1) finish()
+      } else if (phase === 15 && picker("codex")?.enabled) {
+        if (!picker("pi") || picker("custom") || picker("codex").value !== "")
+          failures.push("ask settings: should start at Auto with interactive harnesses only")
+        picker("codex").changed("codex")
+        phase = 16
+      } else if (phase === 16 && picker("local-model")?.enabled) {
+        picker("local-model").changed("local-model")
+        phase = 17
+      } else if (phase === 17 && picker("low")?.enabled && picker("local-model").value === "local-model") {
+        if (picker("high")) failures.push("ask settings: model's effort choices were not applied")
+        picker("low").changed("low")
+        phase = 18
+      } else if (phase === 18 && picker("low")?.value === "low" && picker("low").enabled) {
+        view.showTab("forks")
+        view.showTab("unsaved")
+        if (picker("codex")?.value !== "codex" || picker("local-model")?.value !== "local-model" || picker("low")?.value !== "low")
+          failures.push("ask settings: choices lost after changing tabs")
+        const back = tooltip("Back to Unsaved Work")
+        if (back) back.clicked()
+        if (!back || view.flipped) { failures.push("unsaved: missing standard back navigation"); finish(); return }
+        view.showFront("forks")
+        view.showFront("unsaved")
+        phase = 1
       }
     }
   }
@@ -247,6 +316,7 @@ ShellRoot {
       forks.configured = {version: 1, forks: {"owner/app": {enabled: true}}}
       forks.savedForks = [{slug: "owner/app", enabled: true}]
       forks.status = "ok"
+      forks.settings = {sync: true, merge: true, agent: true}
       forks.agent = agent
       forks.review = review
       const upkeepAgent = Object.assign({}, agent, {chosen: {custom: "my-upkeep", effort: "high"}, effort: "high"})
