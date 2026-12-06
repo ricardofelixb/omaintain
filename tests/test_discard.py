@@ -179,6 +179,30 @@ exec /bin/sh -c "$7"
         self.assertIn("helper", self.cli()[1]["error"])
         self.unused()
 
+    def test_confirm_does_not_execute_helper_replaced_during_inspection(self):
+        preview = self.preview()
+        self.tool("replacement", 'touch "$HOME/unsupported-ran"; exit 13')
+        self.tool("git", '''
+if [ -f "$HOME/bin/replacement" ]; then mv "$HOME/bin/replacement" "$HOME/bin/helper"; fi
+exec /usr/bin/git "$@"
+''')
+        code, result = self.cli(preview)
+        self.assertFalse((self.home / "unsupported-ran").exists(), result)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["recovery_ref"], RECOVERY)
+
+    def test_confirm_requires_the_canonical_path_from_preview(self):
+        alias = "~/" + self.repo.name
+        preview = self.preview(path=alias)
+        self.assertEqual(preview["repo"], str(self.repo))
+        code, result = self.cli(preview, path=alias)
+        self.assertNotEqual(code, 0, result)
+        self.unused()
+        self.assertIn("canonical", result["error"])
+        code, result = self.cli(preview, path=preview["repo"])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["recovery_ref"], RECOVERY)
+
     def test_remote_bound_to_both_discovered_and_observed_node(self):
         preview = self.preview(machine="away")
         self.assertEqual(preview["machine"], "away")
