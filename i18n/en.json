@@ -17,5 +17,17 @@
   "unsaved.unlistedModels": "This harness did not list models on this machine. Type a model or use its default.",
   "unsaved.askFailed": "Could not complete Ask on this item's machine.",
   "unsaved.openTerminal": "Open terminal",
-  "unsaved.cancelAsk": "Cancel"
+  "unsaved.cancelAsk": "Cancel",
+  "unsaved.discard": "Discard",
+  "unsaved.previewingDiscard": "Checking this branch on its machine…",
+  "unsaved.discarding": "Discarding the confirmed branch…",
+  "unsaved.discardPreview": "Only the local branch will be removed. Its commits will be kept for recovery on this machine. Worktrees and files will not change.",
+  "unsaved.discardMachine": "Machine: %1",
+  "unsaved.discardRepo": "Repository: %1",
+  "unsaved.discardRef": "Branch: %1",
+  "unsaved.discardCommit": "Commit: %1",
+  "unsaved.reviewDiscard": "Continue to confirmation",
+  "unsaved.confirmDiscard": "Discard the local branch you just reviewed?",
+  "unsaved.discardBranch": "Discard branch",
+  "unsaved.restoreBranch": "To restore, run in %2 on %1:"
 }

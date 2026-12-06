@@ -31,8 +31,17 @@ Item {
   readonly property bool asking: askAction !== ""
   readonly property var role: preset ? {preset: preset, model: model, effort: effort, custom: false} : null
 
+  property var discardMachine: null
+  property var discardPreview: null
+  property var discardRecovery: null
+  property string discardError: ""
+  property string discardAction: ""
+  property var discardAnswer: ({})
+  readonly property bool discardPending: discardAction !== "" || discardPreview !== null
+  readonly property bool canRefresh: !loading && !asking && !discardPending
+
   function canAsk(machine, item) {
-    return !loading && !failed && !asking && machine.status === "ok"
+    return canRefresh && !failed && machine.status === "ok"
       && ["uncommitted", "unpushed", "worktree"].includes(item.kind) && /^(\/|~\/)/.test(item.path || "")
   }
 
@@ -105,8 +114,62 @@ Item {
     }
   }
 
+  function previewDiscard(machine, item) {
+    if (item.kind !== "unpushed" || !item.branch || !canAsk(machine, item)) return
+    closeAsk()
+    discardRecovery = null
+    discardError = ""
+    discardMachine = machine.local ? "" : machine.name
+    runDiscard("preview", ["--path=" + item.path, "--ref=refs/heads/" + item.branch])
+  }
+
+  function cancelDiscard() {
+    discardMachine = discardPreview = null
+  }
+
+  function confirmDiscard() {
+    const target = discardPreview
+    if (!target || discardAction) return
+    discardPreview = null
+    runDiscard("confirm", ["--path=" + target.repo, "--ref=" + target.ref, "--oid=" + target.oid,
+      "--fingerprint=" + target.fingerprint])
+  }
+
+  function runDiscard(action, flags) {
+    discardAnswer = ({})
+    discardAction = action
+    discardProcess.command = helper.concat(["discard", action], discardMachine ? ["--machine=" + discardMachine] : [], flags)
+    discardProcess.running = true
+  }
+
+  function receiveDiscard(key, value) {
+    discardAnswer[key] = value
+    if (!("exit" in discardAnswer && "out" in discardAnswer && "err" in discardAnswer)) return
+    const action = discardAction
+    discardAction = ""
+    if (action === "preview" && discardMachine === null) return  // left the tab or closed the panel
+    try {
+      const result = JSON.parse(discardAnswer.out)
+      if (discardAnswer.exit !== 0) {
+        discardError = result.error || discardAnswer.err.trim()
+        if (discardError) return
+        throw new Error("Discard failed")
+      }
+      if (!(result.machine && result.repo && result.ref && result.oid && result.fingerprint))
+        throw new Error("Missing discard target")
+      if (action === "preview") discardPreview = result
+      else {
+        if (!(result.restore && result.recovery_ref)) throw new Error("Missing recovery information")
+        discardRecovery = result
+        refresh()
+      }
+    } catch (failure) {
+      discardError = discardAnswer.err.trim() || "Could not read the result of Discard."
+    }
+  }
+
   function refresh() {
-    if (loading || asking) return
+    if (!canRefresh) return
     closeAsk()
     requested = true
     loading = true
@@ -135,6 +198,13 @@ Item {
     onExited: function(code) { root.receiveAsk("exit", code) }
     stdout: StdioCollector { onStreamFinished: root.receiveAsk("out", text) }
     stderr: StdioCollector { onStreamFinished: root.receiveAsk("err", text) }
+  }
+
+  Process {
+    id: discardProcess
+    onExited: function(code) { root.receiveDiscard("exit", code) }
+    stdout: StdioCollector { onStreamFinished: root.receiveDiscard("out", text) }
+    stderr: StdioCollector { onStreamFinished: root.receiveDiscard("err", text) }
   }
 
   Process {

@@ -12,6 +12,7 @@ Column {
   required property color dim
   required property color urgent
   required property string fontFamily
+  signal confirmDiscardRequested()
 
   readonly property int total: scan.report ? scan.report.total : 0
   readonly property string summary: scan.loading ? strings.t("unsaved.scanning")
@@ -41,6 +42,69 @@ Column {
     visible: root.scan.failed
     text: root.strings.t("unsaved.refreshFailed")
     color: root.urgent
+  }
+
+  WorkText {
+    visible: root.scan.discardAction !== ""
+    text: root.strings.t(root.scan.discardAction === "confirm" ? "unsaved.discarding" : "unsaved.previewingDiscard")
+    color: root.dim
+  }
+
+  WorkText {
+    visible: root.scan.discardError !== ""
+    text: root.scan.discardError
+    color: root.urgent
+  }
+
+  Column {
+    readonly property var target: root.scan.discardPreview
+    visible: target !== null
+    width: root.width
+    spacing: Style.space(3)
+
+    WorkText { text: root.strings.t("unsaved.discardPreview") }
+    WorkText { text: parent.target ? root.strings.t("unsaved.discardMachine").arg(parent.target.machine) : "" }
+    WorkText { text: parent.target ? root.strings.t("unsaved.discardRepo").arg(parent.target.repo) : "" }
+    WorkText { text: parent.target ? root.strings.t("unsaved.discardRef").arg(parent.target.ref) : "" }
+    WorkText { text: parent.target ? root.strings.t("unsaved.discardCommit").arg(parent.target.oid) : "" }
+
+    Row {
+      spacing: Style.space(8)
+      Button {
+        text: root.strings.t("unsaved.cancelAsk")
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        focusable: true
+        onClicked: root.scan.cancelDiscard()
+      }
+      Button {
+        text: root.strings.t("unsaved.reviewDiscard")
+        foreground: root.urgent
+        fontFamily: root.fontFamily
+        focusable: true
+        onClicked: root.confirmDiscardRequested()
+      }
+    }
+  }
+
+  Column {
+    readonly property var recovery: root.scan.discardRecovery
+    visible: recovery !== null
+    width: root.width
+    spacing: Style.space(3)
+
+    WorkText { text: parent.recovery ? root.strings.t("unsaved.restoreBranch").arg(parent.recovery.machine).arg(parent.recovery.repo) : "" }
+    TextEdit {
+      width: parent.width
+      text: parent.recovery ? parent.recovery.restore : ""
+      textFormat: TextEdit.PlainText
+      readOnly: true
+      selectByMouse: true
+      wrapMode: TextEdit.Wrap
+      color: root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
   }
 
   Repeater {
@@ -100,16 +164,30 @@ Column {
             font.pixelSize: Style.font.caption
           }
 
-          Button {
+          Row {
             x: Style.space(10)
             visible: !picker.active && machine.modelData.status === "ok" && !!work.modelData.path
-            enabled: root.scan.canAsk(machine.modelData, work.modelData)
-            text: root.strings.t("unsaved.ask")
-            focusable: true
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            fontSize: Style.font.caption
-            onClicked: root.scan.openAsk(work, machine.modelData, work.modelData)
+            spacing: Style.space(8)
+
+            Button {
+              enabled: root.scan.canAsk(machine.modelData, work.modelData)
+              text: root.strings.t("unsaved.ask")
+              focusable: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              onClicked: root.scan.openAsk(work, machine.modelData, work.modelData)
+            }
+            Button {
+              visible: work.modelData.kind === "unpushed" && !!work.modelData.branch
+              enabled: root.scan.canAsk(machine.modelData, work.modelData)
+              text: root.strings.t("unsaved.discard")
+              focusable: true
+              foreground: root.urgent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              onClicked: root.scan.previewDiscard(machine.modelData, work.modelData)
+            }
           }
 
           Loader {
