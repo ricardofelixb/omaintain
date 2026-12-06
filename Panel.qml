@@ -52,6 +52,7 @@ Panel {
   UnsavedService {
     id: unsaved
     onDiscardPreviewChanged: if (discardPreview) frontFlick.contentY = 0
+    onAskErrorChanged: if (askError && view.onUnsaved) frontFlick.contentY = 0
   }
   Translations { id: unsavedStrings; directory: Qt.resolvedUrl("i18n") }
 
@@ -541,7 +542,7 @@ Panel {
     property bool forReview: false
     property bool forUpkeep: false
     property UnsavedService selection: null
-    property string placeholder: ""
+    property string autoLabel: ""
     property bool customPicked: false
     onForUpkeepChanged: customPicked = false
     readonly property var agent: !service ? null : forUpkeep ? service.upkeepAgent : service.agent
@@ -549,7 +550,7 @@ Panel {
     readonly property var choices: selection ? selection.choices
       : !service ? [] : forReview ? Model.reviewChoices(review, agent) : Model.agentChoices(agent)
     readonly property string current: {
-      if (selection) return selection.preset || placeholder
+      if (selection) return selection.preset
       for (var i = 0; i < choices.length; i++)
         if (choices[i].current) return choices[i].custom ? "custom" : choices[i].id
       return ""
@@ -562,9 +563,10 @@ Panel {
       Layout.fillWidth: true
       fontFamily: harness.owner.fontFamily
       value: harness.customPicked ? "custom" : harness.current
-      options: harness.choices.map(function(choice) {
-        return { value: choice.custom ? "custom" : choice.id, label: choice.title }
-      })
+      options: (harness.selection ? [{ value: "", label: harness.autoLabel }] : []).concat(
+        harness.choices.map(function(choice) {
+          return { value: choice.custom ? "custom" : choice.id, label: choice.title }
+        }))
       onChanged: function(value) {
         harness.customPicked = !harness.selection && value === "custom"
         if (harness.selection) harness.selection.pickPreset(value)
@@ -731,68 +733,6 @@ Panel {
     }
   }
 
-  Component {
-    id: askControls
-
-    ColumnLayout {
-      spacing: Style.space(6)
-
-      Harness {
-        Layout.fillWidth: true
-        owner: root
-        selection: unsaved
-        placeholder: unsavedStrings.t("unsaved.chooseHarness")
-        visible: unsaved.choices.length > 0
-        enabled: !unsaved.asking
-      }
-
-      Tuning {
-        Layout.fillWidth: true
-        owner: root
-        selection: unsaved
-        enabled: !unsaved.asking
-      }
-
-      Text {
-        Layout.fillWidth: true
-        textFormat: Text.PlainText
-        wrapMode: Text.Wrap
-        color: unsaved.askFailed ? root.urgent : root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-        visible: text !== ""
-        text: unsaved.askFailed ? unsaved.askError || unsavedStrings.t("unsaved.askFailed")
-          : unsaved.askAction === "harnesses" ? unsavedStrings.t("unsaved.checkingHarnesses")
-          : unsaved.choices.length === 0 ? unsavedStrings.t("unsaved.noHarnesses")
-          : unsaved.held && unsaved.held !== "listing" && !unsaved.held.listed ? unsavedStrings.t("unsaved.unlistedModels") : ""
-      }
-
-      RowLayout {
-        spacing: Style.space(8)
-
-        Button {
-          text: unsavedStrings.t("unsaved.openTerminal")
-          focusable: true
-          bordered: true
-          visible: unsaved.choices.length > 0
-          enabled: unsaved.preset !== "" && !unsaved.asking
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          onClicked: unsaved.launchAsk()
-        }
-
-        Button {
-          text: unsavedStrings.t("unsaved.cancelAsk")
-          focusable: true
-          enabled: !unsaved.asking
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          onClicked: unsaved.closeAsk()
-        }
-      }
-    }
-  }
-
   IpcHandler {
     target: root.ipcTarget
     function open(): void { root.open() }
@@ -918,15 +858,16 @@ Panel {
     readonly property bool onUnsaved: view.front === "unsaved"
     onOnUnsavedChanged: if (!onUnsaved) root.cancelDiscard()
     property bool offOpen: false  // the fold of the rows that are off
-    property string tab: "forks"  // the tab of the settings: "forks" | "upkeep"
+    property string tab: "forks"  // the tab of the settings: "forks" | "upkeep" | "unsaved"
     property bool machines: false
     readonly property bool forUpkeep: view.tab === "upkeep"
     property string repoSlug: ""  // the repo whose page the back shows, "" for none
     property bool pageForUpkeep: false
     readonly property bool onRepo: repoSlug !== ""
-    readonly property bool forkSettings: !machines && !onRepo && !forUpkeep
+    readonly property bool forkSettings: !machines && !onRepo && tab === "forks"
     readonly property bool upkeepSettings: !machines && !onRepo && forUpkeep
-    readonly property bool rolesReady: !machines && !onRepo && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
+    readonly property bool unsavedSettings: !machines && !onRepo && tab === "unsaved"
+    readonly property bool rolesReady: (forkSettings || upkeepSettings) && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
       : forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null)
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
       : (forks.agentSaving ? "" : forks.agentNote)
@@ -936,7 +877,6 @@ Panel {
     readonly property var reviewer: forUpkeep ? forks.upkeepReview : forks.review
 
     function show() {
-      if (onUnsaved) return
       machines = false
       repoSlug = ""
       backFlick.contentY = 0
@@ -1083,22 +1023,7 @@ Panel {
                   verticalAlignment: Text.AlignVCenter
                 }
               }
-              trailingControl: view.onUnsaved ? refreshControl : settingsControl
-
-              Component {
-                id: refreshControl
-                PanelActionButton {
-                  iconText: "󰑐"
-                  tooltipText: unsavedStrings.t("unsaved.refresh")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  enabled: unsaved.canRefresh
-                  onClicked: unsaved.refresh()
-                }
-              }
-
-              Component {
-                id: settingsControl
+              trailingControl: Component {
                 PanelActionButton {
                   iconText: "󰒓"
                   tooltipText: "Settings"
@@ -1109,16 +1034,18 @@ Panel {
               }
             }
 
-            // The machine that runs both forks and upkeep; it opens the machines.
+            // The scanner runs independently of the maintenance runner.
             Button {
-              visible: !view.onUnsaved
-              text: Model.runnerText(forks.runnerName, forks.unreachable, forks.unreachableSince, !forks.remote)
-              foreground: forks.unreachable ? root.urgent : root.dim
+              text: view.onUnsaved ? unsavedStrings.t("unsaved.refresh")
+                : Model.runnerText(forks.runnerName, forks.unreachable, forks.unreachableSince, !forks.remote)
+              tooltipText: view.onUnsaved ? unsavedStrings.t("unsaved.refresh") : ""
+              enabled: !view.onUnsaved || unsaved.canRefresh
+              foreground: !view.onUnsaved && forks.unreachable ? root.urgent : root.dim
               fontFamily: root.fontFamily
               fontSize: Style.font.caption
               horizontalPadding: 0
               leftAlign: true
-              onClicked: view.showMachines()
+              onClicked: view.onUnsaved ? unsaved.refresh() : view.showMachines()
             }
 
             Row {
@@ -1144,7 +1071,6 @@ Panel {
               visible: view.onUnsaved
               width: parent.width
               scan: unsaved
-              askPicker: askControls
               strings: unsavedStrings
               onConfirmDiscardRequested: discardConfirm.opened = true
               foreground: root.foreground
@@ -1288,7 +1214,8 @@ Panel {
               trailingControl: Component {
                 PanelActionButton {
                   iconText: "󰅖"
-                  tooltipText: view.front === "upkeep" ? "Back to the repos" : "Back to the forks"
+                  tooltipText: view.onUnsaved ? unsavedStrings.t("unsaved.back")
+                    : view.front === "upkeep" ? "Back to the repos" : "Back to the forks"
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   onClicked: view.flipped = false
@@ -1296,10 +1223,10 @@ Panel {
               }
             }
 
-            // Forks and upkeep share no setting: each tab holds its own schedule, agent and reviewer.
             ButtonGroup {
               visible: !view.machines && !view.onRepo
-              options: [{ value: "forks", label: "Forks" }, { value: "upkeep", label: "Upkeep" }]
+              options: [{ value: "forks", label: "Forks" }, { value: "upkeep", label: "Upkeep" },
+                { value: "unsaved", label: unsavedStrings.t("unsaved.tab") }]
               value: view.tab
               foreground: root.foreground
               fontFamily: root.fontFamily
@@ -1317,7 +1244,7 @@ Panel {
               textFormat: Text.PlainText
               readonly property bool failed: view.forUpkeep ? !forks.upkeepSettingsReady && forks.upkeepError !== ""
                 : forks.choosing === "" && (forks.unreachable || (!view.rolesReady && forks.error !== ""))
-              visible: !view.machines && !view.onRepo && text !== ""
+              visible: (view.forkSettings || view.upkeepSettings) && text !== ""
               width: parent.width
               text: {
                 if (view.forUpkeep) return forks.upkeepSettingsReady ? "" : forks.upkeepError || "Reading your repos…"
@@ -1329,6 +1256,57 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
+            }
+
+            ColumnLayout {
+              id: askSettings
+              visible: view.unsavedSettings
+              width: parent.width
+              spacing: Style.space(6)
+              readonly property bool active: view.flipped && visible
+              onActiveChanged: if (active) unsaved.loadPreference()
+
+              PanelSectionHeader {
+                text: unsavedStrings.t("unsaved.ask")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: unsavedStrings.t("unsaved.askSettingsHint")
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+
+              Harness {
+                Layout.fillWidth: true
+                owner: root
+                selection: unsaved
+                autoLabel: unsavedStrings.t("unsaved.autoHarness")
+                enabled: !unsaved.asking && unsaved.choices.length > 0
+              }
+
+              Tuning {
+                Layout.fillWidth: true
+                owner: root
+                selection: unsaved
+                enabled: !unsaved.asking
+              }
+
+              Text {
+                Layout.fillWidth: true
+                visible: unsaved.preferenceError !== ""
+                text: unsaved.preferenceError
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
             }
 
             // What the repo's last sync or upkeep PR changed.

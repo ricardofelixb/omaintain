@@ -1,12 +1,12 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import qs.Commons
 import qs.Ui
 
 Column {
   id: root
   required property UnsavedService scan
-  required property Component askPicker
   required property Translations strings
   required property color foreground
   required property color dim
@@ -17,7 +17,7 @@ Column {
   readonly property int total: scan.report ? scan.report.total : 0
   readonly property string summary: scan.loading ? strings.t("unsaved.scanning")
     : scan.report ? strings.tn("unsaved.count", total).arg(I18n.formatNumber(total)) : ""
-  spacing: Style.space(12)
+  spacing: Style.space(10)
 
   function machineStatus(machine) {
     const states = {offline: "unsaved.offline", failed: "unsaved.scanFailed", unknown: "unsaved.unknown"}
@@ -42,6 +42,13 @@ Column {
     visible: root.scan.failed
     text: root.strings.t("unsaved.refreshFailed")
     color: root.urgent
+  }
+
+  WorkText {
+    visible: root.scan.askError !== ""
+    text: root.scan.askError
+    color: root.urgent
+    font.pixelSize: Style.font.bodySmall
   }
 
   WorkText {
@@ -71,7 +78,7 @@ Column {
     Row {
       spacing: Style.space(8)
       Button {
-        text: root.strings.t("unsaved.cancelAsk")
+        text: root.strings.t("unsaved.cancel")
         foreground: root.foreground
         fontFamily: root.fontFamily
         focusable: true
@@ -114,88 +121,92 @@ Column {
       id: machine
       required property var modelData
       width: root.width
-      spacing: Style.space(3)
+      spacing: Style.space(10)
 
-      WorkText {
-        text: machine.modelData.name
-        font.bold: true
-      }
+      Column {
+        width: machine.width
+        spacing: Style.space(1)
 
-      WorkText {
-        visible: text !== ""
-        text: root.machineStatus(machine.modelData)
-        color: root.dim
-        font.pixelSize: Style.font.caption
-      }
+        WorkText {
+          text: machine.modelData.name
+          font.bold: true
+        }
 
-      WorkText {
-        visible: machine.modelData.status === "ok" && !root.scan.failed && machine.modelData.items.length === 0
-        text: root.strings.t("unsaved.clean")
-        color: root.dim
+        WorkText {
+          visible: text !== ""
+          text: root.machineStatus(machine.modelData) || (machine.modelData.status === "ok"
+            && !root.scan.failed && machine.modelData.items.length === 0 ? root.strings.t("unsaved.clean") : "")
+          color: root.dim
+          font.pixelSize: Style.font.caption
+        }
       }
 
       Repeater {
         model: machine.modelData.items
 
-        Column {
+        RowLayout {
           id: work
           required property var modelData
           width: machine.width
-          spacing: Style.space(2)
+          spacing: Style.space(8)
 
-          WorkText {
-            leftPadding: Style.space(10)
-            visible: text !== ""
-            text: work.modelData.repo || ""
-          }
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(1)
 
-          WorkText {
-            leftPadding: Style.space(10)
-            text: work.modelData.text
-            color: root.dim
-            font.pixelSize: Style.font.bodySmall
-          }
-
-          WorkText {
-            leftPadding: Style.space(10)
-            visible: text !== ""
-            text: work.modelData.path || ""
-            color: root.dim
-            font.pixelSize: Style.font.caption
-          }
-
-          Row {
-            x: Style.space(10)
-            visible: !picker.active && machine.modelData.status === "ok" && !!work.modelData.path
-            spacing: Style.space(8)
-
-            Button {
-              enabled: root.scan.canAsk(machine.modelData, work.modelData)
-              text: root.strings.t("unsaved.ask")
-              focusable: true
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              fontSize: Style.font.caption
-              onClicked: root.scan.openAsk(work, machine.modelData, work.modelData)
+            Text {
+              Layout.fillWidth: true
+              visible: text !== ""
+              text: work.modelData.repo || ""
+              textFormat: Text.PlainText
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              elide: Text.ElideRight
             }
-            Button {
-              visible: work.modelData.kind === "unpushed" && !!work.modelData.branch
-              enabled: root.scan.canAsk(machine.modelData, work.modelData)
-              text: root.strings.t("unsaved.discard")
-              focusable: true
-              foreground: root.urgent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.caption
-              onClicked: root.scan.previewDiscard(machine.modelData, work.modelData)
+
+            Text {
+              Layout.fillWidth: true
+              text: work.modelData.text
+              textFormat: Text.PlainText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              Layout.fillWidth: true
+              visible: text !== ""
+              text: work.modelData.path || ""
+              textFormat: Text.PlainText
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
             }
           }
 
-          Loader {
-            id: picker
-            x: Style.space(10)
-            width: work.width - x
-            active: root.scan.askRow === work
-            sourceComponent: root.askPicker
+          Button {
+            visible: machine.modelData.status === "ok" && !!work.modelData.path
+              && work.modelData.kind === "unpushed" && !!work.modelData.branch
+            enabled: root.scan.canAsk(machine.modelData, work.modelData)
+            text: root.strings.t("unsaved.discard")
+            focusable: true
+            foreground: root.urgent
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            onClicked: root.scan.previewDiscard(machine.modelData, work.modelData)
+          }
+          Button {
+            visible: machine.modelData.status === "ok" && !!work.modelData.path
+            enabled: root.scan.canAsk(machine.modelData, work.modelData)
+            text: root.strings.t("unsaved.ask")
+            focusable: true
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            onClicked: root.scan.launchAsk(machine.modelData, work.modelData)
           }
         }
       }

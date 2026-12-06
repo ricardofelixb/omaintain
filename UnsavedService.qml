@@ -15,10 +15,8 @@ Item {
   property var output: null
   readonly property var helper: ["/usr/bin/env", decodeURIComponent(Qt.resolvedUrl("omaintain").toString().replace(/^file:\/\//, "")), "unsaved"]
 
-  // Ask selections belong to this item only. They are never saved as maintenance settings.
-  property Item askRow: null
-  property var askItem: null
-  property var askMachine: null
+  // Settings belong to this panel, not the item or the maintenance runner.
+  property bool preferenceDue: false
   property var choices: []
   property string preset: ""
   property string model: ""
@@ -27,7 +25,7 @@ Item {
   property var askAnswer: ({})
   property string askAction: ""
   property string askError: ""
-  property bool askFailed: false
+  property string preferenceError: ""
   readonly property bool asking: askAction !== ""
   readonly property var role: preset ? {preset: preset, model: model, effort: effort, custom: false} : null
 
@@ -38,62 +36,51 @@ Item {
   property string discardAction: ""
   property var discardAnswer: ({})
   readonly property bool discardPending: discardAction !== "" || discardPreview !== null
-  readonly property bool canRefresh: !loading && !asking && !discardPending
+  readonly property bool canRefresh: !loading && askAction !== "ask" && !discardPending
 
   function canAsk(machine, item) {
-    return canRefresh && !failed && machine.status === "ok"
+    return canRefresh && !asking && !failed && machine.status === "ok"
       && ["uncommitted", "unpushed", "worktree"].includes(item.kind) && /^(\/|~\/)/.test(item.path || "")
   }
 
-  function openAsk(row, machine, item) {
-    if (!canAsk(machine, item)) return
-    closeAsk()
-    askRow = row
-    askItem = item
-    askMachine = machine
-    runAsk("harnesses", [])
+  function loadPreference() {
+    if (asking) {
+      preferenceDue = true
+      return
+    }
+    preferenceError = ""
+    runAsk("preference", [])
   }
 
-  function closeAsk() {
-    if (asking) return
-    askRow = null
-    askItem = null
-    askMachine = null
-    choices = []
-    preset = model = effort = askError = ""
-    held = null
-    askFailed = false
+  function savePreference(preset, model, effort) {
+    preferenceError = ""
+    runAsk("preference", ["--preset=" + preset, "--model=" + model, "--effort=" + effort])
   }
 
   function pickPreset(value) {
-    if (asking || value === preset || !choices.some(choice => choice.id === value)) return
-    preset = value
-    model = effort = ""
-    held = "listing"
-    runAsk("models", ["--preset=" + preset])
+    if (asking || value === preset || (value && !choices.some(choice => choice.id === value))) return
+    savePreference(value, "", "")
   }
 
   function pickTuning(flag, value) {
-    if (asking) return
+    if (asking || !preset) return
     const chosen = value === Model.DEFAULT ? "" : value
     if (flag === "--model") {
-      model = chosen
-      if (!Model.effortLevels(held, model).includes(effort)) effort = ""
-    } else if (flag === "--effort") effort = chosen
+      savePreference(preset, chosen, Model.effortLevels(held, chosen).includes(effort) ? effort : "")
+    } else if (flag === "--effort") savePreference(preset, model, chosen)
   }
 
-  function launchAsk() {
-    if (!askItem || !preset || !canAsk(askMachine, askItem)) return
-    runAsk("ask", ["--preset=" + preset, "--path=" + askItem.path, "--kind=" + askItem.kind,
-      "--detail=" + askItem.text, "--model=" + model, "--effort=" + effort, "--return-on-start"])
+  function launchAsk(machine, item) {
+    if (!canAsk(machine, item)) return
+    askError = ""
+    runAsk("ask", (machine.local ? [] : ["--machine=" + machine.name]).concat(
+      ["--path=" + item.path, "--kind=" + item.kind, "--detail=" + item.text, "--return-on-start"]))
   }
 
   function runAsk(action, flags) {
-    askError = ""
-    askFailed = false
     askAnswer = ({})
     askAction = action
-    askProcess.command = helper.concat([action], askMachine.local ? [] : ["--machine=" + askMachine.name], flags)
+    askProcess.command = helper.concat([action], flags)
     askProcess.running = true
   }
 
@@ -101,22 +88,40 @@ Item {
     askAnswer[key] = value
     if (!("exit" in askAnswer && "out" in askAnswer && "err" in askAnswer)) return
     const action = askAction
-    askAction = ""
     try {
       if (askAnswer.exit !== 0) throw new Error("Ask command failed")
-      if (action === "ask") closeAsk()
-      else if (action === "models") held = Model.listingOf(askAnswer.out)
-      else choices = JSON.parse(askAnswer.out).map(p => ({id: p.id, title: p.name, current: false}))
+      if (action === "models") held = Model.listingOf(askAnswer.out)
+      if (action === "preference") {
+        const { chosen, harnesses } = JSON.parse(askAnswer.out)
+        choices = harnesses.map(p => ({id: p.id, title: p.name}))
+        const nextPreset = chosen.preset || ""
+        const listModels = nextPreset && (preset !== nextPreset || held === null)
+        preset = nextPreset
+        model = chosen.model || ""
+        effort = chosen.effort || ""
+        if (listModels) {
+          held = "listing"
+          runAsk("models", ["--preset=" + preset])
+          return
+        }
+        if (!preset) held = null
+      }
     } catch (failure) {
-      askFailed = true
-      askError = askAnswer.err.trim()
-      if (action === "models") held = Model.listingOf("")  // allow a typed model if the lookup failed
+      if (action === "ask") askError = askAnswer.err.trim() || qsTr("Could not start Ask.")
+      else {
+        preferenceError = askAnswer.err.trim() || qsTr("Could not read or save the Ask settings.")
+        if (action === "models") held = Model.listingOf("")  // allow a typed model if the lookup failed
+      }
     }
+    if (preferenceDue) {
+      preferenceDue = false
+      runAsk("preference", [])
+    } else askAction = ""
   }
 
   function previewDiscard(machine, item) {
     if (item.kind !== "unpushed" || !item.branch || !canAsk(machine, item)) return
-    closeAsk()
+    askError = ""
     discardRecovery = null
     discardError = ""
     discardMachine = machine.local ? "" : machine.name
@@ -170,7 +175,7 @@ Item {
 
   function refresh() {
     if (!canRefresh) return
-    closeAsk()
+    askError = ""
     requested = true
     loading = true
     exitCode = null

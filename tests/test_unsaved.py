@@ -26,6 +26,7 @@ class UnsavedWork(unittest.TestCase):
         self.bin.mkdir()
         self.addCleanup(patch.stopall)
         patch.dict(os.environ, {"HOME": str(self.home), "XDG_CACHE_HOME": str(self.home / "cache"),
+                                "XDG_CONFIG_HOME": str(self.home / "config"),
                                 "PATH": f"{self.bin}:{os.environ['PATH']}"}).start()
         self.tool("tailscale", 'test "$*" = "status --json" && cat "$HOME/tailnet"')
         self.tool("ssh", '''
@@ -147,6 +148,54 @@ python3 -c 'import json, os, sys; print(json.dumps([os.getcwd(), *sys.argv[1:]])
         self.assertEqual((self.home / "ssh.calls").read_text().splitlines(), ["tty"])
         self.assertFalse((self.path / "SHOULD_NOT_EXIST").exists())
         self.assertNotEqual(self.ask("codex", "--machine=-oProxyCommand=bad").returncode, 0)
+
+    def test_shared_ask_preference_uses_item_host_and_survives_new_processes(self):
+        self.ask_tools()
+        patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin"}).start()
+        self.tool("claude", 'exec harness-log claude "$@"')
+        self.tool("codex", 'exec harness-log codex "$@"')
+        peer_bin = self.home / "peer-bin"
+        peer_bin.mkdir()
+        for name in ("codex", "harness-log"):
+            (peer_bin / name).symlink_to(self.bin / name)
+        ssh = self.bin / "ssh"
+        ssh.write_text(ssh.read_text().replace('exec /bin/sh', '''
+export PATH="$HOME/peer-bin:/usr/bin:/bin" SHELL=/bin/false
+exec /bin/sh'''))
+        config = Path(os.environ["XDG_CONFIG_HOME"]) / "omaintain"
+        config.mkdir(parents=True)
+        runner = config / "panel.json"
+        runner.write_text('{"runner":"maintenance-vps","selection":"7"}')
+        roles = config / "config.json"
+        roles.write_text('{"agent":{"preset":"claude"},"upkeep":{"agent":{"preset":"pi"}}}')
+        before = [file.read_bytes() for file in (runner, roles)]
+        base = ("ask", f"--path={self.path}", "--kind=unpushed", f"--detail={self.detail}")
+
+        def launch(preset, *flags):
+            done = self.ask_cli(*base, *flags)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            path, harness, *argv = json.loads(done.stdout)
+            self.assertEqual((path, harness), (str(self.path), preset))
+            return argv[:-1]
+
+        read = self.ask_cli("preference")
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(json.loads(read.stdout)["chosen"], {})
+        launch("claude")  # Claude is before Codex in the registry.
+        launch("codex", "--machine=away")  # Claude is not installed on the peer.
+        done = self.ask_cli("preference", "--preset=codex", "--model=shared-model", "--effort=high")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        expected = {"preset": "codex", "model": "shared-model", "effort": "high"}
+        self.assertEqual(json.loads(self.ask_cli("preference").stdout)["chosen"], expected)
+        for flags in [(), ("--machine=away",)]:
+            self.assertEqual(launch("codex", *flags)[-4:], ["-m", "shared-model", "-c", 'model_reasoning_effort="high"'])
+        self.assertEqual(self.ask_cli("preference", "--preset=claude").returncode, 0)
+        rejected = self.ask_cli(*base, "--machine=away")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("Claude Code is not installed on away", rejected.stderr)
+        self.assertEqual([file.read_bytes() for file in (runner, roles)], before)
+        self.assertEqual(self.ask_cli("preference", "--preset=").returncode, 0)
+        launch("codex", "--machine=away")
 
     def test_panel_launch_returns_when_the_terminal_starts_and_reports_startup_failure(self):
         self.ask_tools()
