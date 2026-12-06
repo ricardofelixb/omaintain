@@ -48,12 +48,28 @@ case "$*" in
       echo '{"total":0,"machines":[]}'
       exit 1
     fi
-    extra=',{"kind":"unpushed","repo":"branches","text":"1 unpushed commit on topic","branch":"topic","path":"/work/<branch>"}'
-    total=3
-    if grep -qx 'discard succeeded' "$PANEL_TEST_CALLS"; then extra=''; total=2; fi
-    idle=''
-    for n in {1..12}; do idle+=',{"name":"idle-'"$n"'","status":"ok","items":[]}'; done
-    echo '{"fetched_at":"2026-11-21T10:00:00Z","total":'"$total"',"machines":[{"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[]}'"$idle"',{"name":"away","ssh":"not-the-machine-name","local":false,"status":"ok","items":[{"kind":"uncommitted","repo":"<b>project</b>","text":"1 uncommitted file on topic","path":"/work/project"}'"$extra"']},{"name":"other","ssh":"another-alias","status":"ok","items":[{"kind":"worktree","repo":"extra","text":"A dirty worktree","path":"/work/extra"}]},{"name":"broken","status":"failed","items":[]}]}'
+    extra=',{"kind":"unpushed","repo":"branches","count":1,"text":"1 unpushed commit on topic","branch":"topic","path":"/work/<branch>"}'
+    total=5
+    if grep -qx 'discard succeeded' "$PANEL_TEST_CALLS"; then extra=''; total=4; fi
+    long=$(printf 'project%.0s' {1..30})
+    cat <<EOF
+{"fetched_at":"2026-11-21T10:00:00Z","total":$total,"machines":[
+  {"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[]},
+  {"name":"idle","status":"ok","seen_at":"2026-11-21T10:00:00Z","items":[]},
+  {"name":"away","ssh":"not-the-machine-name","local":false,"status":"ok","items":[
+    {"kind":"uncommitted","repo":"<b>$long</b>","count":1,"text":"1 uncommitted file on topic","path":"/work/project"}$extra]},
+  {"name":"other","ssh":"another-alias","status":"ok","items":[
+    {"kind":"worktree","repo":"extra","text":"A dirty worktree","path":"/work/$long/<extra>"}]},
+  {"name":"broken","status":"failed","items":[]},
+  {"name":"phone","status":"unsupported","items":[]},
+  {"name":"desk","local":true,"status":"failed","items":[]},
+  {"name":"last-clean","status":"failed","seen_at":"2026-11-20T10:00:00Z","items":[]},
+  {"name":"last-dirty","status":"failed","seen_at":"2026-11-20T10:00:00Z","items":[
+    {"kind":"unpushed","count":3,"repo":"cached-branch","branch":"cached","text":"3 commits not on GitHub on cached","path":"/work/cached"}]},
+  {"name":"legacy","status":"unknown","items":[
+    {"kind":"worktree","repo":"cached-worktree","text":"worktree archived: idle, idle 6 days","path":"/work/archive"}]}
+]}
+EOF
     ;;
   'unsaved preference'|'unsaved preference --preset=codex'*)
     preference="$PANEL_TEST_CALLS.preference"
@@ -73,7 +89,7 @@ case "$*" in
       exit 1
     fi
     echo 'ask launched' >> "$PANEL_TEST_CALLS" ;;
-  'unsaved ask --machine=other --path=/work/extra --kind=worktree --detail=A dirty worktree --return-on-start')
+  "unsaved ask --machine=other --path=/work/$(printf 'project%.0s' {1..30})/<extra> --kind=worktree --detail=A dirty worktree --return-on-start")
     if [[ -f "$PANEL_TEST_CALLS.late-ask" ]]; then
       echo 'Harness unavailable on other' >&2; exit 1
     fi
