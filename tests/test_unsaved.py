@@ -76,15 +76,15 @@ exit "$(<"$HOME/peer.exit")"
         when = "2026-11-20T10:00:00Z"
         details = [f"repo-{i}: fatal: Could not resolve host: github.com\n<detail>" for i in range(4)]
         details += [f"maintenance warning {i}" for i in range(4, 8)]
-        self.local_report({"repos": [{"path": "/work/app", "branch": "topic", "uncommitted": 2}], "needs_you": [
+        self.local_report({"repos": [], "needs_you": [
             {"job": "nightly", "since": when, "message": text} for text in details
         ]})
         self.peer_report({"repos": []}, code=255)
         report, machines = self.scan()
-        self.assertEqual(report["total"], 1)
-        self.assertEqual([item["kind"] for item in machines["desk"]["items"]], ["uncommitted"])
-        self.assertEqual([(item["job"], item["since"], item["text"]) for item in machines["desk"]["maintenance"]],
-                         [("nightly", when, text) for text in details])
+        self.assertEqual(report["total"], 0)
+        self.assertEqual(machines["desk"]["items"], [])
+        self.assertNotIn("maintenance", machines["desk"])
+        self.assertEqual(json.loads(self.cache.read_text())["desk"]["items"], [])
         self.assertEqual(machines["away"]["status"], "failed")
         self.assertEqual(machines["asleep"]["status"], "offline")
 
@@ -94,7 +94,7 @@ exit "$(<"$HOME/peer.exit")"
         warning = {"kind": "needs_you", "repo": "fetch maintenance", "text": "fetch failed", "since": when}
         self.legacy.parent.mkdir(parents=True)
         self.legacy.write_text(json.dumps({
-            "desk": {"local": True, "seen_at": when, "items": [work]},
+            "desk": {"local": True, "seen_at": when, "items": [{**work, "kind": "uncommitted"}]},
             "away": {"seen_at": when, "items": [work, warning]},
             "asleep": {"seen_at": when, "items": [work]},
             "retired": {"seen_at": when, "items": [work]},
@@ -107,7 +107,9 @@ exit "$(<"$HOME/peer.exit")"
         self.assertEqual(report["total"], 3)
         self.assertEqual(list(machines), ["desk", "asleep", "away"])
         self.assertEqual([machines[name]["status"] for name in machines], ["failed", "offline", "failed"])
-        self.assertEqual(machines["away"]["maintenance"], [warning])
+        self.assertEqual(machines["away"]["items"], [work])
+        self.assertNotIn("maintenance", machines["away"])
+        self.assertEqual(json.loads(self.cache.read_text())["away"]["items"], [work])
         self.assertEqual(machines["away"]["seen_at"], when)
         self.assertEqual(stat.S_IMODE(self.cache.stat().st_mode), 0o600)
 
@@ -119,14 +121,19 @@ exit "$(<"$HOME/peer.exit")"
             self.assertEqual(machines[name]["status"], "ok")
             self.assertEqual(machines[name]["seen_at"], report["fetched_at"])
             self.assertEqual(machines[name]["items"], [])
-            self.assertEqual(machines[name]["maintenance"], [])
+            self.assertNotIn("maintenance", machines[name])
 
+        previous = json.loads(self.cache.read_text())
+        previous["asleep"]["items"].append(warning)
+        self.cache.write_text(json.dumps(previous))
         (self.home / "tailnet").unlink()
         self.drift.unlink()
         report, machines = self.scan()
         self.assertEqual(report["total"], 1)  # no reseed from legacy
         self.assertEqual(machines["desk"]["status"], "failed")
         self.assertEqual(machines["away"]["status"], "unknown")  # discovery failed, not known offline
+        self.assertEqual(machines["asleep"]["items"], [work])
+        self.assertEqual(json.loads(self.cache.read_text())["asleep"]["items"], [work])
         self.assertEqual(before, (self.legacy.read_bytes(), self.legacy.stat().st_mode, self.legacy.stat().st_mtime_ns))
 
     def test_runner_is_not_consulted_and_raw_peers_use_ssh_config(self):
