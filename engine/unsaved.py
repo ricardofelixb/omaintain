@@ -125,7 +125,8 @@ def fetch(drift):
     aliases = ssh_aliases() if peers else {}
     targets = {name: resolve_ssh(peer, aliases) for name, peer in peers.items()}
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    online = [name for name, peer in peers.items() if peer["online"]]
+    unsupported = {name for name, peer in peers.items() if peer["os"].lower() in {"android", "ios"}}
+    online = [name for name, peer in peers.items() if peer["online"] and name not in unsupported]
     with ThreadPoolExecutor(max_workers=1 + len(online)) as pool:
         local = pool.submit(run_scan, ["python3", os.path.expanduser(drift)])
         remote = {name: pool.submit(run_scan, [*SSH, targets[name], f"python3 {shell_path(drift)}"])
@@ -149,6 +150,8 @@ def fetch(drift):
         if report is not None:
             entry = cache[name] = {"ssh": target, "seen_at": now, "items": items_from(report)}
             state = "ok"
+        elif name in unsupported:
+            state = "unsupported"
         else:
             state = "failed" if name in remote else "offline" if name in peers else "unknown"
         machines.append(machine_view(name, False, target, state, entry))
