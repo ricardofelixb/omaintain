@@ -99,6 +99,8 @@ ShellRoot {
     property int ticks: 0
     property int phase: 0
     property string maintenanceSettings: ""
+    readonly property string oid: "1111111111111111111111111111111111111111"
+    function dialog() { return objects().find(object => object.confirmText === "Discard branch" && object.visible) }
     function controls() {
       return objects().filter(object => {
         if (!object.visible) return false
@@ -121,7 +123,7 @@ ShellRoot {
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         const repo = objects().find(object => object.text === "<b>project</b>" && object.visible)
         if (!refresh || !repo || repo.textFormat !== Text.PlainText || tops("<b>asleep</b>").length !== 1
-            || tops("1 UNSAVED ITEM").length !== 1 || tops("Scan failed").length !== 1
+            || tops("2 UNSAVED ITEMS").length !== 1 || tops("Scan failed").length !== 1
             || !objects().some(object => object.visible && String(object.text).startsWith("Offline · Last good: ")))
           failures.push("unsaved: missing refresh, plain work rows, count or per-machine status")
         if (tops("fork listing failed").length || tops("fork review note").length || tops("Sign in to GitHub").length
@@ -164,21 +166,65 @@ ShellRoot {
         if (!commands.includes("ask launched") || button("Open terminal")) return
         if (changes() !== maintenanceSettings || /^(set-agent|set-review|upkeep (agent|review)) /m.test(commands))
           failures.push("ask: changed Forks or Upkeep settings")
-        if (tops(error).length || tops(work).length !== 1)
+        if (tops(error).length || tops(work).length !== 1 || (commands.match(/^unsaved fetch$/gm) || []).length !== 1)
           failures.push("unsaved: revisiting the tab should not rescan or lose its report")
-        const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
-        if (!refresh) { finish(); return }
-        refresh.clicked()
+        const discard = button("Discard")
+        if (!discard || !discard.enabled || controls().filter(object => object.text === "Discard"
+            && typeof object.clicked === "function").length !== 1) {
+          failures.push("discard: expected one button, for the unpushed branch only"); finish(); return
+        }
+        discard.clicked()
         phase = 6
-      } else if (phase === 6 && tops(error).length === 1) {
+      } else if (phase === 6 && button("Continue to confirmation")) {
+        const preview = controls().find(object => object.text === "Repository: /work/<branch>")
+        if (!preview || preview.textFormat !== Text.PlainText || tops("Commit: " + oid).length !== 1
+            || tops("Machine: away").length !== 1 || tops("Branch: refs/heads/topic").length !== 1)
+          failures.push("discard: preview did not show the exact target as plain text")
+        button("Continue to confirmation").clicked()
+        phase = 7
+      } else if (phase === 7 && dialog()) {
+        if (dialog().selectedIndex !== 0) failures.push("discard: dialog did not default to Cancel")
+        dialog().handleKey({key: Qt.Key_Escape})
+        calls.reload()
+        if (dialog() || button("Continue to confirmation") || calls.text().includes("unsaved discard confirm"))
+          failures.push("discard: Cancel did not clear the preview without applying")
+        button("Discard").clicked()
+        phase = 8
+      } else if (phase === 8 && button("Continue to confirmation")) {
+        button("Continue to confirmation").clicked()
+        dialog().confirmed()
+        phase = 9
+      } else if (phase === 9 && tops("<b>branch tip changed</b>").length === 1) {
+        if (controls().find(object => object.text === "<b>branch tip changed</b>").textFormat !== Text.PlainText)
+          failures.push("discard: refusal was not plain text")
+        objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible).clicked()
+        phase = 10
+      } else if (phase === 10 && button("Discard") && button("Discard").enabled) {
+        if (tops("<b>branch tip changed</b>").length !== 1) failures.push("discard: refresh lost the refusal")
+        button("Discard").clicked()
+        phase = 11
+      } else if (phase === 11 && button("Continue to confirmation")) {
+        button("Continue to confirmation").clicked()
+        dialog().confirmed()
+        phase = 12
+      } else if (phase === 12 && !button("Discard") && tops("git branch -- topic " + oid).length === 1) {
+        const restore = controls().find(object => object.text === "git branch -- topic " + oid)
+        if (!restore.readOnly || !restore.selectByMouse || restore.textFormat !== TextEdit.PlainText
+            || tops("To restore, run in /work/<branch> on away:").length !== 1)
+          failures.push("discard: verified recovery was not copyable with the repo and host named")
+        restore.selectAll()
+        if (restore.selectedText !== restore.text) failures.push("discard: the full recovery command was not selectable")
+        objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible).clicked()
+        phase = 13
+      } else if (phase === 13 && tops(error).length === 1) {
         if (tops(work).length !== 1) failures.push("unsaved: refresh failure hid last good work")
         const found = objects()
         const keys = found.find(object => typeof object.textKey === "function")
         const refresh = found.find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         if (keys) keys.textKey("r", 0)
         if (!refresh || refresh.enabled) failures.push("unsaved: r did not start a scan")
-        phase = 7
-      } else if (phase === 7) {
+        phase = 14
+      } else if (phase === 14) {
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         if (refresh && refresh.enabled && tops(error).length === 1) finish()
       }

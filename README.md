@@ -618,6 +618,10 @@ Click **Ask** on an item from a successful scan, then choose a harness and, opti
 
 **Open terminal** starts an interactive session in that checkout, using SSH for a peer. The peer needs the selected harness on its login shell’s `PATH`, not Omaintain. Ask starts with a read-only briefing: inspect the work, recommend what to do, then wait for your decision. It does not bypass tool approvals or start a maintenance run. Pi starts with read-only tools because it does not prompt for tool approval.
 
+**Discard** is only for unpushed local branches. Review the machine, repository, branch and full commit ID before confirming. Discard refuses checked-out or protected branches and stale previews. It does not remove worktrees, change files, or contact Git remotes. Leave uncommitted edits and stale worktrees to Ask.
+
+Discard needs the guarded Orchestrator `git-drop-merged` helper on the item's machine. The helper keeps the confirmed commit under `refs/git-drop-merged/recovery/`. You can select and copy the restore command from the panel; run it in the named repository on the named machine. If the result is unclear, inspect those recovery refs there before retrying.
+
 `omaintain unsaved fetch [--drift PATH]` prints the same report as JSON. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
 
 ## Development

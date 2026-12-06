@@ -29,8 +29,13 @@ Panel {
     if (safe !== "") Qt.openUrlExternally(safe)
   }
 
+  function cancelDiscard() {
+    discardConfirm.opened = false
+    unsaved.cancelDiscard()
+  }
+
   onOpenedChanged: {
-    if (!opened) return
+    if (!opened) { cancelDiscard(); return }
     forks.skillsDue = true
     forks.forgetListings()  // the Agent section lists the roles' models again
     forks.refresh(true)
@@ -44,7 +49,10 @@ Panel {
   }
 
   Service { id: forks }
-  UnsavedService { id: unsaved }
+  UnsavedService {
+    id: unsaved
+    onDiscardPreviewChanged: if (discardPreview) frontFlick.contentY = 0
+  }
   Translations { id: unsavedStrings; directory: Qt.resolvedUrl("i18n") }
 
   // A fork's row, with its strip under it; the Forks tab's rows, those on and those folded away alike.
@@ -908,6 +916,7 @@ Panel {
     property bool flipped: false
     property string front: "forks"
     readonly property bool onUnsaved: view.front === "unsaved"
+    onOnUnsavedChanged: if (!onUnsaved) root.cancelDiscard()
     property bool offOpen: false  // the fold of the rows that are off
     property string tab: "forks"  // the tab of the settings: "forks" | "upkeep"
     property bool machines: false
@@ -1012,8 +1021,10 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: discardConfirm.opened
       onCloseRequested: {
-        if (root.resetConfirmOpen) root.resetConfirmOpen = false
+        if (discardConfirm.opened || unsaved.discardPreview) root.cancelDiscard()
+        else if (root.resetConfirmOpen) root.resetConfirmOpen = false
         else if (root.findingsText !== "") root.findingsText = ""
         else if (view.flipped) view.flipped = false
         else if (root.expandedSlug !== "") root.expandedSlug = ""
@@ -1081,7 +1092,7 @@ Panel {
                   tooltipText: unsavedStrings.t("unsaved.refresh")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
-                  enabled: !unsaved.loading && !unsaved.asking
+                  enabled: unsaved.canRefresh
                   onClicked: unsaved.refresh()
                 }
               }
@@ -1135,6 +1146,7 @@ Panel {
               scan: unsaved
               askPicker: askControls
               strings: unsavedStrings
+              onConfirmDiscardRequested: discardConfirm.opened = true
               foreground: root.foreground
               dim: root.dim
               urgent: root.urgent
@@ -1961,6 +1973,31 @@ Panel {
         onConfirmed: {
           root.resetConfirmOpen = false
           forks.instructions("reset", root.resetReview, root.resetUpkeep)
+        }
+      }
+
+      ConfirmDialog {
+        id: discardConfirm
+        anchors.fill: parent
+        z: 10
+        message: unsavedStrings.t("unsaved.confirmDiscard")
+        confirmText: unsavedStrings.t("unsaved.discardBranch")
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        onOpenedChanged: {
+          if (opened) {
+            selectedIndex = 0
+            forceActiveFocus()
+          } else keyCatcher.forceActiveFocus()
+        }
+        Keys.onPressed: function(event) {
+          if (!event.isAutoRepeat) handleKey(event)
+          event.accepted = true
+        }
+        onCanceled: root.cancelDiscard()
+        onConfirmed: {
+          opened = false
+          unsaved.confirmDiscard()
         }
       }
 

@@ -1,0 +1,257 @@
+"""The real CLI, disposable Git repositories, and stand-ins for SSH and the installed helper."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from support import ROOT, STAND_INS
+
+
+CLI = ROOT / "omaintain"
+PROTOCOL = "git-drop-merged/discard-guarded/v1"
+MARKER = "# " + PROTOCOL
+RECOVERY = "refs/git-drop-merged/recovery/" + "1" * 32
+HELPER = '''#!/usr/bin/env bash
+__MARKER__
+exec python3 -I -B - "$0" "$@" <<'PY'
+import json, os, shlex, subprocess, sys
+from pathlib import Path
+
+home = Path.home()
+assert Path(sys.argv.pop(1)).resolve() == home / 'bin/helper'
+mode = (home / 'mode').read_text() if (home / 'mode').exists() else ''
+(home / 'helper.calls').write_text(json.dumps([os.getcwd(), os.environ.get('ITEM_HOST'), *sys.argv[1:]]))
+assert len(sys.argv) == 4 and sys.argv[1] == '--discard-guarded'
+ref, oid = sys.argv[2:]
+if mode == 'refusal':
+    sys.exit('guarded discard: active orchestrate job <job>')
+recovery = '__RECOVERY__'
+if mode != 'no-ref':
+    subprocess.run(['git', 'update-ref', '--stdin'],
+                   input=f'create {recovery} {oid}\\ndelete {ref} {oid}\\n', text=True, check=True)
+receipt = dict(protocol='__PROTOCOL__', ref=ref, oid=oid, recovery_ref=recovery,
+               restore=shlex.join(['git', 'branch', '--', ref.removeprefix('refs/heads/'), oid]))
+if mode in receipt:
+    receipt[mode] = 'wrong'
+print(json.dumps(receipt))
+if mode == 'nonzero':
+    sys.exit('guarded discard: partial failure <job>')
+PY
+'''.replace('__MARKER__', MARKER).replace('__RECOVERY__', RECOVERY).replace('__PROTOCOL__', PROTOCOL)
+
+
+class Discard(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / "config"),
+                    "PATH": f"{self.bin}:{STAND_INS}:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
+        self.repo = self.home / "repo with ' $(touch NO)"
+        self.git("init", "-qb", "main", str(self.repo), cwd=self.home)
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("commit", "--allow-empty", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("remote", "add", "origin", "https://example.invalid/no-network")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.branch = "topic/$'topic;&"
+        self.ref = "refs/heads/" + self.branch
+        self.git("switch", "-qc", self.branch)
+        self.git("commit", "--allow-empty", "-qm", "unpushed")
+        self.oid = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "main")
+        self.git("branch", "keep", self.base)
+        (self.repo / "untracked").write_text("keep")
+        self.installed = self.home / ".pi/agent/scripts/git-drop-merged"
+        self.installed.parent.mkdir(parents=True)
+        self.helper = self.tool("helper", HELPER, literal=True)
+        self.installed.symlink_to(self.helper)
+        self.tailnet()
+        self.tool("tailscale", 'if [ "${ITEM_HOST:-}" = peer ]; then cat "$HOME/peer"; else cat "$HOME/tailnet"; fi')
+        self.tool("ssh", '''
+[ "$1 $2 $3 $4 $5 $6" = "-o BatchMode=yes -o ConnectTimeout=5 -- away" ] || exit 255
+echo called >> "$HOME/ssh.calls"
+echo 'login banner'
+export ITEM_HOST=peer
+exec /bin/sh -c "$7"
+''')
+
+    def tool(self, name, script, literal=False):
+        path = self.bin / name
+        path.write_text(script if literal else "#!/bin/sh\n" + script + "\n")
+        path.chmod(0o700)
+        return path
+
+    def tailnet(self, online=True, ambiguous=False, peer_id="node-away", observed_id=None):
+        desk = {"ID": "node-desk", "DNSName": "desk.test."}
+        peer = {"ID": peer_id, "DNSName": "away.test.", "Online": online}
+        peers = {"one": peer, **({"two": peer} if ambiguous else {})}
+        (self.home / "tailnet").write_text(json.dumps({"Self": desk, "Peer": peers}))
+        (self.home / "peer").write_text(json.dumps({"Self": {**peer, "ID": observed_id or peer_id}}))
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["/usr/bin/git", *args], cwd=cwd or self.repo, env=self.env,
+                              capture_output=True, text=True, check=True, timeout=5).stdout.strip()
+
+    def cli(self, approval=None, *, path=None, ref=None, machine=None):
+        argv = [str(CLI), "unsaved", "discard", "confirm" if approval else "preview",
+                f"--path={path or self.repo}", f"--ref={ref or self.ref}"]
+        if machine:
+            argv += [f"--machine={machine}"]
+        if approval:
+            argv += [f"--oid={approval['oid']}", f"--fingerprint={approval['fingerprint']}"]
+        done = subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=12)
+        self.assertTrue(done.stdout, done.stderr)
+        return done.returncode, json.loads(done.stdout)
+
+    def preview(self, **kwargs):
+        code, result = self.cli(**kwargs)
+        self.assertEqual(code, 0, result)
+        return result
+
+    def unused(self):
+        self.assertFalse((self.home / "helper.calls").exists())
+        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
+        self.assertEqual(self.git("for-each-ref", "refs/git-drop-merged/"), "")
+
+    def test_preview_leaves_refs_untouched_and_confirm_uses_exact_argv(self):
+        linked = self.home / "linked"
+        self.git("worktree", "add", "-q", str(linked), "keep")
+        listing = self.git("worktree", "list", "--porcelain")
+        preview = self.preview()
+        self.assertEqual((preview["machine"], preview["repo"], preview["ref"], preview["oid"]),
+                         ("desk", str(self.repo), self.ref, self.oid))
+        self.unused()
+        code, result = self.cli(preview)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["recovery_ref"], RECOVERY)
+        self.assertEqual(self.git("rev-parse", RECOVERY), self.oid)
+        self.assertEqual(self.git("branch", "--list", self.branch), "")
+        self.assertIn("changed", self.cli(preview)[1]["error"])
+        self.assertEqual(self.git("rev-parse", "keep"), self.base)
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), listing)
+        self.assertEqual((self.repo / "untracked").read_text(), "keep")
+        calls = json.loads((self.home / "helper.calls").read_text())
+        self.assertEqual(calls, [str(self.repo), None, "--discard-guarded", self.ref, self.oid])
+        subprocess.run(["/bin/sh", "-c", result["restore"]], cwd=self.repo, env=self.env, check=True, timeout=5)
+        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
+        self.assertFalse((self.repo / "NO").exists())
+
+    def test_confirm_returns_restore_for_long_unicode_target(self):
+        repo = self.home
+        while len(str(repo)) + 102 < 1024:
+            repo /= "é" * 100
+        repo /= "é" * (1023 - len(str(repo)))
+        repo.parent.mkdir(parents=True)
+        self.repo.rename(repo)
+        self.repo = repo
+        branch = "/".join(["é" * 100] * 2)
+        self.git("branch", "-m", self.branch, branch)
+        self.branch, self.ref = branch, "refs/heads/" + branch
+
+        preview = self.preview()
+        self.unused()
+        code, result = self.cli(preview)
+        self.assertEqual(self.git("rev-parse", RECOVERY), self.oid)
+        self.assertEqual(self.git("branch", "--list", self.branch), "")
+        self.assertEqual(code, 0, result)
+        subprocess.run(["/bin/sh", "-c", result["restore"]], cwd=self.repo, env=self.env, check=True, timeout=5)
+        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
+
+    def test_refuses_stale_or_unsupported_targets(self):
+        preview = self.preview()
+        self.git("branch", "other", self.oid)
+        self.assertNotEqual(self.cli(preview, ref="refs/heads/other")[0], 0)
+        twin = self.home / "twin"
+        self.git("clone", "-q", str(self.repo), str(twin))
+        self.git("branch", self.branch, self.oid, cwd=twin)
+        self.git("update-ref", "-d", f"refs/remotes/origin/{self.branch}", cwd=twin)
+        self.git("update-ref", "-d", "refs/remotes/origin/other", cwd=twin)
+        self.assertIn("does not match the preview", self.cli(preview, path=twin)[1]["error"])
+        self.git("update-ref", "refs/remotes/origin/other", self.oid)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other")
+        self.assertIn("default branch", self.cli(ref="refs/heads/other")[1]["error"])
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("update-ref", "-d", "refs/remotes/origin/other")
+        (self.repo / "sub").mkdir()
+        self.assertNotEqual(self.cli(path=self.repo / "sub")[0], 0)
+        self.assertNotEqual(self.cli(ref="refs/heads/main")[0], 0)
+        self.git("worktree", "add", "-q", str(self.home / "another"), self.branch)
+        self.assertIn("checked out", self.cli()[1]["error"])
+        self.assertNotEqual(self.cli(preview)[0], 0)
+        self.assertNotEqual(self.cli(path=self.home / "another")[0], 0)
+        self.git("worktree", "remove", str(self.home / "another"))
+        self.git("update-ref", f"refs/remotes/origin/{self.branch}", self.oid)
+        self.assertIn("unpushed", self.cli(preview)[1]["error"])
+        self.git("update-ref", "-d", f"refs/remotes/origin/{self.branch}")
+        self.unused()
+        self.git("update-ref", self.ref, self.base)
+        self.assertIn("changed", self.cli(preview)[1]["error"])
+        self.assertFalse((self.home / "helper.calls").exists())
+
+    def test_missing_marker_and_helper_disappearing_never_execute(self):
+        preview = self.preview()
+        self.helper.write_text(HELPER.replace(MARKER, MARKER + "-incompatible"))
+        self.assertIn("helper", self.cli()[1]["error"])
+        self.assertIn("helper", self.cli(preview)[1]["error"])
+        self.installed.unlink()
+        self.assertIn("helper", self.cli()[1]["error"])
+        self.unused()
+
+    def test_confirm_does_not_execute_helper_replaced_during_inspection(self):
+        preview = self.preview()
+        self.tool("replacement", 'touch "$HOME/unsupported-ran"; exit 13')
+        self.tool("git", '''
+if [ -f "$HOME/bin/replacement" ]; then mv "$HOME/bin/replacement" "$HOME/bin/helper"; fi
+exec /usr/bin/git "$@"
+''')
+        code, result = self.cli(preview)
+        self.assertFalse((self.home / "unsupported-ran").exists(), result)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["recovery_ref"], RECOVERY)
+
+    def test_confirm_requires_the_canonical_path_from_preview(self):
+        alias = "~/" + self.repo.name
+        preview = self.preview(path=alias)
+        self.assertEqual(preview["repo"], str(self.repo))
+        code, result = self.cli(preview, path=alias)
+        self.assertNotEqual(code, 0, result)
+        self.unused()
+        self.assertIn("canonical", result["error"])
+        code, result = self.cli(preview, path=preview["repo"])
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["recovery_ref"], RECOVERY)
+
+    def test_remote_bound_to_both_discovered_and_observed_node(self):
+        preview = self.preview(machine="away")
+        self.assertEqual(preview["machine"], "away")
+        self.assertNotEqual(self.cli(preview)[0], 0)
+        for props in ({"online": False}, {"ambiguous": True}, {"observed_id": "wrong"}, {"peer_id": "new"}):
+            self.tailnet(**props)
+            self.assertNotEqual(self.cli(preview, machine="away")[0], 0)
+        self.assertEqual((self.home / "ssh.calls").read_text().splitlines(), ["called"] * 3)
+        self.unused()
+        self.tailnet()
+        code, result = self.cli(preview, machine="away")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(json.loads((self.home / "helper.calls").read_text())[1], "peer")
+
+    def test_real_refusal_and_invalid_receipts_are_not_success(self):
+        for mode in ("refusal", "protocol", "ref", "oid", "restore", "recovery_ref", "no-ref", "nonzero"):
+            with self.subTest(mode=mode):
+                preview = self.preview()
+                (self.home / "mode").write_text(mode)
+                code, result = self.cli(preview)
+                self.assertNotEqual(code, 0, result)
+                self.assertNotIn("restore", result)
+                if mode in ("refusal", "nonzero"):
+                    self.assertIn("<job>", result["error"])
+                self.git("update-ref", self.ref, self.oid)
+                self.git("update-ref", "-d", RECOVERY)
