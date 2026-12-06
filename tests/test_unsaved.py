@@ -148,6 +148,24 @@ python3 -c 'import json, os, sys; print(json.dumps([os.getcwd(), *sys.argv[1:]])
         self.assertFalse((self.path / "SHOULD_NOT_EXIST").exists())
         self.assertNotEqual(self.ask("codex", "--machine=-oProxyCommand=bad").returncode, 0)
 
+    def test_panel_launch_returns_when_the_terminal_starts_and_reports_startup_failure(self):
+        self.ask_tools()
+        self.tool("codex", "exit 0")
+        self.tool("omarchy-launch-terminal", "echo 'could not open terminal' >&2; exit 45")
+        failed = self.ask("codex", "--return-on-start")
+        self.assertEqual(failed.returncode, 45, failed.stderr)
+        self.assertIn("could not open terminal", failed.stderr)
+
+        self.tool("omarchy-launch-terminal", '''
+shift
+"$@" || exit $?
+sleep 2
+: > "$HOME/window-closed"
+''')
+        launched = self.ask("codex", "--return-on-start")
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertFalse((self.home / "window-closed").exists(), "Ask waited for the window to close")
+
     def test_ask_rejects_options_and_reports_missing_harness_or_directory(self):
         self.ask_tools()
         patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin"}).start()
