@@ -41,6 +41,14 @@ review_listing() {
 
 echo "$*" >> "$PANEL_TEST_CALLS"
 case "$*" in
+  "unsaved fetch")
+    if [[ $(grep -c '^unsaved fetch$' "$PANEL_TEST_CALLS") -gt 1 ]]; then
+      chmod a-x -- "$0" # the next refresh also exercises failure to start the copied helper
+      echo '{"total":0,"machines":[]}'
+      exit 1
+    fi
+    echo '{"fetched_at":"2026-11-21T10:00:00Z","total":1,"machines":[{"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[{"kind":"uncommitted","repo":"<b>project</b>","text":"1 uncommitted file on topic","path":"/work/project"}]},{"name":"away","local":false,"status":"failed","seen_at":null,"items":[]}]}'
+    ;;
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   set-agent*) sleep 0.5; echo '{"chosen":{"custom":"my-agent","model":"sonnet"},"model":"sonnet"}' ;;
   "set-review off") sleep 0.4; echo '{"enabled":false,"agent":{}}' ;;
