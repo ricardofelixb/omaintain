@@ -52,7 +52,7 @@ Panel {
   UnsavedService {
     id: unsaved
     onDiscardPreviewChanged: if (discardPreview) frontFlick.contentY = 0
-    onAskErrorChanged: if (askError) frontFlick.contentY = 0
+    onAskErrorChanged: if (askError && view.onUnsaved) frontFlick.contentY = 0
   }
   Translations { id: unsavedStrings; directory: Qt.resolvedUrl("i18n") }
 
