@@ -155,6 +155,7 @@ ShellRoot {
     property int ticks: 0
     property int phase: 0
     property string maintenanceSettings: ""
+    property var savedForkList
     property UnsavedService recreated: null
     readonly property string oid: "1111111111111111111111111111111111111111"
     function dialog() { return objects().find(object => object.confirmText === "Discard branch" && object.visible) }
@@ -240,6 +241,24 @@ ShellRoot {
           failures.push("ask: changed Forks or Upkeep settings")
         if (tops(error).length || tops(work).length !== 1 || (commands.match(/^unsaved fetch$/gm) || []).length !== 1)
           failures.push("unsaved: revisiting the tab should not rescan or lose its report")
+        action("Ask", 2).clicked()
+        savedForkList = forks.savedForks
+        forks.status = "ok"
+        forks.savedForks = Array.from({length: 20}, (_, index) => ({slug: "owner/scroll-" + index, enabled: true}))
+        view.showFront("forks")
+        tops("scroll-0")
+        card.front.contentY = 240
+        if (Math.abs(card.front.contentY - 240) > 1) failures.push("ask: fixture did not scroll Forks")
+        phase = 22
+      } else if (phase === 22 && objects().some(object => object instanceof UnsavedService
+          && object.askError === "Harness unavailable on other")) {
+        if (Math.abs(card.front.contentY - 240) > 1)
+          failures.push("ask: late launch failure reset Forks scroll to " + card.front.contentY)
+        forks.savedForks = savedForkList
+        forks.status = "logged-out"
+        view.showFront("unsaved")
+        if (tops("Harness unavailable on other").length !== 1 || Math.abs(card.front.contentY) > 1)
+          failures.push("ask: returning to Unsaved Work did not reveal the late error")
         const discard = button("Discard")
         if (!discard || !discard.enabled || controls().filter(object => object.text === "Discard"
             && typeof object.clicked === "function").length !== 1) {

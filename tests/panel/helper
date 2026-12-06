@@ -74,6 +74,10 @@ case "$*" in
     fi
     echo 'ask launched' >> "$PANEL_TEST_CALLS" ;;
   'unsaved ask --machine=other --path=/work/extra --kind=worktree --detail=A dirty worktree --return-on-start')
+    if [[ -f "$PANEL_TEST_CALLS.late-ask" ]]; then
+      echo 'Harness unavailable on other' >&2; exit 1
+    fi
+    touch "$PANEL_TEST_CALLS.late-ask"
     echo 'ask launched' >> "$PANEL_TEST_CALLS" ;;
   'unsaved discard preview --machine=away --path=/work/<branch> --ref=refs/heads/topic')
     echo '{"machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222"}' ;;
