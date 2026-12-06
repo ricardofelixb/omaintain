@@ -52,7 +52,7 @@ case "$*" in
   'unsaved harnesses --machine=away') echo '[{"id":"codex","name":"Codex"},{"id":"pi","name":"pi"}]' ;;
   'unsaved models --machine=away --preset=codex')
     echo '{"preset":"codex","listed":true,"models":[{"id":"peer-model","efforts":["low"]}],"efforts":["high"]}' ;;
-  'unsaved ask --machine=away --preset=codex --path=/work/project --kind=uncommitted --detail=1 uncommitted file on topic --model=peer-model --effort=low')
+  'unsaved ask --machine=away --preset=codex --path=/work/project --kind=uncommitted --detail=1 uncommitted file on topic --model=peer-model --effort=low --return-on-start')
     if ! gate ask-failed; then
       touch "$PANEL_TEST_CALLS.ask-failed"
       echo '<b>terminal unavailable</b>' >&2

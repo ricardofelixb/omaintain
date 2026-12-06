@@ -115,6 +115,7 @@ def parser() -> argparse.ArgumentParser:
         if action == "ask":
             work.add_argument("--path", required=True)
             work.add_argument("--kind", required=True, choices=("uncommitted", "unpushed", "worktree"))
+            work.add_argument("--return-on-start", action="store_true", help="return when the terminal starts")
             for flag in ("detail", "model", "effort"):
                 work.add_argument("--" + flag, default="")
     forks = commands.add_parser("forks", allow_abbrev=False, help="list your forks and their switches")

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from . import agents
 from .tailnet import resolve_ssh, self_name, shell_path, ssh_aliases, tailnet_peers, tailscale_status
@@ -160,6 +161,8 @@ def fetch(drift):
 
 # The terminal inherits the harness's TTY. Keep errors (including SSH's) visible even in terminals that close on exit.
 KEEP_FAILURE = '''
+if [ -n "$1" ]; then (: > "$1") 2>/dev/null; fi
+shift
 "$@"
 status=$?
 if [ "$status" -ne 0 ]; then
@@ -251,6 +254,28 @@ def interactive_args(target, preset, model, effort, kind, detail):
     return args
 
 
+def open_terminal(command, *, return_on_start):
+    terminal = ["omarchy-launch-terminal", "--", "/bin/sh", "-c", KEEP_FAILURE, "ask"]
+    if not return_on_start:
+        return subprocess.run([*terminal, "", *command]).returncode
+    # Scope-based launchers can wait for the window to close. Acknowledge from inside the terminal,
+    # and give the launcher its own output sink so it cannot keep the panel's pipes open.
+    with tempfile.TemporaryDirectory(prefix="omaintain-ask-") as directory, tempfile.TemporaryFile() as output:
+        ready = Path(directory) / "ready"
+        child = subprocess.Popen([*terminal, str(ready), *command], stdin=subprocess.DEVNULL,
+                                 stdout=output, stderr=subprocess.STDOUT)
+        while True:
+            status = child.poll()
+            if status is not None:
+                if status:
+                    output.seek(0)
+                    print(output.read().decode(errors="replace"), end="", file=sys.stderr)
+                return status
+            if ready.exists():
+                return 0
+            time.sleep(0.05)
+
+
 def ask_command(args):
     try:
         target = item_target(args.machine)
@@ -267,7 +292,7 @@ def ask_command(args):
             raise agents.Error("Ask needs an absolute checkout path or a path starting with ~/")
         harness = interactive_args(target, preset, args.model, args.effort, args.kind, args.detail)
         command = on_item_host(target, ["/bin/sh", "-c", IN_CHECKOUT, "ask", args.path, *harness], tty=True)
-        return subprocess.run(["omarchy-launch-terminal", "--", "/bin/sh", "-c", KEEP_FAILURE, "ask", *command]).returncode
+        return open_terminal(command, return_on_start=args.return_on_start)
     except (agents.Error, OSError, subprocess.SubprocessError, ValueError) as failure:
         print(f"Ask: {failure}", file=sys.stderr)
         return 1

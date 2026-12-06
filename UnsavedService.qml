@@ -76,7 +76,7 @@ Item {
   function launchAsk() {
     if (!askItem || !preset || !canAsk(askMachine, askItem)) return
     runAsk("ask", ["--preset=" + preset, "--path=" + askItem.path, "--kind=" + askItem.kind,
-      "--detail=" + askItem.text, "--model=" + model, "--effort=" + effort])
+      "--detail=" + askItem.text, "--model=" + model, "--effort=" + effort, "--return-on-start"])
   }
 
   function runAsk(action, flags) {

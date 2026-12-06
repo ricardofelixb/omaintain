@@ -158,13 +158,14 @@ python3 -c 'import json, os, sys; print(json.dumps([os.getcwd(), *sys.argv[1:]])
 
         self.tool("omarchy-launch-terminal", '''
 shift
+: > "$HOME/window-open"
 "$@" || exit $?
-sleep 2
-: > "$HOME/window-closed"
+# Stay open until the test cleans up its home. Waiting for this process would time out the CLI call.
+while [ -d "$HOME" ]; do sleep 0.05; done
 ''')
         launched = self.ask("codex", "--return-on-start")
         self.assertEqual(launched.returncode, 0, launched.stderr)
-        self.assertFalse((self.home / "window-closed").exists(), "Ask waited for the window to close")
+        self.assertTrue((self.home / "window-open").exists())
 
     def test_ask_rejects_options_and_reports_missing_harness_or_directory(self):
         self.ask_tools()
