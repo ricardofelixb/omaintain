@@ -967,10 +967,20 @@ Panel {
         else if (root.resetConfirmOpen) root.resetConfirmOpen = false
         else if (root.findingsText !== "") root.findingsText = ""
         else if (view.flipped) view.flipped = false
+        else if (view.onUnsaved && unsavedWork.expandedRow) unsavedWork.expandedRow = null
         else if (root.expandedSlug !== "") root.expandedSlug = ""
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
+      onMoveRequested: function(dx, dy) {
+        if (view.flipped || !view.onUnsaved || dy === 0) return
+        const button = unsavedWork.focusDisclosure(dy)
+        if (!button) return
+        const top = button.mapToItem(front, 0, 0).y
+        const bottom = top + button.height
+        if (top < frontFlick.contentY) frontFlick.contentY = top
+        else if (bottom > frontFlick.contentY + frontFlick.height) frontFlick.contentY = Math.max(0, bottom - frontFlick.height)
+      }
       onTextKey: function(text) {
         if (text !== "r" && text !== "R") return
         if (!view.flipped && view.onUnsaved) unsaved.refresh()

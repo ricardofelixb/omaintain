@@ -18,9 +18,33 @@ Column {
   readonly property string summary: scan.loading ? strings.t("unsaved.scanning")
     : scan.report ? strings.tn("unsaved.count", total).arg(I18n.formatNumber(total)) : ""
   spacing: Style.space(10)
+  property Item expandedRow: null
+  onVisibleChanged: if (!visible) expandedRow = null
+
+  function focusDisclosure(step) {
+    const buttons = []
+    for (let i = 0; i < machineRows.count; i++) {
+      const rows = machineRows.itemAt(i).rows
+      for (let j = 0; j < rows.count; j++) buttons.push(rows.itemAt(j).disclosure)
+    }
+    if (buttons.length === 0) return null
+    const current = buttons.findIndex(button => button.focus)
+    const next = current < 0 ? (step > 0 ? 0 : buttons.length - 1) : current + step
+    const button = buttons[Math.max(0, Math.min(buttons.length - 1, next))]
+    button.forceActiveFocus(Qt.TabFocusReason)
+    return button
+  }
+
+  function itemSummary(item) {
+    if (item.kind === "worktree") return strings.t("unsaved.staleWorktree")
+    const files = item.kind === "uncommitted"
+    if (!item.count) return strings.t(files ? "unsaved.uncommitted" : "unsaved.unpushed")
+    return strings.tn(files ? "unsaved.files" : "unsaved.commits", item.count).arg(I18n.formatNumber(item.count))
+  }
 
   function machineStatus(machine) {
-    const states = {offline: "unsaved.offline", failed: "unsaved.scanFailed", unknown: "unsaved.unknown"}
+    const states = {offline: "unsaved.offline", failed: "unsaved.scanFailed", unknown: "unsaved.unknown",
+      unsupported: "unsaved.unsupported"}
     const state = states[machine.status] ? strings.t(states[machine.status]) : ""
     if (!machine.seen_at || (machine.status === "ok" && !scan.failed)) return state
     const date = new Date(machine.seen_at)
@@ -114,12 +138,28 @@ Column {
     }
   }
 
+  WorkText {
+    visible: !!root.scan.report && !root.scan.loading && machineRows.count === 0
+    text: root.strings.t("unsaved.empty")
+    color: root.dim
+  }
+
+  component SummaryText: Text {
+    textFormat: Text.PlainText
+    font.family: root.fontFamily
+    maximumLineCount: 1
+    elide: Text.ElideRight
+  }
+
   Repeater {
-    model: root.scan.report ? root.scan.report.machines : []
+    id: machineRows
+    model: root.scan.report ? root.scan.report.machines.filter(machine => machine.items.length > 0
+      || ((machine.status !== "ok" || root.scan.failed) && (machine.local || !!machine.seen_at))) : []
 
     Column {
       id: machine
       required property var modelData
+      property alias rows: workRows
       width: root.width
       spacing: Style.space(10)
 
@@ -134,79 +174,119 @@ Column {
 
         WorkText {
           visible: text !== ""
-          text: root.machineStatus(machine.modelData) || (machine.modelData.status === "ok"
-            && !root.scan.failed && machine.modelData.items.length === 0 ? root.strings.t("unsaved.clean") : "")
+          text: root.machineStatus(machine.modelData)
           color: root.dim
           font.pixelSize: Style.font.caption
         }
       }
 
       Repeater {
+        id: workRows
         model: machine.modelData.items
 
-        RowLayout {
+        ColumnLayout {
           id: work
           required property var modelData
+          readonly property bool expanded: root.expandedRow === work
+          property alias disclosure: detailsButton
           width: machine.width
-          spacing: Style.space(8)
+          spacing: 0
 
-          ColumnLayout {
+          RowLayout {
             Layout.fillWidth: true
-            spacing: Style.space(1)
+            spacing: Style.space(8)
 
-            Text {
+            Item {
+              id: brief
               Layout.fillWidth: true
-              visible: text !== ""
-              text: work.modelData.repo || ""
-              textFormat: Text.PlainText
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              elide: Text.ElideRight
+              implicitHeight: Math.max(repoLabel.implicitHeight, kindLabel.implicitHeight)
+
+              SummaryText {
+                id: repoLabel
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Math.max(0, brief.width - kindLabel.width - Style.space(6)))
+                text: work.modelData.repo || ""
+                color: root.foreground
+                font.pixelSize: Style.font.body
+              }
+
+              SummaryText {
+                id: kindLabel
+                anchors.verticalCenter: parent.verticalCenter
+                x: repoLabel.width > 0 ? repoLabel.width + Style.space(6) : 0
+                width: Math.min(implicitWidth, brief.width)
+                text: root.itemSummary(work.modelData)
+                color: root.dim
+                font.pixelSize: Style.font.caption
+              }
             }
 
-            Text {
-              Layout.fillWidth: true
-              text: work.modelData.text
-              textFormat: Text.PlainText
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
+            Button {
+              id: detailsButton
+              iconText: work.expanded ? "󰅃" : "󰅀"
+              tooltipText: root.strings.t(work.expanded ? "unsaved.hideDetails" : "unsaved.showDetails")
+              foreground: root.dim
+              fontFamily: root.fontFamily
+              iconSize: Style.font.body
+              horizontalPadding: Style.space(2)
+              focusable: true
+              Accessible.role: Accessible.Button
+              Accessible.name: work.modelData.repo ? tooltipText + ": " + work.modelData.repo : tooltipText
+              Accessible.onPressAction: clicked()
+              onClicked: root.expandedRow = work.expanded ? null : work
             }
 
-            Text {
-              Layout.fillWidth: true
-              visible: text !== ""
-              text: work.modelData.path || ""
-              textFormat: Text.PlainText
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
+            Button {
+              visible: machine.modelData.status === "ok" && !!work.modelData.path
+                && work.modelData.kind === "unpushed" && !!work.modelData.branch
+              enabled: root.scan.canAsk(machine.modelData, work.modelData)
+              text: root.strings.t("unsaved.discard")
+              focusable: true
+              foreground: root.urgent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              onClicked: root.scan.previewDiscard(machine.modelData, work.modelData)
+            }
+            Button {
+              visible: machine.modelData.status === "ok" && !!work.modelData.path
+              enabled: root.scan.canAsk(machine.modelData, work.modelData)
+              text: root.strings.t("unsaved.ask")
+              focusable: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              onClicked: root.scan.launchAsk(machine.modelData, work.modelData)
             }
           }
 
-          Button {
-            visible: machine.modelData.status === "ok" && !!work.modelData.path
-              && work.modelData.kind === "unpushed" && !!work.modelData.branch
-            enabled: root.scan.canAsk(machine.modelData, work.modelData)
-            text: root.strings.t("unsaved.discard")
-            focusable: true
-            foreground: root.urgent
-            fontFamily: root.fontFamily
-            fontSize: Style.font.caption
-            onClicked: root.scan.previewDiscard(machine.modelData, work.modelData)
-          }
-          Button {
-            visible: machine.modelData.status === "ok" && !!work.modelData.path
-            enabled: root.scan.canAsk(machine.modelData, work.modelData)
-            text: root.strings.t("unsaved.ask")
-            focusable: true
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            fontSize: Style.font.caption
-            onClicked: root.scan.launchAsk(machine.modelData, work.modelData)
+          Loader {
+            active: work.expanded
+            visible: active
+            Layout.fillWidth: true
+            Layout.topMargin: Style.space(4)
+            Layout.bottomMargin: Style.space(4)
+
+            sourceComponent: Column {
+              spacing: Style.space(3)
+
+              WorkText {
+                visible: text !== ""
+                text: work.modelData.text || ""
+              }
+
+              TextEdit {
+                width: parent.width
+                visible: text !== ""
+                text: work.modelData.path || ""
+                textFormat: TextEdit.PlainText
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.Wrap
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
           }
         }
       }

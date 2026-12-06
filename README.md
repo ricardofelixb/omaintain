@@ -612,7 +612,9 @@ omaintain upkeep run [--repo owner/repo [--now]]       # a run now; --now starts
 
 ## Unsaved Work
 
-The **Unsaved Work** tab lists uncommitted files, unpushed commits and stale worktrees here and on discovered tailnet peers, regardless of the maintenance runner. It checks on the first visit and when you click Refresh or press `r`. If a machine is offline or its scan fails, the tab keeps its last successful report and shows when it was collected. Maintenance warnings are not part of this list.
+The **Unsaved Work** tab lists uncommitted files, unpushed commits and stale worktrees here and on discovered tailnet peers, regardless of the maintenance runner. It checks on the first visit and when you click Refresh or press `r`. Each item shows its repo and a short count or worktree status. Open its chevron for the full branch or worktree description and path; use `↑`/`↓` to focus a chevron and `Enter` or `Space` to open it.
+
+The tab omits clean machines and remote failures without a prior successful report. An offline or failed scan keeps the last reported work and shows when the machine was last scanned successfully, even if that scan found nothing. Local failures are always shown. Maintenance warnings are not part of this list.
 
 Click **Ask** on an item from a successful scan to start an interactive session in that checkout, using SSH for a peer. By default, Ask uses the first supported interactive harness installed on the item's machine. To choose a harness, model, or effort for all items, open the gear and select **Unsaved Work**. The panel saves those choices locally without changing Forks or Upkeep. The picker uses local model information; Ask checks the actual item host and reports if your chosen harness is missing instead of picking another.
 
@@ -622,7 +624,7 @@ The peer needs the harness on its login shell’s `PATH`, not Omaintain. Ask sta
 
 Discard needs the guarded Orchestrator `git-drop-merged` helper on the item's machine. The helper keeps the confirmed commit under `refs/git-drop-merged/recovery/`. You can select and copy the restore command from the panel; run it in the named repository on the named machine. If the result is unclear, inspect those recovery refs there before retrying.
 
-`omaintain unsaved fetch [--drift PATH]` prints the same report as JSON. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
+`omaintain unsaved fetch [--drift PATH]` prints the full JSON report, including peers not shown in the tab. Android and iOS peers are listed as `unsupported` and are not scanned over SSH. Other discovered peers remain eligible. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
 
 ## Development
 
