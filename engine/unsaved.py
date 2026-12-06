@@ -236,7 +236,9 @@ def discard_command(args):
                               input=json.dumps(request), capture_output=True, text=True, errors="replace", timeout=85)
         prefix = "omaintain-discard:"
         replies = [line.removeprefix(prefix) for line in done.stdout.splitlines() if line.startswith(prefix)]
-        if len(replies) != 1 or len(replies[0]) > 8192:
+        # ASCII JSON can use 12 bytes per character. Allow the 1024-char path and
+        # 256-char branch twice (ref and restore), or the 2000-char error, plus JSON overhead.
+        if len(replies) != 1 or len(replies[0]) > 24 * 1024:
             raise ValueError(done.stderr.strip()[:1200] or "No unambiguous reply from the item's machine")
         result = json.loads(replies[0])
         if not isinstance(result, dict) or (done.returncode != 0) != ("error" in result):
