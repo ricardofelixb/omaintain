@@ -1,15 +1,41 @@
-"""Discard actions only ever run in disposable Git checkouts."""
+"""The real CLI, disposable Git repositories, and stand-ins for SSH and the installed helper."""
 
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import tempfile
 import unittest
 
 
 CLI = Path(__file__).resolve().parents[1] / "omaintain"
+PROTOCOL = "git-drop-merged/discard-guarded/v1"
+MARKER = "# " + PROTOCOL
+RECOVERY = "refs/git-drop-merged/recovery/" + "1" * 32
+HELPER = '''#!/usr/bin/env python3
+__MARKER__
+import json, os, shlex, subprocess, sys
+from pathlib import Path
+
+home = Path.home()
+mode = (home / 'mode').read_text() if (home / 'mode').exists() else ''
+(home / 'helper.calls').write_text(json.dumps([os.getcwd(), os.environ.get('ITEM_HOST'), *sys.argv[1:]]))
+assert len(sys.argv) == 4 and sys.argv[1] == '--discard-guarded'
+ref, oid = sys.argv[2:]
+if mode == 'refusal':
+    sys.exit('guarded discard: active orchestrate job <job>')
+recovery = '__RECOVERY__'
+if mode != 'no-ref':
+    subprocess.run(['git', 'update-ref', '--stdin'],
+                   input=f'create {recovery} {oid}\\ndelete {ref} {oid}\\n', text=True, check=True)
+receipt = dict(protocol='__PROTOCOL__', ref=ref, oid=oid, recovery_ref=recovery,
+               restore=shlex.join(['git', 'branch', '--', ref.removeprefix('refs/heads/'), oid]))
+if mode in receipt:
+    receipt[mode] = 'wrong'
+print(json.dumps(receipt))
+if mode == 'nonzero':
+    sys.exit('guarded discard: partial failure <job>')
+'''.replace('__MARKER__', MARKER).replace('__RECOVERY__', RECOVERY).replace('__PROTOCOL__', PROTOCOL)
 
 
 class Discard(unittest.TestCase):
@@ -21,78 +47,61 @@ class Discard(unittest.TestCase):
         self.bin.mkdir()
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / "config"),
                     "PATH": f"{self.bin}:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
-        self.repo = self.home / "a repo ' $(touch NO)"
-        self.repo.mkdir()
-        self.git("init", "-q", "-b", "base")
+        self.repo = self.home / "repo with ' $(touch NO)"
+        self.git("init", "-qb", "main", str(self.repo), cwd=self.home)
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "core.fileMode", "true")
-        self.path = "<tracked[1]>"
-        self.put(self.path, "original\n")
-        self.put(".gitignore", "ignored\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "base")
-        self.branch = "topic/$'topic"
-        self.git("checkout", "-qb", self.branch)
-        self.put(self.path, "staged\n")
-        self.git("add", "--", self.path)
-        self.put(self.path, "working\n")
-        self.put("--new", "untracked\n").chmod(0o755)
-        self.put("ignored", "keep\n")
-        self.jobs = self.home / "jobs"
-        self.jobs.mkdir()
-        maintenance = self.home / "Projects/orchestrator/maintenance"
-        maintenance.mkdir(parents=True)
-        (maintenance / "worktrees.py").write_text('''
-import contextlib, json, os, sqlite3
-from pathlib import Path
-HOME = Path.home()
-JOBS = str(HOME / "jobs")
-def main_checkouts(errors): return [p for p in HOME.iterdir() if (p / ".git").is_dir()]
-def process_cwds():
-    path = HOME / "cwd"
-    return json.loads(path.read_text()) if path.exists() else []
-def in_use(path, cwds): return cwds is None or any(p == path or p.startswith(path + "/") for p in cwds)
-@contextlib.contextmanager
-def holding(folder):
-    if folder is None:
-        yield True
-        return
-    with contextlib.closing(sqlite3.connect(Path(folder) / "lock.db", timeout=0)) as db:
-        try: db.execute("BEGIN EXCLUSIVE")
-        except sqlite3.Error:
-            yield False
-            return
-        yield True
-''')
+        self.git("commit", "--allow-empty", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("remote", "add", "origin", "https://example.invalid/no-network")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.branch = "topic/$'topic;&"
+        self.ref = "refs/heads/" + self.branch
+        self.git("switch", "-qc", self.branch)
+        self.git("commit", "--allow-empty", "-qm", "unpushed")
+        self.oid = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "main")
+        self.git("branch", "keep", self.base)
+        (self.repo / "untracked").write_text("keep")
+        self.installed = self.home / ".pi/agent/scripts/git-drop-merged"
+        self.installed.parent.mkdir(parents=True)
+        self.helper = self.tool("helper", HELPER, python=True)
+        self.installed.symlink_to(self.helper)
         self.tailnet()
         self.tool("tailscale", 'if [ "${ITEM_HOST:-}" = peer ]; then cat "$HOME/peer"; else cat "$HOME/tailnet"; fi')
+        self.tool("ssh", '''
+[ "$1 $2 $3 $4 $5 $6" = "-o BatchMode=yes -o ConnectTimeout=5 -- away" ] || exit 255
+echo called >> "$HOME/ssh.calls"
+echo 'login banner'
+export ITEM_HOST=peer
+exec /bin/sh -c "$7"
+''')
 
-    def tool(self, name, script):
+    def tool(self, name, script, python=False):
         path = self.bin / name
-        path.write_text("#!/bin/sh\n" + script + "\n")
+        path.write_text(script if python else "#!/bin/sh\n" + script + "\n")
         path.chmod(0o700)
+        return path
 
-    def tailnet(self, online=True, ambiguous=False, peer_id="node-away"):
+    def tailnet(self, online=True, ambiguous=False, peer_id="node-away", observed_id=None):
         desk = {"ID": "node-desk", "DNSName": "desk.test."}
-        peer = {"ID": "node-away", "DNSName": "away.test.", "Online": online}
+        peer = {"ID": peer_id, "DNSName": "away.test.", "Online": online}
         peers = {"one": peer, **({"two": peer} if ambiguous else {})}
         (self.home / "tailnet").write_text(json.dumps({"Self": desk, "Peer": peers}))
-        (self.home / "peer").write_text(json.dumps({"Self": {**peer, "ID": peer_id}}))
+        (self.home / "peer").write_text(json.dumps({"Self": {**peer, "ID": observed_id or peer_id}}))
 
-    def put(self, path, value):
-        file = self.repo / path
-        file.write_text(value)
-        return file
+    def git(self, *args, cwd=None):
+        return subprocess.run(["/usr/bin/git", *args], cwd=cwd or self.repo, env=self.env,
+                              capture_output=True, text=True, check=True, timeout=5).stdout.strip()
 
-    def git(self, *args, **kwargs):
-        return subprocess.run(["/usr/bin/git", "--no-optional-locks", *args], cwd=self.repo, env=self.env,
-                              capture_output=True, text=True, check=True, timeout=5, **kwargs).stdout.strip()
-
-    def cli(self, action="preview", fingerprint=None, path=None, machine=None, branch=None):
-        argv = [str(CLI), "unsaved", "discard", action, f"--path={path or self.repo}",
-                f"--branch={branch or self.branch}"]
-        argv += ([f"--fingerprint={fingerprint}"] if fingerprint else []) + ([f"--machine={machine}"] if machine else [])
+    def cli(self, approval=None, *, path=None, ref=None, machine=None):
+        argv = [str(CLI), "unsaved", "discard", "confirm" if approval else "preview",
+                f"--path={path or self.repo}", f"--ref={ref or self.ref}"]
+        if machine:
+            argv += [f"--machine={machine}"]
+        if approval:
+            argv += [f"--oid={approval['oid']}", f"--fingerprint={approval['fingerprint']}"]
         done = subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=12)
         self.assertTrue(done.stdout, done.stderr)
         return done.returncode, json.loads(done.stdout)
@@ -102,112 +111,85 @@ def holding(folder):
         self.assertEqual(code, 0, result)
         return result
 
-    def test_exact_read_only_preview_and_staged_unstaged_untracked_recovery(self):
-        index = self.repo / ".git/index"
-        before = index.read_bytes(), index.stat().st_mtime_ns
-        other = self.git("rev-parse", "base")
+    def unused(self):
+        self.assertFalse((self.home / "helper.calls").exists())
+        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
+        self.assertEqual(self.git("for-each-ref", "refs/git-drop-merged/"), "")
+
+    def test_preview_leaves_refs_untouched_and_confirm_uses_exact_argv(self):
+        linked = self.home / "linked"
+        self.git("worktree", "add", "-q", str(linked), "keep")
+        listing = self.git("worktree", "list", "--porcelain")
         preview = self.preview()
-        self.assertEqual(preview["machine"], "desk")
-        self.assertEqual(preview["repo"], str(self.repo))
-        self.assertEqual(preview["branch"], self.branch)
-        self.assertEqual(preview["files"], [{"status": "??", "path": "--new"}, {"status": "MM", "path": self.path}])
-        self.assertEqual(before, (index.read_bytes(), index.stat().st_mtime_ns))
-        self.assertEqual(self.git("stash", "list"), "")
-        self.assertEqual((self.repo / self.path).read_text(), "working\n")
-        code, result = self.cli("confirm", preview["fingerprint"])
+        self.assertEqual((preview["machine"], preview["repo"], preview["ref"], preview["oid"]),
+                         ("desk", str(self.repo), self.ref, self.oid))
+        self.unused()
+        code, result = self.cli(preview)
         self.assertEqual(code, 0, result)
-        stash = self.git("rev-parse", "refs/stash")
-        self.assertEqual(result["recovery"], f"git stash apply --index {stash}")
-        self.assertEqual(result["repo"], str(self.repo))
-        self.assertEqual(self.git("status", "--porcelain"), "")
-        self.assertEqual(self.git("rev-parse", "base"), other)
-        self.git("stash", "apply", "--index", stash)
-        self.assertEqual(self.git("show", f":{self.path}"), "staged")
-        self.assertEqual((self.repo / self.path).read_text(), "working\n")
-        self.assertEqual((self.repo / "--new").read_text(), "untracked\n")
-        self.assertTrue(os.access(self.repo / "--new", os.X_OK))
-        self.assertEqual((self.repo / "ignored").read_text(), "keep\n")
+        self.assertEqual(result["recovery_ref"], RECOVERY)
+        self.assertEqual(self.git("rev-parse", RECOVERY), self.oid)
+        self.assertEqual(self.git("branch", "--list", self.branch), "")
+        self.assertEqual(self.git("rev-parse", "keep"), self.base)
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), listing)
+        self.assertEqual((self.repo / "untracked").read_text(), "keep")
+        calls = json.loads((self.home / "helper.calls").read_text())
+        self.assertEqual(calls, [str(self.repo), None, "--discard-guarded", self.ref, self.oid])
+        subprocess.run(["/bin/sh", "-c", result["restore"]], cwd=self.repo, env=self.env, check=True, timeout=5)
+        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
         self.assertFalse((self.repo / "NO").exists())
 
-    def test_changed_content_mode_or_index_needs_new_preview(self):
-        for change, undo in (
-            (lambda: self.put(self.path, "WORKING\n"), lambda: self.put(self.path, "working\n")),
-            (lambda: self.put("--new", "UNTRACKED\n"), lambda: self.put("--new", "untracked\n")),
-            (lambda: (self.repo / "--new").chmod(0o644), lambda: (self.repo / "--new").chmod(0o755)),
-            (lambda: self.git("add", "--", self.path), lambda: None),
-        ):
-            with self.subTest(change=change):
-                preview = self.preview()
-                change()
-                code, result = self.cli("confirm", preview["fingerprint"])
-                self.assertNotEqual(code, 0, result)
-                self.assertIn("changed", result["error"])
-                self.assertEqual(self.git("stash", "list"), "")
-                undo()
-
-    def test_in_use_unknown_bad_checkout_and_unsafe_states_refuse(self):
-        other = self.home / "linked"
-        self.git("worktree", "add", "--detach", str(other), "base")
-        for args in ({"path": other}, {"path": self.repo / ".git"}, {"branch": "base"}):
-            self.assertNotEqual(self.cli(**args)[0], 0)
-        for state in ([str(self.repo / "sub")], None):
-            cwd = self.home / "cwd"
-            cwd.write_text(json.dumps(state))
-            self.assertNotEqual(self.cli()[0], 0)
-            cwd.unlink()
-        (self.repo / ".git/MERGE_HEAD").write_text(self.git("rev-parse", "HEAD") + "\n")
-        self.assertNotEqual(self.cli()[0], 0)
-        (self.repo / ".git/MERGE_HEAD").unlink()
-        self.git("update-index", "--assume-unchanged", "--", self.path)
-        self.assertNotEqual(self.cli()[0], 0)
-        self.assertEqual(self.git("stash", "list"), "")
-
-    def test_job_lock_rechecked_and_held_during_git_stash(self):
-        job = self.jobs / "job"
-        job.mkdir()
-        (job / "job.json").write_text(json.dumps({"worktree": str(self.repo)}))
+    def test_refuses_stale_or_unsupported_targets(self):
         preview = self.preview()
-        with sqlite3.connect(job / "lock.db") as lock:
-            lock.execute("BEGIN EXCLUSIVE")
-            self.assertNotEqual(self.cli("confirm", preview["fingerprint"])[0], 0)
-        self.tool("git", '''
-if [ "$*" != "${*%stash push*}" ]; then
-    python3 -c 'import os,sqlite3; sqlite3.connect(os.path.expanduser("~/jobs/job/lock.db"),timeout=0).execute("BEGIN EXCLUSIVE")' 2>/dev/null && exit 42
-fi
-exec /usr/bin/git "$@"
-''')
-        code, result = self.cli("confirm", preview["fingerprint"])
-        self.assertEqual(code, 0, result)
+        self.git("branch", "other", self.oid)
+        self.assertNotEqual(self.cli(preview, ref="refs/heads/other")[0], 0)
+        (self.repo / "sub").mkdir()
+        self.assertNotEqual(self.cli(path=self.repo / "sub")[0], 0)
+        self.assertNotEqual(self.cli(ref="refs/heads/main")[0], 0)
+        self.git("worktree", "add", "-q", str(self.home / "another"), self.branch)
+        self.assertIn("checked out", self.cli()[1]["error"])
+        self.assertNotEqual(self.cli(preview)[0], 0)
+        self.assertNotEqual(self.cli(path=self.home / "another")[0], 0)
+        self.git("worktree", "remove", str(self.home / "another"))
+        self.git("update-ref", f"refs/remotes/origin/{self.branch}", self.oid)
+        self.assertIn("unpushed", self.cli(preview)[1]["error"])
+        self.git("update-ref", "-d", f"refs/remotes/origin/{self.branch}")
+        self.unused()
+        self.git("update-ref", self.ref, self.base)
+        self.assertIn("changed", self.cli(preview)[1]["error"])
+        self.assertFalse((self.home / "helper.calls").exists())
 
-    def test_remote_identity_and_fingerprint_are_not_the_runner(self):
-        self.tool("ssh", '''
-[ "$1 $2 $3 $4 $5 $6" = "-o BatchMode=yes -o ConnectTimeout=5 -- away" ] || exit 255
-printf '%s\n' called >> "$HOME/ssh.calls"
-echo 'login banner'
-export ITEM_HOST=peer
-exec /bin/sh -c "$7"
-''')
+    def test_missing_marker_and_helper_disappearing_never_execute(self):
+        preview = self.preview()
+        self.helper.write_text(HELPER.replace(MARKER, MARKER + "-incompatible"))
+        self.assertIn("helper", self.cli()[1]["error"])
+        self.assertIn("helper", self.cli(preview)[1]["error"])
+        self.installed.unlink()
+        self.assertIn("helper", self.cli()[1]["error"])
+        self.unused()
+
+    def test_remote_bound_to_both_discovered_and_observed_node(self):
         preview = self.preview(machine="away")
         self.assertEqual(preview["machine"], "away")
-        self.assertNotEqual(self.cli("confirm", preview["fingerprint"])[0], 0)
-        for properties in ({"online": False}, {"ambiguous": True}, {"peer_id": "wrong"}):
-            self.tailnet(**properties)
-            self.assertNotEqual(self.cli(machine="away")[0], 0)
-        self.assertEqual((self.home / "ssh.calls").read_text().splitlines(), ["called", "called"])
+        self.assertNotEqual(self.cli(preview)[0], 0)
+        for props in ({"online": False}, {"ambiguous": True}, {"observed_id": "wrong"}, {"peer_id": "new"}):
+            self.tailnet(**props)
+            self.assertNotEqual(self.cli(preview, machine="away")[0], 0)
+        self.assertEqual((self.home / "ssh.calls").read_text().splitlines(), ["called"] * 3)
+        self.unused()
         self.tailnet()
-        code, result = self.cli("confirm", preview["fingerprint"], machine="away")
+        code, result = self.cli(preview, machine="away")
         self.assertEqual(code, 0, result)
-        self.assertEqual(result["machine"], "away")
+        self.assertEqual(json.loads((self.home / "helper.calls").read_text())[1], "peer")
 
-    def test_failed_stash_preserves_error_and_recovery_if_created(self):
-        preview = self.preview()
-        self.tool("git", '''
-case " $* " in
-  *' stash push '*) /usr/bin/git "$@" || exit $?; echo '<partial failure>' >&2; exit 1 ;;
-  *) exec /usr/bin/git "$@" ;;
-esac
-''')
-        code, result = self.cli("confirm", preview["fingerprint"])
-        self.assertNotEqual(code, 0, result)
-        self.assertIn("<partial failure>", result["error"])
-        self.assertEqual(result["recovery"], "git stash apply --index " + self.git("rev-parse", "refs/stash"))
+    def test_real_refusal_and_invalid_receipts_are_not_success(self):
+        for mode in ("refusal", "protocol", "ref", "oid", "restore", "recovery_ref", "no-ref", "nonzero"):
+            with self.subTest(mode=mode):
+                preview = self.preview()
+                (self.home / "mode").write_text(mode)
+                code, result = self.cli(preview)
+                self.assertNotEqual(code, 0, result)
+                self.assertNotIn("restore", result)
+                if mode in ("refusal", "nonzero"):
+                    self.assertIn("<job>", result["error"])
+                self.git("update-ref", self.ref, self.oid)
+                self.git("update-ref", "-d", RECOVERY)
