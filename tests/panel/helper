@@ -47,8 +47,19 @@ case "$*" in
       echo '{"total":0,"machines":[]}'
       exit 1
     fi
-    echo '{"fetched_at":"2026-11-21T10:00:00Z","total":1,"machines":[{"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[{"kind":"uncommitted","repo":"<b>project</b>","text":"1 uncommitted file on topic","path":"/work/project"}]},{"name":"away","local":false,"status":"failed","seen_at":null,"items":[]}]}'
+    echo '{"fetched_at":"2026-11-21T10:00:00Z","total":1,"machines":[{"name":"<b>asleep</b>","local":false,"status":"offline","seen_at":"2026-11-20T10:00:00Z","items":[]},{"name":"away","ssh":"not-the-machine-name","local":false,"status":"ok","items":[{"kind":"uncommitted","repo":"<b>project</b>","text":"1 uncommitted file on topic","path":"/work/project"}]},{"name":"broken","status":"failed","items":[]}]}'
     ;;
+  'unsaved harnesses --machine=away') echo '[{"id":"codex","name":"Codex"},{"id":"pi","name":"pi"}]' ;;
+  'unsaved models --machine=away --preset=codex')
+    echo '{"preset":"codex","listed":true,"models":[{"id":"peer-model","efforts":["low"]}],"efforts":["high"]}' ;;
+  'unsaved ask --machine=away --preset=codex --path=/work/project --kind=uncommitted --detail=1 uncommitted file on topic --model=peer-model --effort=low')
+    if ! gate ask-failed; then
+      touch "$PANEL_TEST_CALLS.ask-failed"
+      echo '<b>terminal unavailable</b>' >&2
+      exit 1
+    fi
+    echo 'ask launched' >> "$PANEL_TEST_CALLS" ;;
+  'unsaved harnesses'*|'unsaved models'*|'unsaved ask'*) exit 2 ;;
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   set-agent*) sleep 0.5; echo '{"chosen":{"custom":"my-agent","model":"sonnet"},"model":"sonnet"}' ;;
   "set-review off") sleep 0.4; echo '{"enabled":false,"agent":{}}' ;;

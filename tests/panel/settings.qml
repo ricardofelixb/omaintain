@@ -98,6 +98,12 @@ ShellRoot {
     repeat: true
     property int ticks: 0
     property int phase: 0
+    property string maintenanceSettings: ""
+    function controls() { return objects().filter(object => object.visible) }
+    function changes() { return JSON.stringify([forks.agent, forks.review, forks.upkeepAgent, forks.upkeepReview, forks.listings]) }
+    function button(label) { return controls().find(object => object.text === label && typeof object.clicked === "function") }
+    function picker(value) { return controls().find(object => typeof object.changed === "function"
+      && Array.isArray(object.options) && object.options.some(option => (option.value || option) === value)) }
     onTriggered: {
       const error = "Could not refresh Unsaved Work."
       const work = "1 uncommitted file on topic"
@@ -118,21 +124,53 @@ ShellRoot {
         view.showFront("unsaved")
         phase = 1
       } else if (phase === 1) {
+        maintenanceSettings = changes()
+        const ask = button("Ask")
+        if (!ask || !ask.enabled) { failures.push("unsaved: no Ask action on the item"); finish(); return }
+        ask.clicked()
+        phase = 2
+      } else if (phase === 2 && picker("codex")) {
+        const harness = picker("codex")
+        if (!picker("pi") || harness.value === "pi" || picker("custom") || button("Open terminal").enabled)
+          failures.push("ask: requires an explicit interactive choice, without custom commands")
+        harness.changed("codex")
+        phase = 3
+      } else if (phase === 3 && picker("peer-model")) {
+        picker("peer-model").changed("peer-model")
+        const effort = picker("low")
+        const launch = button("Open terminal")
+        if (!effort || picker("high") || !launch || !launch.enabled) {
+          failures.push("ask: did not apply the peer model's own effort levels"); finish(); return
+        }
+        effort.changed("low")
+        launch.clicked()
+        phase = 4
+      } else if (phase === 4 && tops("<b>terminal unavailable</b>").length === 1) {
+        const issue = controls().find(object => object.text === "<b>terminal unavailable</b>")
+        if (issue.textFormat !== Text.PlainText) failures.push("ask: did not show launch failure as plain text")
+        button("Open terminal").clicked()
+        phase = 5
+      } else if (phase === 5) {
+        calls.reload()
+        const commands = calls.text()
+        if (!commands.includes("ask launched") || button("Open terminal")) return
+        if (changes() !== maintenanceSettings || /^(set-agent|set-review|upkeep (agent|review)) /m.test(commands))
+          failures.push("ask: changed Forks or Upkeep settings")
         if (tops(error).length || tops(work).length !== 1)
           failures.push("unsaved: revisiting the tab should not rescan or lose its report")
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         if (!refresh) { finish(); return }
         refresh.clicked()
-        phase = 2
-      } else if (phase === 2 && tops(error).length === 1) {
+        phase = 6
+      } else if (phase === 6 && tops(error).length === 1) {
         if (tops(work).length !== 1) failures.push("unsaved: refresh failure hid last good work")
         const found = objects()
         const keys = found.find(object => typeof object.textKey === "function")
         const refresh = found.find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         if (keys) keys.textKey("r", 0)
         if (!refresh || refresh.enabled) failures.push("unsaved: r did not start a scan")
-        phase = 3
-      } else if (phase === 3) {
+        phase = 7
+      } else if (phase === 7) {
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
         if (refresh && refresh.enabled && tops(error).length === 1) finish()
       }
@@ -150,13 +188,15 @@ ShellRoot {
       forks = found.filter(function(object) { return typeof object.roleNote === "function" })[0]
       view = found.filter(function(object) { return typeof object.roleLine === "function" })[0]
       const agent = {chosen: {preset: "claude"}, installed: [{id: "claude", name: "Claude Code"}], instructions: "shipped"}
-      const review = {agent: null, instructions: "shipped"}
+      const review = {agent: {custom: "my-review", model: "review-model"}, instructions: "shipped"}
+      forks.runner = "maintenance-vps"
       forks.configured = {version: 1, forks: {"owner/app": {enabled: true}}}
       forks.savedForks = [{slug: "owner/app", enabled: true}]
       forks.status = "ok"
       forks.agent = agent
       forks.review = review
-      forks.upkeep = {state: "ok", schedule: {weekdays: ["monday"], hour: 3}, agent: agent, review: review, repos: []}
+      const upkeepAgent = Object.assign({}, agent, {chosen: {custom: "my-upkeep", effort: "high"}, effort: "high"})
+      forks.upkeep = {state: "ok", schedule: {weekdays: ["monday"], hour: 3}, agent: upkeepAgent, review: review, repos: []}
       view.flipped = true
       ;["forks", "upkeep"].forEach(function(tab) {
         view.tab = tab
