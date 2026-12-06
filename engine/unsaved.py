@@ -226,10 +226,8 @@ def interactive_args(target, preset, model, effort, kind, detail):
             raise agents.Error(problem or "the model name cannot start with '-'")
         args += [preset.model_flag, model]
     if effort:
-        levels = agents.efforts_for(preset, model)
-        if effort not in levels and model and agents.gives_levels(preset):
-            levels = agents.efforts_for(preset, model, ask_catalog(target, preset)["models"])
-        if not re.fullmatch(r"[a-z][a-z0-9-]*", effort) or effort not in levels:
+        listed = ask_catalog(target, preset)["models"] if model and agents.gives_levels(preset) else None
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", effort) or effort not in agents.efforts_for(preset, model, listed):
             raise agents.Error(f"Unsupported effort for {preset.name} and this model")
         args += [flag.format(effort) for flag in preset.effort_flag]
     if preset.prompt_flag:

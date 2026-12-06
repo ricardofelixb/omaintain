@@ -351,7 +351,7 @@ def listed_models(preset_: Preset, *, argv=None) -> List[Dict[str, Any]]:
         return []
     try:
         done = subprocess.run(
-            argv or [login_shell(), "-lc", shlex.join(preset_.listing)], capture_output=True, text=True,
+            argv if argv is not None else [login_shell(), "-lc", shlex.join(preset_.listing)], capture_output=True, text=True,
             input=preset_.listing_input, timeout=LISTED, check=False,
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError, ValueError):
