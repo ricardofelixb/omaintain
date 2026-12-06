@@ -7,8 +7,10 @@ import subprocess
 import tempfile
 import unittest
 
+from support import ROOT, STAND_INS
 
-CLI = Path(__file__).resolve().parents[1] / "omaintain"
+
+CLI = ROOT / "omaintain"
 PROTOCOL = "git-drop-merged/discard-guarded/v1"
 MARKER = "# " + PROTOCOL
 RECOVERY = "refs/git-drop-merged/recovery/" + "1" * 32
@@ -49,7 +51,7 @@ class Discard(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / "config"),
-                    "PATH": f"{self.bin}:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
+                    "PATH": f"{self.bin}:{STAND_INS}:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
         self.repo = self.home / "repo with ' $(touch NO)"
         self.git("init", "-qb", "main", str(self.repo), cwd=self.home)
         self.git("config", "user.name", "Test")
