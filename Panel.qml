@@ -52,6 +52,7 @@ Panel {
   UnsavedService {
     id: unsaved
     onDiscardPreviewChanged: if (discardPreview) frontFlick.contentY = 0
+    onAskErrorChanged: if (askError) frontFlick.contentY = 0
   }
   Translations { id: unsavedStrings; directory: Qt.resolvedUrl("i18n") }
 
@@ -1264,12 +1265,6 @@ Panel {
               spacing: Style.space(6)
               readonly property bool active: view.flipped && visible
               onActiveChanged: if (active) unsaved.loadPreference()
-
-              Connections {
-                target: unsaved
-                enabled: askSettings.active
-                function onAskingChanged() { if (!unsaved.asking) unsaved.loadPreference() }
-              }
 
               PanelSectionHeader {
                 text: unsavedStrings.t("unsaved.ask")

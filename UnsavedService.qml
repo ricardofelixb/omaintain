@@ -16,7 +16,7 @@ Item {
   readonly property var helper: ["/usr/bin/env", decodeURIComponent(Qt.resolvedUrl("omaintain").toString().replace(/^file:\/\//, "")), "unsaved"]
 
   // Settings belong to this panel, not the item or the maintenance runner.
-  property bool preferenceRequested: false
+  property bool preferenceDue: false
   property var choices: []
   property string preset: ""
   property string model: ""
@@ -44,8 +44,11 @@ Item {
   }
 
   function loadPreference() {
-    if (preferenceRequested || asking) return
-    preferenceRequested = true
+    if (asking) {
+      preferenceDue = true
+      return
+    }
+    preferenceError = ""
     runAsk("preference", [])
   }
 
@@ -110,7 +113,10 @@ Item {
         if (action === "models") held = Model.listingOf("")  // allow a typed model if the lookup failed
       }
     }
-    askAction = ""
+    if (preferenceDue) {
+      preferenceDue = false
+      runAsk("preference", [])
+    } else askAction = ""
   }
 
   function previewDiscard(machine, item) {
