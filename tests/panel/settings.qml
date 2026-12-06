@@ -1,8 +1,9 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 
-// Where the settings' save notes show: tests/run.sh runs this with quickshell, beside a copy of Panel.qml and Omarchy's
-// shell modules. The panel is never opened, so no window maps. It prints "settings: ok" or what went wrong.
+// Exercise the panel beside Omarchy's shell modules. The panel is never opened, so no window maps.
+// This prints "settings: ok" or what went wrong.
 ShellRoot {
   Panel { id: panel }
 
@@ -84,6 +85,52 @@ ShellRoot {
       failures.push("upkeep page: [line, PR, Agent] shown " + JSON.stringify(shown) + ", [line, Agent] after show() " + JSON.stringify(back))
   }
 
+  function finish() {
+    console.log(failures.length === 0 ? "settings: ok" : "settings: " + failures.join("; "))
+    Qt.quit()
+  }
+
+  FileView { id: calls; path: Quickshell.env("PANEL_TEST_CALLS") }
+
+  Timer {
+    id: unsavedCheck
+    interval: 200
+    repeat: true
+    property int ticks: 0
+    property int phase: 0
+    onTriggered: {
+      const error = "Could not refresh Unsaved Work."
+      const work = "1 uncommitted file on topic"
+      if (++ticks > 30) {
+        failures.push("unsaved: tab did not load or refresh, phase " + phase)
+        finish()
+      } else if (phase === 0 && tops(work).length === 1) {
+        const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
+        const repo = objects().find(object => object.text === "<b>project</b>" && object.visible)
+        if (!refresh || !repo || repo.textFormat !== Text.PlainText || tops("<b>asleep</b>").length !== 1
+            || tops("1 UNSAVED ITEM").length !== 1 || tops("Scan failed").length !== 1
+            || !objects().some(object => object.visible && String(object.text).startsWith("Offline · Last good: ")))
+          failures.push("unsaved: missing refresh, plain work rows, count or per-machine status")
+        if (tops("fork listing failed").length || tops("fork review note").length || tops("Sign in to GitHub").length
+            || objects().some(object => object.visible && object.tooltipText === "Settings"))
+          failures.push("unsaved: fork status or controls leaked into the tab")
+        view.showFront("forks")
+        view.showFront("unsaved")
+        phase = 1
+      } else if (phase === 1) {
+        if (tops(error).length || tops(work).length !== 1)
+          failures.push("unsaved: revisiting the tab should not rescan or lose its report")
+        const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
+        if (!refresh) { finish(); return }
+        refresh.clicked()
+        phase = 2
+      } else if (phase === 2 && tops(error).length === 1) {
+        if (tops(work).length !== 1) failures.push("unsaved: refresh failure hid last good work")
+        finish()
+      }
+    }
+  }
+
   property var forks: null  // the panel's Service
   property var view: null  // the card's state: its side and the settings' tab
 
@@ -110,8 +157,14 @@ ShellRoot {
       })
       expectForkPage()
       expectUpkeepPage()
-      console.log(failures.length === 0 ? "settings: ok" : "settings: " + failures.join("; "))
-      Qt.quit()
+      calls.reload()
+      if (calls.text().includes("unsaved fetch")) failures.push("unsaved: scanned before opening the tab")
+      view.flipped = false
+      forks.error = "fork listing failed"
+      forks.reviewActionNote = "fork review note"
+      forks.status = "logged-out"
+      view.showFront("unsaved")
+      unsavedCheck.start()
     }
   }
 }

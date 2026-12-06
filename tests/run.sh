@@ -33,12 +33,13 @@ if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then
   said="$(XDG_CONFIG_HOME="$panel/config" XDG_STATE_HOME="$panel/state" PANEL_TEST_CALLS="$panel/calls" \
     QML_XHR_ALLOW_FILE_READ=1 QML_XHR_ALLOW_FILE_WRITE=1 timeout 90 quickshell -p "$panel" 2>&1 | grep -o 'panel: .*' || true)"
   [[ "$said" == "panel: ok" ]] || { echo "${said:-panel: quickshell gave no answer}" >&2; exit 1; }
-  # Where the settings' notes show, in a copy of Panel.qml beside Omarchy's shell modules, which the qs.* imports need.
+  # Exercise the panel beside Omarchy's shell modules, which the qs.* imports need.
   settings="$imports/settings"
   mkdir -p "$settings/config" "$settings/state"
   cp "$plugin_dir/Panel.qml" "$plugin_dir/Service.qml" "$plugin_dir/Model.js" "$settings/"
   cp "$test_dir/panel/settings.qml" "$settings/shell.qml"
   cp "$test_dir/panel/helper" "$settings/omaintain"
+  : >"$settings/calls"
   ln -s /usr/share/omarchy/shell/Commons /usr/share/omarchy/shell/Ui "$settings/"
   said="$(XDG_CONFIG_HOME="$settings/config" XDG_STATE_HOME="$settings/state" PANEL_TEST_CALLS="$settings/calls" \
     timeout 90 quickshell -p "$settings" 2>&1 | grep -o 'settings: .*' || true)"
