@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 import unicodedata
 
 
@@ -20,6 +22,7 @@ OID_PATTERN = r"[0-9a-f]{40}|[0-9a-f]{64}"
 OID = re.compile(rf"(?:{OID_PATTERN})\Z")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
 RECOVERY_NAMESPACE = "refs/git-drop-merged/recovery-v2/"
+RECOVERY_SECONDS = 7 * 86400
 # Match the ref names Orchestrator's v2 expiry sweep recognizes.
 RECOVERY = re.compile(re.escape(RECOVERY_NAMESPACE) + r"([1-9][0-9]{0,11})/"
                       r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}/" + rf"({OID_PATTERN})")
@@ -136,17 +139,20 @@ def validate_plan(plan, ref, repo):
         raise ValueError("Invalid guarded discard plan")
 
 
-def recovery_details(ref, oid, recovery):
+def recovery_details(ref, oid, recovery, *, expiry_window=None):
     match = RECOVERY.fullmatch(recovery)
     if not match or match[2] != oid:
         raise ValueError("Invalid guarded discard recovery ref")
-    expires = datetime.fromtimestamp(int(match[1]), timezone.utc)
+    expiry = int(match[1])
+    if expiry_window is not None and not expiry_window[0] <= expiry <= expiry_window[1]:
+        raise ValueError("The helper's recovery expiry does not match the seven-day undo window")
+    expires = datetime.fromtimestamp(expiry, timezone.utc)
     return {"recovery_ref": recovery, "expires_at": expires.isoformat().replace("+00:00", "Z"),
             "restore": shlex.join(["git", "branch", "--", ref[len(HEADS):], oid])}
 
 
-def validate_recovery(result):
-    expected = recovery_details(result["ref"], result["oid"], result["recovery_ref"])
+def validate_recovery(result, *, expiry_window=None):
+    expected = recovery_details(result["ref"], result["oid"], result["recovery_ref"], expiry_window=expiry_window)
     expires = result["expires_at"]
     if (expires not in (expected["expires_at"], expected["expires_at"].replace("Z", "+00:00"))
             or result["restore"] != expected["restore"]):
@@ -159,7 +165,10 @@ FAILURES = (KeyError, TypeError, ValueError, OSError, OverflowError, subprocess.
 def confirm(helper, plan, target):
     ref, oid = plan["ref"], plan["oid"]
     try:
+        # Use the item host's clock and the same whole-second rounding as the helper.
+        earliest_expiry = math.ceil(time.time()) + RECOVERY_SECONDS
         done = run(*helper, FLAG, "confirm", ref, oid, plan["fingerprint"], timeout=55)
+        expiry_window = (earliest_expiry, math.ceil(time.time()) + RECOVERY_SECONDS)
         if done.returncode:
             error = done.stderr.strip() or f"Guarded discard failed (exit {done.returncode})"
             result = {"error": f"{error[:1500]}\n{INSPECT_RECOVERY}", "refresh": True}
@@ -168,7 +177,7 @@ def confirm(helper, plan, target):
             match = re.search(r" \[transaction recovery ref: ([^\s\]]{1,160})\]\Z", error)
             if match:
                 try:
-                    details = recovery_details(ref, oid, match[1])
+                    details = recovery_details(ref, oid, match[1], expiry_window=expiry_window)
                     if direct_oid(match[1]) == oid:
                         result["recovery"] = {**target, **details}
                 except FAILURES:
@@ -178,7 +187,7 @@ def confirm(helper, plan, target):
         if (not isinstance(info, dict) or info.keys() != PREVIEW_KEYS | RECOVERY_KEYS
                 or any(info[key] != plan[key] for key in PREVIEW_KEYS)):
             raise ValueError("The helper did not return a receipt matching the confirmed plan")
-        validate_recovery(info)
+        validate_recovery(info, expiry_window=expiry_window)
         if direct_oid(info["recovery_ref"]) != oid:
             raise ValueError("The helper's recovery ref does not hold the previewed tip")
         return {**target, **{key: info[key] for key in RECOVERY_KEYS}}
