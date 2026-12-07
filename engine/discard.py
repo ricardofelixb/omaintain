@@ -1,5 +1,6 @@
 """Trusted worker sent to the item's host. Requests arrive as data on stdin."""
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -12,12 +13,17 @@ import sys
 import unicodedata
 
 
-PROTOCOL = "git-drop-merged/discard-guarded/v1"
+PROTOCOL = "git-drop-merged/discard-guarded/v2"
+FLAG = "--discard-guarded-v2"
 HEADS = "refs/heads/"
-ORIGIN = "refs/remotes/origin/"
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
-RECOVERY = re.compile(r"refs/git-drop-merged/recovery/[0-9a-f]{32}\Z")
-INSPECT_RECOVERY = "Inspect refs/git-drop-merged/recovery/ in the item's repository before retrying."
+FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
+RECOVERY_NAMESPACE = "refs/git-drop-merged/recovery-v2/"
+RECOVERY = re.compile(re.escape(RECOVERY_NAMESPACE) + r"([1-9][0-9]{0,10})/[0-9a-f]{32}/([0-9a-f]+)\Z")
+INSPECT_RECOVERY = f"Check the checkout and {RECOVERY_NAMESPACE} in the item's repository before retrying."
+PREVIEW_KEYS = {"protocol", "repo", "ref", "oid", "fingerprint", "switch_to"}
+RECOVERY_KEYS = {"recovery_ref", "restore", "expires_at"}
+MAX_RECEIPT = 24 * 1024
 
 
 def run(*argv, timeout=8):
@@ -28,17 +34,22 @@ def run(*argv, timeout=8):
 def git(*args):
     done = run("git", "--no-lazy-fetch", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", *args)
     if done.returncode or done.stderr:
-        raise ValueError(f"Cannot verify Git state ({args[0]}): {done.stderr.strip()[:500]}")
+        raise ValueError(f"Cannot verify Git state: {done.stderr.strip()[:500]}")
     return done.stdout.removesuffix("\n")
 
 
-def name_key(value):
-    return unicodedata.normalize("NFD", value.casefold())
-
-
 def displayable(value, limit):
-    return 0 < len(value) <= limit and not any(unicodedata.category(c).startswith("C") or c in "\u2028\u2029"
-                                               for c in value)
+    return isinstance(value, str) and 0 < len(value) <= limit and not any(
+        unicodedata.category(c).startswith("C") or c in "\u2028\u2029" for c in value)
+
+
+def local_ref(value):
+    if not isinstance(value, str) or not value.startswith(HEADS):
+        return False
+    branch = value[len(HEADS):]
+    return (displayable(branch, 256) and branch != "HEAD" and not branch.startswith("-")
+            and not branch.endswith(".") and not re.search(r"[ ~^:?*\[\\]|\.\.|@\{", branch)
+            and all(part and not part.startswith(".") and not part.endswith(".lock") for part in branch.split("/")))
 
 
 def direct_oid(ref):
@@ -73,99 +84,144 @@ def installed_helper() -> list[str]:
         # The helper uses $0 to find its maintenance module; -p ignores BASH_ENV.
         return ["bash", "-p", "-c", script.decode("utf-8"), str(helper)]
     except (OSError, RuntimeError, ValueError):
-        raise ValueError("The installed git-drop-merged helper does not support guarded discard") from None
+        raise ValueError("Update Orchestrator on the item's machine: the installed git-drop-merged helper "
+                         "must support guarded discard v2. No changes were made.") from None
 
 
-def inspect(request, observed):
-    # Confirm the observed host before interpreting any repository data.
+def checked_root(request):
+    raw = request["path"]
+    path = Path(raw).expanduser() if raw.startswith("~/") else Path(raw)
+    if (not path.is_absolute() or not displayable(str(path), 1024) or path.resolve(strict=True) != path
+            or (request["oid"] is not None and raw != str(path))):
+        raise ValueError("Expected the canonical checkout path")
+    # Pin the directory before asking Git what it is. Never enter a parent repo,
+    # a nested path or a replacement directory on the strength of that answer.
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if (git("-C", str(path), "rev-parse", "--show-toplevel") != str(path)
+                or not os.path.samestat(os.fstat(fd), path.stat()) or path.resolve(strict=True) != path):
+            raise ValueError("The path is not a stable exact repository root")
+        os.fchdir(fd)
+        if os.getcwd() != str(path):
+            raise ValueError("The repository root moved during inspection")
+    finally:
+        os.close(fd)
+    return str(path)
+
+
+def read_receipt(raw):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate keys in Discard reply")
+        return result
+
+    if len(raw) > MAX_RECEIPT:
+        raise ValueError("Oversized Discard reply")
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def validate_plan(plan, ref, repo):
+    path = plan["repo"]
+    switch_to = plan["switch_to"]
+    if (plan["protocol"] != PROTOCOL or plan["ref"] != ref or not local_ref(ref)
+            or not displayable(path, 1024) or not path.startswith("/")
+            or (path != repo and not (repo.startswith("~/") and path.endswith(repo[1:])))
+            or not OID.fullmatch(plan["oid"]) or not plan["oid"].strip("0")
+            or not FINGERPRINT.fullmatch(plan["fingerprint"])
+            or (switch_to is not None and (not local_ref(switch_to) or switch_to == ref))):
+        raise ValueError("Invalid guarded discard plan")
+
+
+def recovery_details(ref, oid, recovery):
+    match = RECOVERY.fullmatch(recovery)
+    if not match or match[2] != oid:
+        raise ValueError("Invalid guarded discard recovery ref")
+    expires = datetime.fromtimestamp(int(match[1]), timezone.utc)
+    return {"recovery_ref": recovery, "expires_at": expires.isoformat().replace("+00:00", "Z"),
+            "restore": shlex.join(["git", "branch", "--", ref[len(HEADS):], oid])}
+
+
+def validate_recovery(result):
+    expected = recovery_details(result["ref"], result["oid"], result["recovery_ref"])
+    expires = result["expires_at"]
+    if (expires not in (expected["expires_at"], expected["expires_at"].replace("Z", "+00:00"))
+            or result["restore"] != expected["restore"]):
+        raise ValueError("Invalid guarded discard recovery details")
+
+
+FAILURES = (KeyError, TypeError, ValueError, OSError, OverflowError, subprocess.SubprocessError)
+
+
+def confirm(helper, plan, target):
+    ref, oid = plan["ref"], plan["oid"]
+    try:
+        done = run(*helper, FLAG, "confirm", ref, oid, plan["fingerprint"], timeout=55)
+        if done.returncode:
+            error = done.stderr.strip() or f"Guarded discard failed (exit {done.returncode})"
+            result = {"error": f"{error[:1500]}\n{INSPECT_RECOVERY}", "refresh": True}
+            # The backend may name a transaction ref even if the transaction failed.
+            # Offer undo on failure only if that exact ref actually holds the expected tip.
+            match = re.search(r" \[transaction recovery ref: ([^\s\]]{1,160})\]\Z", error)
+            if match:
+                try:
+                    details = recovery_details(ref, oid, match[1])
+                    if direct_oid(match[1]) == oid:
+                        result["recovery"] = {**target, **details}
+                except FAILURES:
+                    pass
+            return result
+        info = read_receipt(done.stdout)
+        if (not isinstance(info, dict) or info.keys() != PREVIEW_KEYS | RECOVERY_KEYS
+                or any(info[key] != plan[key] for key in PREVIEW_KEYS)):
+            raise ValueError("The helper did not return a receipt matching the confirmed plan")
+        validate_recovery(info)
+        if direct_oid(info["recovery_ref"]) != oid:
+            raise ValueError("The helper's recovery ref does not hold the previewed tip")
+        return {**target, **{key: info[key] for key in RECOVERY_KEYS}}
+    except FAILURES as failure:
+        # A missing or invalid receipt does not mean nothing changed.
+        return {"error": f"{str(failure)[:1500]}\n{INSPECT_RECOVERY}", "refresh": True}
+
+
+def discard(request, observed):
     here = observed.get("Self") if isinstance(observed, dict) else None
     if not isinstance(here, dict) or not here.get("ID") or not isinstance(here.get("DNSName"), str):
         raise ValueError("Cannot verify the item's machine identity")
     machine = here["DNSName"].split(".")[0].lower()
     if here["ID"] != request["node"] or machine != request["machine"]:
         raise ValueError("The item's machine identity changed")
-
-    ref = request["ref"]
-    branch = ref.removeprefix(HEADS)
-    if ref == branch or not displayable(branch, 256) or branch.startswith("-") or branch == "HEAD":
-        raise ValueError("Expected an exact local branch ref")
-    path = Path(request["path"]).expanduser() if request["path"].startswith("~/") else Path(request["path"])
-    if (not path.is_absolute() or not displayable(str(path), 1024) or path.resolve(strict=True) != path
-            or (request["oid"] is not None and request["path"] != str(path))):
-        raise ValueError("Expected the canonical main checkout path")
-    os.chdir(path)
-    if git("rev-parse", "--show-toplevel") != str(path):
-        raise ValueError("The path is not the repository root")
-    gitdir = Path(git("rev-parse", "--absolute-git-dir")).resolve(strict=True)
-    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).resolve(strict=True)
-    if gitdir != common or not common.is_dir():
-        raise ValueError("The path is not the main checkout")
-
-    git("check-ref-format", ref)
-    oid = direct_oid(ref)
-    expected = request["oid"]
-    if expected is not None and oid != expected:
-        raise ValueError("Branch tip changed since preview")
-    if not oid or git("cat-file", "-t", oid) != "commit":
-        raise ValueError("The exact branch tip is not a commit")
-    default = git("symbolic-ref", "--no-recurse", ORIGIN + "HEAD")
-    if not default.startswith(ORIGIN) or not git("config", "--get", "remote.origin.url").strip():
-        raise ValueError("Cannot verify origin's cached default branch")
-    default_oid = direct_oid(default)
-    if not default_oid or git("cat-file", "-t", default_oid) != "commit":
-        raise ValueError("Cannot verify origin's cached default branch")
-    if name_key(ref) in {HEADS + "main", HEADS + "master", name_key(HEADS + default[len(ORIGIN):])}:
-        raise ValueError("Cannot discard a protected or default branch")
-    trees = git("worktree", "list", "--porcelain", "-z")
-    if not trees.startswith("worktree " + str(path) + "\0") or not trees.endswith("\0\0"):
-        raise ValueError("Cannot verify the main worktree registration")
-    if any(name_key(field) == "branch " + name_key(ref) for field in trees.split("\0")):
-        raise ValueError("This branch is checked out in a worktree")
-    if not git("rev-list", "--max-count=1", oid, "--not", "--remotes"):
-        raise ValueError("This branch has no known unpushed commits")
-
-    def directory_id(directory):
-        info = directory.stat()
-        return (str(directory), info.st_dev, info.st_ino)
-
-    binding = [here["ID"], machine, directory_id(Path.cwd()), directory_id(common), ref, oid]
-    fingerprint = hashlib.sha256(json.dumps(binding).encode()).hexdigest()
-    return {"machine": machine, "repo": str(path), "ref": ref, "oid": oid, "fingerprint": fingerprint}
-
-
-def discard(request, observed):
-    # Do not let inherited Git variables redirect either the read-only checks or the helper.
+    # Do not let inherited Git variables redirect either the root check or the helper.
     for key in list(os.environ):
         if key.startswith("GIT_"):
             del os.environ[key]
     helper = installed_helper()
-    target = inspect(request, observed)
+    ref = request["ref"]
+    if not local_ref(ref):
+        raise ValueError("Expected an exact local branch ref")
+    repo = checked_root(request)
+    done = run(*helper, FLAG, "preview", ref, timeout=20)
+    if done.returncode:
+        raise ValueError(done.stderr.strip()[:1500] or f"Guarded preview failed (exit {done.returncode})")
+    plan = read_receipt(done.stdout)
+    if not isinstance(plan, dict) or plan.keys() != PREVIEW_KEYS:
+        raise ValueError("Invalid guarded discard preview")
+    validate_plan(plan, ref, repo)
+    # Bind every visible field as well as the opaque backend token to this observed node.
+    approval = hashlib.sha256(json.dumps([here["ID"], machine, plan], sort_keys=True).encode()).hexdigest()
+    target = {**plan, "machine": machine, "fingerprint": approval}
     if request["oid"] is None:
         return target
-    if request["fingerprint"] != target["fingerprint"]:
-        raise ValueError("The branch, repository or machine does not match the preview")
-    ref, oid = request["ref"], request["oid"]
-    try:
-        done = run(*helper, "--discard-guarded", ref, oid, timeout=55)
-        if done.returncode:
-            raise ValueError(done.stderr.strip()[:1500] or f"Guarded discard failed (exit {done.returncode})")
-        info = json.loads(done.stdout)
-        restore = shlex.join(["git", "branch", "--", ref[len(HEADS):], oid])
-        recovery = info["recovery_ref"]
-        if (info != dict(protocol=PROTOCOL, ref=ref, oid=oid, recovery_ref=recovery, restore=restore)
-                or not RECOVERY.fullmatch(recovery) or direct_oid(recovery) != oid):
-            raise ValueError("The helper did not return a matching recovery receipt")
-    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as failure:
-        # A failure after the Git transaction doesn't mean the branch was left in place.
-        raise ValueError(f"{str(failure)[:1500]}\n{INSPECT_RECOVERY}") from None
-    return {**target, "recovery_ref": recovery, "restore": restore}
+    if (request["oid"], request["fingerprint"]) != (plan["oid"], approval):
+        raise ValueError("The branch, repository, checkout plan or machine does not match the preview")
+    return confirm(helper, plan, target)
 
 
 def main(read_status):
     try:
         request = json.load(sys.stdin)
         result = discard(request, read_status(require_success=True))
-    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as failure:
+    except FAILURES as failure:
         result = {"error": str(failure)[:2000]}
     print("omaintain-discard:" + json.dumps(result))
     return int("error" in result)
