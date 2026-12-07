@@ -31,7 +31,7 @@ Item {
 
   property var discardRequest: null
   property var discardPreview: null
-  property var discardRecovery: null
+  property bool discarded: false
   property string discardError: ""
   property string discardAction: ""
   property var discardAnswer: ({})
@@ -62,7 +62,8 @@ Item {
   function closeDetails() {
     ++detailGeneration
     detailPending = null
-    detailItem = detailMachine = detailReport = detailDiff = null
+    detailItem = null
+    detailMachine = detailReport = detailDiff = null
     detailFile = detailError = ""
   }
 
@@ -195,7 +196,7 @@ Item {
   function previewDiscard(machine, item) {
     if (item.kind !== "unpushed" || !item.branch || !canAsk(machine, item)) return
     askError = ""
-    discardRecovery = null
+    discarded = false
     discardError = ""
     discardRequest = {machine: machine.name, remote: !machine.local, repo: item.path, ref: "refs/heads/" + item.branch}
     runDiscard("preview")
@@ -225,7 +226,7 @@ Item {
   }
 
   function discardPlanMatches(result, target) {
-    return result?.protocol === "git-drop-merged/discard-guarded/v2"
+    return result?.protocol === "git-drop-merged/discard-guarded/v3"
       && result.machine === target.machine && result.ref === target.ref
       && typeof result.repo === "string" && result.repo.startsWith("/")
       && (result.repo === target.repo || (target.repo.startsWith("~/") && result.repo.endsWith(target.repo.slice(1))))
@@ -233,15 +234,6 @@ Item {
       && typeof result.fingerprint === "string" && /^[0-9a-f]{64}$/.test(result.fingerprint)
       && (result.switch_to === null || (typeof result.switch_to === "string" && result.switch_to !== result.ref
         && /^refs\/heads\/[^\s]+$/.test(result.switch_to)))
-  }
-
-  function discardRecoveryMatches(result, target) {
-    return discardPlanMatches(result, target) && result.oid === target.oid
-      && result.fingerprint === target.fingerprint && result.switch_to === target.switch_to
-      && typeof result.recovery_ref === "string" && result.recovery_ref.startsWith("refs/git-drop-merged/recovery-v2/")
-      && typeof result.restore === "string" && result.restore.startsWith("git branch -- ")
-      && typeof result.expires_at === "string" && /(?:Z|\+00:00)$/.test(result.expires_at)
-      && Number.isFinite(Date.parse(result.expires_at))
   }
 
   function receiveDiscard(key, value) {
@@ -256,17 +248,16 @@ Item {
       if (discardAnswer.exit !== 0) {
         discardError = typeof result.error === "string" ? result.error : discardAnswer.err.trim()
         if (!discardError) throw new Error("Discard failed")
-        if (action === "confirm" && result.refresh === true) {
-          if (discardRecoveryMatches(result.recovery, target)) discardRecovery = result.recovery
-          refresh()
-        }
+        if (action === "confirm" && result.refresh === true) refresh()
       } else if (action === "preview") {
         if (!discardPlanMatches(result, target)) throw new Error("Invalid discard plan")
         discardPreview = result
         return
       } else {
-        if (!discardRecoveryMatches(result, target)) throw new Error("Invalid recovery receipt")
-        discardRecovery = result
+        if (!discardPlanMatches(result, target) || result.oid !== target.oid
+            || result.fingerprint !== target.fingerprint || result.switch_to !== target.switch_to)
+          throw new Error("Invalid discard result")
+        discarded = true
         refresh()
       }
     } catch (failure) {

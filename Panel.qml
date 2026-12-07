@@ -51,7 +51,7 @@ Panel {
       else if (root.opened && view.onUnsaved && !view.flipped) keyCatcher.forceActiveFocus()
     }
     onDiscardErrorChanged: if (discardError && view.onUnsaved && !view.flipped) frontFlick.contentY = 0
-    onDiscardRecoveryChanged: if (discardRecovery && view.onUnsaved && !view.flipped) frontFlick.contentY = 0
+    onDiscardedChanged: if (discarded && view.onUnsaved && !view.flipped) frontFlick.contentY = 0
     onAskErrorChanged: if (askError && view.onUnsaved) frontFlick.contentY = 0
     onDetailFileChanged: if (view.onUnsavedItem) backFlick.contentY = 0
   }

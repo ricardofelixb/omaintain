@@ -261,36 +261,27 @@ def discard_command(args):
                               input=json.dumps(request), capture_output=True, text=True, errors="strict", timeout=105)
         prefix = "omaintain-discard:"
         replies = [line.removeprefix(prefix) for line in done.stdout.splitlines() if line.startswith(prefix)]
-        # ASCII JSON can use 12 bytes per character. Allow the 1024-char path and
-        # 256-char branch twice (ref and restore), or the 2000-char error, plus JSON overhead.
         if len(replies) != 1:
             raise ValueError(done.stderr.strip()[:1200] or "No unambiguous reply from the item's machine")
         result = discard.read_receipt(replies[0])
         if not isinstance(result, dict) or (done.returncode != 0) != ("error" in result):
             raise ValueError("Invalid reply from the item's machine")
-        receipt = result
         if done.returncode:
             if (not isinstance(result["error"], str) or not 0 < len(result["error"]) <= 2000
-                    or result.keys() - ({"error", "refresh", "recovery"} if oid else {"error"})
-                    or ("refresh" in result and result["refresh"] is not True)
-                    or ("recovery" in result and (result.get("refresh") is not True
-                                                 or not isinstance(result["recovery"], dict)))):
+                    or result.keys() - ({"error", "refresh"} if oid else {"error"})
+                    or ("refresh" in result and result["refresh"] is not True)):
                 raise ValueError("Invalid failure reply from the item's machine")
-            receipt = result.get("recovery")
-        if receipt is not None:
-            keys = discard.PREVIEW_KEYS | {"machine"} | (discard.RECOVERY_KEYS if oid else set())
-            if not isinstance(receipt, dict) or receipt.keys() != keys or receipt["machine"] != machine:
+        else:
+            if result.keys() != discard.PREVIEW_KEYS | {"machine"} or result["machine"] != machine:
                 raise ValueError("Invalid receipt from the item's machine")
-            discard.validate_plan(receipt, args.ref, args.path)
-            if oid is not None:
-                if (receipt["oid"], receipt["fingerprint"], receipt["repo"]) != (oid, fingerprint, args.path):
-                    raise ValueError("The reply does not match the confirmed preview")
-                discard.validate_recovery(receipt)
+            discard.validate_plan(result, args.ref, args.path)
+            if oid is not None and (result["oid"], result["fingerprint"], result["repo"]) != (oid, fingerprint, args.path):
+                raise ValueError("The reply does not match the confirmed preview")
     except (AttributeError, agents.Error, *discard.FAILURES) as failure:
         error = "The item's machine did not respond in time" if isinstance(failure, subprocess.TimeoutExpired) else str(failure)
         result = {"error": error[:1500]}
         if sent and args.step == "confirm":
-            result["error"] += "\n" + discard.INSPECT_RECOVERY
+            result["error"] += "\n" + discard.CHECK_OUTCOME
             result["refresh"] = True
     print(json.dumps(result))
     return int("error" in result)

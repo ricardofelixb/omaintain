@@ -1,36 +1,30 @@
 """The real CLI, disposable Git repositories, and stand-ins for SSH and the installed helper."""
 
-from datetime import datetime, timezone
 import json
-import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-import time
 import unittest
 
 from support import ROOT, STAND_INS
 
 
 CLI = ROOT / "omaintain"
-PROTOCOL = "git-drop-merged/discard-guarded/v2"
+PROTOCOL = "git-drop-merged/discard-guarded/v3"
 MARKER = "# " + PROTOCOL
-RECOVERY_NS = "refs/git-drop-merged/recovery-v2/"
-RECOVERY_ID = "0123456789ab4def8123456789abcdef"
 DEFAULT = "refs/heads/main"
 HELPER = '''#!/usr/bin/env bash
 __MARKER__
 exec python3 -I -B - "$0" "$@" <<'PY'
-from datetime import datetime, timezone
-import hashlib, json, math, os, shlex, subprocess, sys, time
+import hashlib, json, os, subprocess, sys
 from pathlib import Path
 
 home = Path.home()
 assert Path(sys.argv.pop(1)).resolve() == home / 'bin/helper'
 mode = (home / 'mode').read_text() if (home / 'mode').exists() else ''
 _, flag, step, ref, *approval = sys.argv
-assert flag == '--discard-guarded-v2' and step in ('preview', 'confirm')
+assert flag == '--discard-guarded-v3' and step in ('preview', 'confirm')
 
 def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
@@ -42,7 +36,7 @@ repo = os.getcwd()
 with (home / ('helper.' + step)).open('a') as calls:
     print(json.dumps([repo, os.environ.get('ITEM_HOST'), *sys.argv[1:]]), file=calls)
 if git('rev-parse', '--absolute-git-dir') != git('rev-parse', '--path-format=absolute', '--git-common-dir'):
-    refuse('run v2 from the main checkout')
+    refuse('run Discard from the main checkout')
 head = git('symbolic-ref', 'HEAD')
 default = git('symbolic-ref', 'refs/remotes/origin/HEAD').replace('refs/remotes/origin/', 'refs/heads/')
 if ref in ('refs/heads/main', default):
@@ -71,28 +65,17 @@ if mode == 'refusal':
     refuse('active orchestrate job <job>')
 if dest:
     git('switch', '--', dest.removeprefix('refs/heads/'))
-transaction = '1' * 32 if mode.startswith('invalid-id') else '__RECOVERY_ID__'
-expiry = math.ceil(time.time()) + 7 * 86400
-if mode.startswith('expiry-past'):
-    expiry -= 8 * 86400
-elif mode.startswith('expiry-future'):
-    expiry = 2000000000
-recovery = f'refs/git-drop-merged/recovery-v2/{expiry}/{transaction}/{oid}'
 if mode == 'switch-only':
-    refuse(f'partial: switched to {dest}; discard not verified [transaction recovery ref: {recovery}]')
-if mode != 'no-ref':
-    subprocess.run(['git', 'update-ref', '--stdin'],
-                   input=f'create {recovery} {oid}\\ndelete {ref} {oid}\\n', text=True, check=True)
-if mode == 'nonzero' or mode.endswith('-partial'):
-    refuse(f'partial failure <job> [transaction recovery ref: {recovery}]')
-expires_at = datetime.fromtimestamp(expiry, timezone.utc).isoformat().replace('+00:00', 'Z')
-receipt.update(recovery_ref=recovery, expires_at=expires_at,
-               restore=shlex.join(['git', 'branch', '--', ref.removeprefix('refs/heads/'), oid]))
+    refuse(f'partial: switched to {dest}; discard not verified')
+if mode != 'no-delete':
+    git('update-ref', '-d', ref, oid)
+if mode == 'nonzero':
+    refuse('partial failure <job>')
 if mode in receipt:
     receipt[mode] = 'wrong'
 print(json.dumps(receipt))
 PY
-'''.replace('__MARKER__', MARKER).replace('__PROTOCOL__', PROTOCOL).replace('__RECOVERY_ID__', RECOVERY_ID)
+'''.replace('__MARKER__', MARKER).replace('__PROTOCOL__', PROTOCOL)
 
 
 class Discard(unittest.TestCase):
@@ -168,10 +151,6 @@ exec /bin/sh -c "$7"
         self.assertEqual(code, 0, result)
         return result
 
-    @property
-    def recovery(self):
-        return self.git("for-each-ref", "--format=%(refname)", RECOVERY_NS)
-
     def unused(self):
         self.assertEqual(self.calls("confirm"), [])
         self.assertEqual(self.git("rev-parse", self.ref), self.oid)
@@ -185,16 +164,11 @@ exec /bin/sh -c "$7"
         self.assertEqual((preview["machine"], preview["repo"], preview["ref"], preview["oid"]),
                          ("desk", str(self.repo), self.ref, self.oid))
         self.unused()
-        before = math.ceil(time.time())
         code, result = self.cli(preview)
-        after = math.ceil(time.time())
         self.assertEqual(code, 0, result)
         self.assertIsNone(preview["switch_to"])
-        self.assertEqual(result["recovery_ref"], self.recovery)
-        expiry = int(self.recovery.removeprefix(RECOVERY_NS).split("/", 1)[0])
-        self.assertTrue(before + 7 * 86400 <= expiry <= after + 7 * 86400)
-        self.assertEqual(datetime.fromisoformat(result["expires_at"].replace("Z", "+00:00")).timestamp(), expiry)
-        self.assertEqual(self.git("rev-parse", self.recovery), self.oid)
+        self.assertEqual(result, preview)
+        self.assertEqual(self.git("for-each-ref", "refs/git-drop-merged/"), "")
         self.assertEqual(self.git("branch", "--list", self.branch), "")
         self.assertNotEqual(self.cli(preview)[0], 0)
         self.assertEqual(self.git("rev-parse", "keep"), self.base)
@@ -203,14 +177,12 @@ exec /bin/sh -c "$7"
         calls = self.calls("confirm")
         self.assertEqual(len(calls), 1)
         argv = calls[0]
-        self.assertEqual(argv[:-1], [str(self.repo), None, "--discard-guarded-v2", "confirm", self.ref, self.oid])
+        self.assertEqual(argv[:-1], [str(self.repo), None, "--discard-guarded-v3", "confirm", self.ref, self.oid])
         self.assertRegex(argv[-1], "^[0-9a-f]{64}$")
         self.assertNotEqual(argv[-1], preview["fingerprint"])
-        subprocess.run(["/bin/sh", "-c", result["restore"]], cwd=self.repo, env=self.env, check=True, timeout=5)
-        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
         self.assertFalse((self.repo / "NO").exists())
 
-    def test_confirm_returns_restore_for_long_unicode_target(self):
+    def test_confirm_handles_long_unicode_target(self):
         repo = self.home
         while len(str(repo)) + 102 < 1024:
             repo /= "é" * 100
@@ -226,10 +198,8 @@ exec /bin/sh -c "$7"
         self.unused()
         code, result = self.cli(preview)
         self.assertEqual(code, 0, result)
-        self.assertEqual(self.git("rev-parse", self.recovery), self.oid)
+        self.assertEqual(result, preview)
         self.assertEqual(self.git("branch", "--list", self.branch), "")
-        subprocess.run(["/bin/sh", "-c", result["restore"]], cwd=self.repo, env=self.env, check=True, timeout=5)
-        self.assertEqual(self.git("rev-parse", self.ref), self.oid)
 
     def test_refuses_stale_or_unsupported_targets(self):
         preview = self.preview()
@@ -265,7 +235,7 @@ exec /bin/sh -c "$7"
     def test_missing_marker_and_helper_disappearing_never_execute(self):
         preview = self.preview()
         previews = self.calls("preview")
-        self.helper.write_text(HELPER.replace(MARKER, MARKER.replace("/v2", "/v1")))
+        self.helper.write_text(HELPER.replace(MARKER, MARKER.replace("/v3", "/v2")))
         self.assertIn("Update Orchestrator", self.cli()[1]["error"])
         self.assertIn("helper", self.cli(preview)[1]["error"])
         self.installed.unlink()
@@ -283,7 +253,7 @@ exec /usr/bin/git "$@"
         code, result = self.cli(preview)
         self.assertFalse((self.home / "unsupported-ran").exists(), result)
         self.assertEqual(code, 0, result)
-        self.assertEqual(result["recovery_ref"], self.recovery)
+        self.assertEqual(result, preview)
 
     def test_does_not_enter_checkout_replaced_during_root_check(self):
         self.env["ITEM_REPO"] = str(self.repo)
@@ -308,7 +278,7 @@ exec /usr/bin/git "$@"
         self.assertIn("canonical", result["error"])
         code, result = self.cli(preview, path=preview["repo"])
         self.assertEqual(code, 0, result)
-        self.assertEqual(result["recovery_ref"], self.recovery)
+        self.assertEqual(result, preview)
 
     def test_remote_bound_to_both_discovered_and_observed_node(self):
         preview = self.preview(machine="away")
@@ -325,52 +295,17 @@ exec /usr/bin/git "$@"
         self.assertEqual(self.calls("confirm")[0][1], "peer")
 
     def test_real_refusal_and_invalid_receipts_are_not_success(self):
-        for mode in ("refusal", "protocol", "repo", "ref", "oid", "fingerprint", "switch_to", "restore",
-                     "recovery_ref", "expires_at", "no-ref", "nonzero"):
+        for mode in ("refusal", "protocol", "repo", "ref", "oid", "fingerprint", "switch_to", "no-delete", "nonzero"):
             with self.subTest(mode=mode):
                 preview = self.preview()
                 (self.home / "mode").write_text(mode)
                 code, result = self.cli(preview)
-                recovery = self.recovery
-                if recovery:
-                    self.git("update-ref", "-d", recovery)
                 self.git("update-ref", self.ref, self.oid)
                 (self.home / "mode").unlink()
                 self.assertNotEqual(code, 0, result)
-                self.assertNotIn("restore", result)
+                self.assertEqual(set(result), {"error", "refresh"})
                 if mode in ("refusal", "nonzero"):
                     self.assertIn("<job>", result["error"])
-                if mode == "nonzero":
-                    self.assertEqual(result["recovery"]["recovery_ref"], recovery)
-                    expiry = int(recovery.removeprefix(RECOVERY_NS).split("/", 1)[0])
-                    expires_at = result["recovery"]["expires_at"].replace("Z", "+00:00")
-                    self.assertEqual(datetime.fromisoformat(expires_at).timestamp(), expiry)
-                else:
-                    self.assertNotIn("recovery", result)
-
-    def test_unexpirable_recovery_id_is_not_offered_even_when_ref_exists(self):
-        self.reject_recovery(("invalid-id", "invalid-id-partial"), "1" * 32)
-
-    def test_recovery_outside_seven_day_window_is_uncertain(self):
-        self.reject_recovery(("expiry-past", "expiry-future", "expiry-past-partial", "expiry-future-partial"),
-                             RECOVERY_ID)
-
-    def reject_recovery(self, modes, transaction):
-        for mode in modes:
-            with self.subTest(mode=mode):
-                preview = self.preview()
-                (self.home / "mode").write_text(mode)
-                code, result = self.cli(preview)
-                recovery = self.recovery
-                recovered = self.git("rev-parse", recovery)
-                self.git("update-ref", self.ref, self.oid)
-                self.git("update-ref", "-d", recovery)
-                self.assertTrue(recovery.endswith(f"/{transaction}/{self.oid}"), recovery)
-                self.assertEqual(recovered, self.oid)
-                self.assertNotEqual(code, 0, result)
-                self.assertIs(result.get("refresh"), True, result)
-                self.assertNotIn("recovery", result)
-                self.assertNotIn("restore", result)
 
     def calls(self, step):
         log = self.home / ("helper." + step)
@@ -397,9 +332,10 @@ exec /usr/bin/git "$@"
         self.assertEqual(result["switch_to"], DEFAULT)
         self.assertEqual(self.git("symbolic-ref", "HEAD"), DEFAULT)
         self.assertEqual(self.git("rev-parse", "keep"), self.base)
-        self.assertEqual(self.git("rev-parse", self.recovery), self.oid)
+        self.assertEqual(self.git("branch", "--list", self.branch), "")
+        self.assertEqual(self.git("for-each-ref", "refs/git-drop-merged/"), "")
 
-    def test_partial_switch_reports_error_without_unverified_recovery(self):
+    def test_partial_switch_reports_error_without_claiming_deletion(self):
         (self.repo / "untracked").unlink()
         self.git("switch", "--", self.branch)
         preview = self.preview()
@@ -407,7 +343,7 @@ exec /usr/bin/git "$@"
         code, result = self.cli(preview)
         self.assertNotEqual(code, 0, result)
         self.assertIn(f"switched to {DEFAULT}", result["error"])
-        self.assertNotIn("recovery", result)
+        self.assertTrue(result["refresh"])
         self.assertEqual(self.git("symbolic-ref", "HEAD"), DEFAULT)
         self.assertEqual(self.git("rev-parse", self.ref), self.oid)
 

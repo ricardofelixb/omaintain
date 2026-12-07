@@ -47,8 +47,7 @@
   "unsaved.discardCommit": "Commit: %1",
   "unsaved.discardSwitch": "Switch this checkout to %1 before discarding.",
   "unsaved.discardNoSwitch": "No checkout switch.",
-  "unsaved.discardUndo": "Undo is available on this machine for seven days.",
+  "unsaved.discardPermanent": "Omaintain cannot undo this.",
   "unsaved.discardBranch": "Discard branch",
-  "unsaved.recoveryExpiry": "Local recovery expires at %1 (UTC).",
-  "unsaved.restoreBranch": "To restore, run in %2 on %1:"
+  "unsaved.discarded": "Branch discarded."
 }

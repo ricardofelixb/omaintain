@@ -13,6 +13,24 @@ Column {
   required property string fontFamily
   spacing: Style.space(6)
 
+  readonly property bool lightBackground: {
+    const bg = Color.background
+    return bg ? 0.213 * bg.r + 0.715 * bg.g + 0.072 * bg.b > 0.5 : false
+  }
+  readonly property string addedColor: lightBackground ? "#176b38" : "#8ad68a"
+  readonly property string removedColor: lightBackground ? "#a12424" : "#ff9090"
+
+  function colorPatch(patch) {
+    let inHunk = false
+    return '<pre style="white-space: pre-wrap; margin: 0">' + patch.split("\n").map(line => {
+      if (line.startsWith("diff --git ")) inHunk = false
+      if (line.startsWith("@@ ")) inHunk = true
+      const escaped = line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      const color = inHunk && (line[0] === "+" ? addedColor : line[0] === "-" ? removedColor : "")
+      return color ? '<span style="color: ' + color + '">' + escaped + '</span>' : escaped
+    }).join("\n") + '</pre>'
+  }
+
   component DetailText: Text {
     width: parent.width
     textFormat: Text.PlainText
@@ -107,8 +125,8 @@ Column {
         }
         TextEdit {
           width: parent.width
-          text: parent.modelData.text
-          textFormat: TextEdit.PlainText
+          text: root.colorPatch(parent.modelData.text)
+          textFormat: TextEdit.RichText
           readOnly: true
           selectByMouse: true
           wrapMode: TextEdit.Wrap
