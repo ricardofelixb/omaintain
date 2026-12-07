@@ -193,7 +193,7 @@ exec /bin/sh -c "$7"
         self.assertEqual(result["recovery_ref"], self.recovery)
         expiry = int(self.recovery.removeprefix(RECOVERY_NS).split("/", 1)[0])
         self.assertTrue(before + 7 * 86400 <= expiry <= after + 7 * 86400)
-        self.assertEqual(datetime.fromisoformat(result["expires_at"]).timestamp(), expiry)
+        self.assertEqual(datetime.fromisoformat(result["expires_at"].replace("Z", "+00:00")).timestamp(), expiry)
         self.assertEqual(self.git("rev-parse", self.recovery), self.oid)
         self.assertEqual(self.git("branch", "--list", self.branch), "")
         self.assertNotEqual(self.cli(preview)[0], 0)
@@ -343,7 +343,8 @@ exec /usr/bin/git "$@"
                 if mode == "nonzero":
                     self.assertEqual(result["recovery"]["recovery_ref"], recovery)
                     expiry = int(recovery.removeprefix(RECOVERY_NS).split("/", 1)[0])
-                    self.assertEqual(datetime.fromisoformat(result["recovery"]["expires_at"]).timestamp(), expiry)
+                    expires_at = result["recovery"]["expires_at"].replace("Z", "+00:00")
+                    self.assertEqual(datetime.fromisoformat(expires_at).timestamp(), expiry)
                 else:
                     self.assertNotIn("recovery", result)
 
