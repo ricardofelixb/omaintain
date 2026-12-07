@@ -29,13 +29,8 @@ Panel {
     if (safe !== "") Qt.openUrlExternally(safe)
   }
 
-  function cancelDiscard() {
-    discardConfirm.opened = false
-    unsaved.cancelDiscard()
-  }
-
   onOpenedChanged: {
-    if (!opened) { cancelDiscard(); unsaved.closeDetails(); return }
+    if (!opened) { unsaved.cancelDiscard(); unsaved.closeDetails(); return }
     forks.skillsDue = true
     forks.forgetListings()  // the Agent section lists the roles' models again
     forks.refresh(true)
@@ -51,7 +46,12 @@ Panel {
   Service { id: forks }
   UnsavedService {
     id: unsaved
-    onDiscardPreviewChanged: if (discardPreview) frontFlick.contentY = 0
+    onDiscardPreviewChanged: {
+      if (discardPreview) frontFlick.contentY = 0
+      else if (root.opened && view.onUnsaved && !view.flipped) keyCatcher.forceActiveFocus()
+    }
+    onDiscardErrorChanged: if (discardError && view.onUnsaved && !view.flipped) frontFlick.contentY = 0
+    onDiscardRecoveryChanged: if (discardRecovery && view.onUnsaved && !view.flipped) frontFlick.contentY = 0
     onAskErrorChanged: if (askError && view.onUnsaved) frontFlick.contentY = 0
     onDetailFileChanged: if (view.onUnsavedItem) backFlick.contentY = 0
   }
@@ -859,7 +859,7 @@ Panel {
     readonly property bool onUnsavedItem: unsaved.detailItem !== null
     property string front: "forks"
     readonly property bool onUnsaved: view.front === "unsaved"
-    onOnUnsavedChanged: if (!onUnsaved) root.cancelDiscard()
+    onOnUnsavedChanged: if (!onUnsaved) unsaved.cancelDiscard()
     property bool offOpen: false  // the fold of the rows that are off
     property string tab: "forks"  // the tab of the settings: "forks" | "upkeep" | "unsaved"
     property bool machines: false
@@ -919,7 +919,7 @@ Panel {
     }
 
     function showUnsavedItem(machine, item) {
-      root.cancelDiscard()
+      unsaved.cancelDiscard()
       machines = false
       repoSlug = ""
       backFlick.contentY = 0
@@ -974,9 +974,9 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: discardConfirm.opened
+      blocked: view.onUnsaved && !view.flipped && unsaved.discardPreview !== null
       onCloseRequested: {
-        if (discardConfirm.opened || unsaved.discardPreview) root.cancelDiscard()
+        if (unsaved.discardAction === "preview") unsaved.cancelDiscard()
         else if (root.resetConfirmOpen) root.resetConfirmOpen = false
         else if (root.findingsText !== "") root.findingsText = ""
         else if (view.flipped) view.flipped = false
@@ -1111,7 +1111,10 @@ Panel {
               width: parent.width
               scan: unsaved
               strings: unsavedStrings
-              onConfirmDiscardRequested: discardConfirm.opened = true
+              onDiscardScrollRequested: step => {
+                const limit = Math.max(0, frontFlick.contentHeight - frontFlick.height)
+                frontFlick.contentY = Math.max(0, Math.min(limit, frontFlick.contentY + step * frontFlick.height / 2))
+              }
               onItemRequested: function(machine, item) { view.showUnsavedItem(machine, item) }
               onRowRevealRequested: function(row) {
                 if (view.onUnsaved && !view.flipped) frontFlick.reveal(row)
@@ -1984,31 +1987,6 @@ Panel {
         onConfirmed: {
           root.resetConfirmOpen = false
           forks.instructions("reset", root.resetReview, root.resetUpkeep)
-        }
-      }
-
-      ConfirmDialog {
-        id: discardConfirm
-        anchors.fill: parent
-        z: 10
-        message: unsavedStrings.t("unsaved.confirmDiscard")
-        confirmText: unsavedStrings.t("unsaved.discardBranch")
-        foreground: root.foreground
-        fontFamily: root.fontFamily
-        onOpenedChanged: {
-          if (opened) {
-            selectedIndex = 0
-            forceActiveFocus()
-          } else keyCatcher.forceActiveFocus()
-        }
-        Keys.onPressed: function(event) {
-          if (!event.isAutoRepeat) handleKey(event)
-          event.accepted = true
-        }
-        onCanceled: root.cancelDiscard()
-        onConfirmed: {
-          opened = false
-          unsaved.confirmDiscard()
         }
       }
 

@@ -12,7 +12,7 @@ Column {
   required property color dim
   required property color urgent
   required property string fontFamily
-  signal confirmDiscardRequested()
+  signal discardScrollRequested(int step)
   signal rowRevealRequested(Item row)
   signal itemRequested(var machine, var item)
 
@@ -96,33 +96,66 @@ Column {
     color: root.urgent
   }
 
+  // Keep the exact plan and its actions together in the panel's scroll area.
   Column {
+    id: preview
     readonly property var target: root.scan.discardPreview
+    property bool confirmSelected: false
     visible: target !== null
     width: root.width
     spacing: Style.space(3)
+    onVisibleChanged: if (visible) {
+      confirmSelected = false
+      forceActiveFocus()
+    }
 
-    WorkText { text: root.strings.t("unsaved.discardPreview") }
-    WorkText { text: parent.target ? root.strings.t("unsaved.discardMachine").arg(parent.target.machine) : "" }
-    WorkText { text: parent.target ? root.strings.t("unsaved.discardRepo").arg(parent.target.repo) : "" }
-    WorkText { text: parent.target ? root.strings.t("unsaved.discardRef").arg(parent.target.ref) : "" }
-    WorkText { text: parent.target ? root.strings.t("unsaved.discardCommit").arg(parent.target.oid) : "" }
+    function handleDiscardKey(event) {
+      if (!visible) return
+      event.accepted = true
+      if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+        root.discardScrollRequested(event.key === Qt.Key_Up ? -1 : 1)
+      } else if (!event.isAutoRepeat) {
+        if (event.key === Qt.Key_Escape) root.scan.cancelDiscard()
+        else if ([Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Left, Qt.Key_Right].includes(event.key)) {
+          confirmSelected = !confirmSelected
+          root.rowRevealRequested(actions)
+        } else if ([Qt.Key_Enter, Qt.Key_Return, Qt.Key_Space].includes(event.key)) {
+          if (confirmSelected) root.scan.confirmDiscard()
+          else root.scan.cancelDiscard()
+        }
+      }
+    }
+    Keys.onPressed: event => handleDiscardKey(event)
+
+    WorkText { text: root.strings.t("unsaved.discardPreview"); font.bold: true }
+    WorkText { text: preview.target ? root.strings.t("unsaved.discardMachine").arg(preview.target.machine) : "" }
+    WorkText { text: preview.target ? root.strings.t("unsaved.discardRepo").arg(preview.target.repo) : "" }
+    WorkText { text: preview.target ? root.strings.t("unsaved.discardRef").arg(preview.target.ref) : "" }
+    WorkText { text: preview.target ? root.strings.t("unsaved.discardCommit").arg(preview.target.oid) : "" }
+    WorkText {
+      text: preview.target?.switch_to ? root.strings.t("unsaved.discardSwitch").arg(preview.target.switch_to)
+        : root.strings.t("unsaved.discardNoSwitch")
+    }
+    WorkText { text: root.strings.t("unsaved.discardUndo"); color: root.dim }
 
     Row {
+      id: actions
       spacing: Style.space(8)
       Button {
         text: root.strings.t("unsaved.cancel")
         foreground: root.foreground
         fontFamily: root.fontFamily
-        focusable: true
+        selected: !preview.confirmSelected
         onClicked: root.scan.cancelDiscard()
       }
       Button {
-        text: root.strings.t("unsaved.reviewDiscard")
+        text: root.strings.t("unsaved.discardBranch")
         foreground: root.urgent
+        accent: root.urgent
         fontFamily: root.fontFamily
-        focusable: true
-        onClicked: root.confirmDiscardRequested()
+        bordered: true
+        selected: preview.confirmSelected
+        onClicked: root.scan.confirmDiscard()
       }
     }
   }
@@ -133,6 +166,7 @@ Column {
     width: root.width
     spacing: Style.space(3)
 
+    WorkText { text: parent.recovery ? root.strings.t("unsaved.recoveryExpiry").arg(parent.recovery.expires_at) : "" }
     WorkText { text: parent.recovery ? root.strings.t("unsaved.restoreBranch").arg(parent.recovery.machine).arg(parent.recovery.repo) : "" }
     TextEdit {
       width: parent.width

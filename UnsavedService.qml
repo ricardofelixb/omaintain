@@ -29,7 +29,7 @@ Item {
   readonly property bool asking: askAction !== ""
   readonly property var role: preset ? {preset: preset, model: model, effort: effort, custom: false} : null
 
-  property var discardMachine: null
+  property var discardRequest: null
   property var discardPreview: null
   property var discardRecovery: null
   property string discardError: ""
@@ -197,53 +197,83 @@ Item {
     askError = ""
     discardRecovery = null
     discardError = ""
-    discardMachine = machine.local ? "" : machine.name
-    runDiscard("preview", ["--path=" + item.path, "--ref=refs/heads/" + item.branch])
+    discardRequest = {machine: machine.name, remote: !machine.local, repo: item.path, ref: "refs/heads/" + item.branch}
+    runDiscard("preview")
   }
 
   function cancelDiscard() {
-    discardMachine = discardPreview = null
+    if (discardAction !== "confirm") discardRequest = null
+    discardPreview = null
   }
 
   function confirmDiscard() {
     const target = discardPreview
     if (!target || discardAction) return
-    discardPreview = null
-    runDiscard("confirm", ["--path=" + target.repo, "--ref=" + target.ref, "--oid=" + target.oid,
-      "--fingerprint=" + target.fingerprint])
+    discardRequest = Object.assign({}, discardRequest, target)
+    discardPreview = null // Consume the approval before starting the worker.
+    runDiscard("confirm")
   }
 
-  function runDiscard(action, flags) {
+  function runDiscard(action) {
+    const target = discardRequest
     discardAnswer = ({})
     discardAction = action
-    discardProcess.command = helper.concat(["discard", action], discardMachine ? ["--machine=" + discardMachine] : [], flags)
+    discardProcess.command = helper.concat(["discard", action], target.remote ? ["--machine=" + target.machine] : [],
+      ["--path=" + target.repo, "--ref=" + target.ref],
+      action === "confirm" ? ["--oid=" + target.oid, "--fingerprint=" + target.fingerprint] : [])
     discardProcess.running = true
+  }
+
+  function discardPlanMatches(result, target) {
+    return result?.protocol === "git-drop-merged/discard-guarded/v2"
+      && result.machine === target.machine && result.ref === target.ref
+      && typeof result.repo === "string" && result.repo.startsWith("/")
+      && (result.repo === target.repo || (target.repo.startsWith("~/") && result.repo.endsWith(target.repo.slice(1))))
+      && typeof result.oid === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(result.oid) && /[1-9a-f]/.test(result.oid)
+      && typeof result.fingerprint === "string" && /^[0-9a-f]{64}$/.test(result.fingerprint)
+      && (result.switch_to === null || (typeof result.switch_to === "string" && result.switch_to !== result.ref
+        && /^refs\/heads\/[^\s]+$/.test(result.switch_to)))
+  }
+
+  function discardRecoveryMatches(result, target) {
+    return discardPlanMatches(result, target) && result.oid === target.oid
+      && result.fingerprint === target.fingerprint && result.switch_to === target.switch_to
+      && typeof result.recovery_ref === "string" && result.recovery_ref.startsWith("refs/git-drop-merged/recovery-v2/")
+      && typeof result.restore === "string" && result.restore.startsWith("git branch -- ")
+      && typeof result.expires_at === "string" && /(?:Z|\+00:00)$/.test(result.expires_at)
+      && Number.isFinite(Date.parse(result.expires_at))
   }
 
   function receiveDiscard(key, value) {
     discardAnswer[key] = value
     if (!("exit" in discardAnswer && "out" in discardAnswer && "err" in discardAnswer)) return
     const action = discardAction
+    const target = discardRequest
     discardAction = ""
-    if (action === "preview" && discardMachine === null) return  // left the tab or closed the panel
+    if (!target) return // Left while the preview was in flight.
     try {
       const result = JSON.parse(discardAnswer.out)
       if (discardAnswer.exit !== 0) {
-        discardError = result.error || discardAnswer.err.trim()
-        if (discardError) return
-        throw new Error("Discard failed")
-      }
-      if (!(result.machine && result.repo && result.ref && result.oid && result.fingerprint))
-        throw new Error("Missing discard target")
-      if (action === "preview") discardPreview = result
-      else {
-        if (!(result.restore && result.recovery_ref)) throw new Error("Missing recovery information")
+        discardError = typeof result.error === "string" ? result.error : discardAnswer.err.trim()
+        if (!discardError) throw new Error("Discard failed")
+        if (action === "confirm" && result.refresh === true) {
+          if (discardRecoveryMatches(result.recovery, target)) discardRecovery = result.recovery
+          refresh()
+        }
+      } else if (action === "preview") {
+        if (!discardPlanMatches(result, target)) throw new Error("Invalid discard plan")
+        discardPreview = result
+        return
+      } else {
+        if (!discardRecoveryMatches(result, target)) throw new Error("Invalid recovery receipt")
         discardRecovery = result
         refresh()
       }
     } catch (failure) {
-      discardError = discardAnswer.err.trim() || "Could not read the result of Discard."
+      discardError = discardAnswer.err.trim() || qsTr("Could not read the result of Discard.")
+      if (action === "confirm") refresh()
     }
+    discardRequest = null
   }
 
   function refresh() {

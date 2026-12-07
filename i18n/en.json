@@ -40,13 +40,15 @@
   "unsaved.discard": "Discard",
   "unsaved.previewingDiscard": "Checking this branch on its machine…",
   "unsaved.discarding": "Discarding the confirmed branch…",
-  "unsaved.discardPreview": "Only the local branch will be removed. Its commits will be kept for recovery on this machine. Worktrees and files will not change.",
+  "unsaved.discardPreview": "Review local branch discard",
   "unsaved.discardMachine": "Machine: %1",
   "unsaved.discardRepo": "Repository: %1",
   "unsaved.discardRef": "Branch: %1",
   "unsaved.discardCommit": "Commit: %1",
-  "unsaved.reviewDiscard": "Continue to confirmation",
-  "unsaved.confirmDiscard": "Discard the local branch you just reviewed?",
+  "unsaved.discardSwitch": "Switch this checkout to %1 before discarding.",
+  "unsaved.discardNoSwitch": "No checkout switch.",
+  "unsaved.discardUndo": "Undo is available on this machine for seven days.",
   "unsaved.discardBranch": "Discard branch",
+  "unsaved.recoveryExpiry": "Local recovery expires at %1 (UTC).",
   "unsaved.restoreBranch": "To restore, run in %2 on %1:"
 }
