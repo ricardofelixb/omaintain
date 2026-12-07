@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from . import agents, config, discard, unsaved_details
+from . import agents, config, discard, tailnet, unsaved_details
 from .tailnet import node_name, resolve_ssh, self_name, shell_path, ssh_aliases, tailnet_peers, tailscale_status
 
 ORCHESTRATOR = "~/Projects/orchestrator"
@@ -252,7 +252,9 @@ def discard_command(args):
         if args.step == "confirm" and (not discard.OID.fullmatch(oid) or not oid.strip("0")
                                        or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
             raise ValueError("Confirm requires the original preview's full commit ID and fingerprint")
-        worker = Path(discard.__file__).read_text(encoding="utf-8")
+        # The peer need not have Omaintain installed. Ship the same Tailscale reader used by discovery.
+        worker = "\n".join([Path(module.__file__).read_text(encoding="utf-8") for module in (tailnet, discard)]
+                           + ["sys.exit(main(tailscale_status))"])
         request = dict(machine=machine, node=node_id, path=args.path, ref=args.ref, oid=oid, fingerprint=fingerprint)
         sent = True
         done = subprocess.run(on_item_host(target, ["python3", "-I", "-B", "-c", worker]),

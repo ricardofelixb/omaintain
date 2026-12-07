@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 LOCAL = "local"  # the target that means this machine
+MAC_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 
 
 def node_name(node: Dict[str, Any]) -> str:
@@ -43,7 +45,9 @@ def tailnet_peers(status: Any) -> List[Dict[str, Any]]:
 def tailscale_status(*, require_success: bool = False) -> Any:
     """`tailscale status --json`, None when tailscale is missing or stopped."""
     try:
-        done = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=15,
+        # The macOS app exposes the CLI without installing a shell command on PATH.
+        cli = str(MAC_APP) if sys.platform == "darwin" and not shutil.which("tailscale") else "tailscale"
+        done = subprocess.run([cli, "status", "--json"], capture_output=True, text=True, timeout=15,
                               stdin=subprocess.DEVNULL)
         return None if require_success and done.returncode else json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):

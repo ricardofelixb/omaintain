@@ -76,14 +76,13 @@ def installed_helper() -> list[str]:
         raise ValueError("The installed git-drop-merged helper does not support guarded discard") from None
 
 
-def inspect(request):
+def inspect(request, observed):
     # Confirm the observed host before interpreting any repository data.
-    identity = run("tailscale", "status", "--json")
-    if identity.returncode:
+    here = observed.get("Self") if isinstance(observed, dict) else None
+    if not isinstance(here, dict) or not here.get("ID") or not isinstance(here.get("DNSName"), str):
         raise ValueError("Cannot verify the item's machine identity")
-    here = json.loads(identity.stdout)["Self"]
     machine = here["DNSName"].split(".")[0].lower()
-    if not here.get("ID") or here["ID"] != request["node"] or machine != request["machine"]:
+    if here["ID"] != request["node"] or machine != request["machine"]:
         raise ValueError("The item's machine identity changed")
 
     ref = request["ref"]
@@ -134,13 +133,13 @@ def inspect(request):
     return {"machine": machine, "repo": str(path), "ref": ref, "oid": oid, "fingerprint": fingerprint}
 
 
-def discard(request):
+def discard(request, observed):
     # Do not let inherited Git variables redirect either the read-only checks or the helper.
     for key in list(os.environ):
         if key.startswith("GIT_"):
             del os.environ[key]
     helper = installed_helper()
-    target = inspect(request)
+    target = inspect(request, observed)
     if request["oid"] is None:
         return target
     if request["fingerprint"] != target["fingerprint"]:
@@ -162,14 +161,11 @@ def discard(request):
     return {**target, "recovery_ref": recovery, "restore": restore}
 
 
-def main():
+def main(read_status):
     try:
-        result = discard(json.load(sys.stdin))
+        request = json.load(sys.stdin)
+        result = discard(request, read_status(require_success=True))
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as failure:
         result = {"error": str(failure)[:2000]}
     print("omaintain-discard:" + json.dumps(result))
     return int("error" in result)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

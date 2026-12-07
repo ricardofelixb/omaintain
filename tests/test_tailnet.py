@@ -23,6 +23,21 @@ def peer(name, online=True, ips=()):
     return {"name": name, "dns": f"{name}.example.ts.net", "ips": list(ips), "online": online, "os": "linux"}
 
 
+class TailscaleStatus(unittest.TestCase):
+    def test_mac_app_cli_works_without_tailscale_on_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "Tailscale.app" / "Contents" / "MacOS" / "Tailscale"
+            app.parent.mkdir(parents=True)
+            app.write_text('#!/bin/sh\n[ "$*" = "status --json" ] && printf \'%s\\n\' \'{"Self":{"ID":"mac"}}\'\n')
+            app.chmod(0o755)
+            with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict("os.environ", {"PATH": folder}), \
+                 mock.patch.object(tailnet, "MAC_APP", app, create=True):
+                self.assertEqual(tailnet.tailscale_status(require_success=True), {"Self": {"ID": "mac"}})
+            with mock.patch.object(sys, "platform", "linux"), mock.patch.dict("os.environ", {"PATH": folder}), \
+                 mock.patch.object(tailnet, "MAC_APP", app, create=True):
+                self.assertIsNone(tailnet.tailscale_status(require_success=True))
+
+
 class TailnetPeers(unittest.TestCase):
     def test_lists_peers_without_self_by_dns_label(self):
         peers = {p["name"]: p for p in tailnet.tailnet_peers(TAILSCALE)}
