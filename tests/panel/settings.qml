@@ -197,6 +197,14 @@ ShellRoot {
         return
       }
       last.clicked()
+      // The fixture never maps. Measure the Loader, then reflow the text at its assigned width.
+      const items = objects().reverse()
+      for (let pass = 0; pass < 2; pass++) {
+        items.forEach(object => {
+          object.ensurePolished?.()
+          object.forceLayout?.()
+        })
+      }
     }
     function picker(value) {
       const side = view.flipped ? card.back : card.front
@@ -466,6 +474,8 @@ ShellRoot {
         if (!inViewport("/work/archive") || previous === start)
           failures.push("unsaved: Down could not scroll through the oversized details to the path")
         const end = card.front.contentY
+        keys().moveRequested(0, 1)
+        if (!inViewport("/work/archive")) failures.push("unsaved: Down at the end jumped back to the chevron")
         keys().moveRequested(0, -1)
         if (card.front.contentY >= end || !tooltip("Hide details")?.focus)
           failures.push("unsaved: Up did not scroll back within the open row")
