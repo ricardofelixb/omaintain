@@ -85,7 +85,7 @@ EOF
   'unsaved details --machine=away --path=/work/project --kind=uncommitted --branch=')
     echo '{"files":[{"path":"<b>file</b>","status":"MM"}],"base":null,"truncated":false}' ;;
   'unsaved details --machine=away --path=/work/project --kind=uncommitted --branch= --file=<b>file</b>')
-    echo '{"diffs":[{"kind":"staged","text":"+<b>literal diff</b>\n"}],"truncated":false}' ;;
+    echo '{"diffs":[{"kind":"staged","text":"--- a/file\n+++ b/file\n@@ -1 +1 @@\n-removed\n+<b>literal diff & text</b>\n"}],"truncated":false}' ;;
   'unsaved ask --machine=away --path=/work/project --kind=uncommitted --detail=1 uncommitted file on topic --return-on-start')
     if ! gate ask-failed; then
       touch "$PANEL_TEST_CALLS.ask-failed"
@@ -100,10 +100,10 @@ EOF
     touch "$PANEL_TEST_CALLS.late-ask"
     echo 'ask launched' >> "$PANEL_TEST_CALLS" ;;
   'unsaved discard preview --machine=away --path=/work/<branch> --ref=refs/heads/topic')
-    plan='{"protocol":"git-drop-merged/discard-guarded/v2","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk"}'
+    plan='{"protocol":"git-drop-merged/discard-guarded/v3","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk"}'
     previews=$(grep -c '^unsaved discard preview ' "$PANEL_TEST_CALLS")
     if [[ $previews == 1 ]]; then
-      echo '{"error":"Update Orchestrator on the item machine for guarded discard v2."}'
+      echo '{"error":"Update Orchestrator on the item machine for guarded discard v3."}'
       exit 1
     elif [[ $previews == 2 ]]; then
       jq -c 'del(.switch_to)' <<< "$plan"
@@ -112,12 +112,12 @@ EOF
     fi ;;
   'unsaved discard confirm --machine=away --path=/work/<branch> --ref=refs/heads/topic --oid=1111111111111111111111111111111111111111 --fingerprint=2222222222222222222222222222222222222222222222222222222222222222')
     confirms=$(grep -c '^unsaved discard confirm ' "$PANEL_TEST_CALLS")
-    receipt='{"protocol":"git-drop-merged/discard-guarded/v2","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk","recovery_ref":"refs/git-drop-merged/recovery-v2/2000000000/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1111111111111111111111111111111111111111","expires_at":"2033-05-18T03:33:20Z","restore":"git branch -- topic 1111111111111111111111111111111111111111"}'
+    receipt='{"protocol":"git-drop-merged/discard-guarded/v3","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk"}'
     if [[ $confirms == 1 ]]; then
       echo '{"error":"<b>branch tip changed</b>"}'
       exit 1
     elif [[ $confirms == 2 ]]; then
-      jq -cn --argjson receipt "$receipt" '{error:"partial: switched to refs/heads/trunk; discard not verified", refresh:true, recovery:$receipt}'
+      echo '{"error":"partial: switched to refs/heads/trunk; discard not verified","refresh":true}'
       exit 1
     fi
     echo 'discard succeeded' >> "$PANEL_TEST_CALLS"

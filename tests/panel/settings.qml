@@ -348,7 +348,7 @@ ShellRoot {
         }
         discard.clicked()
         phase = 6
-      } else if (phase === 6 && tops("Update Orchestrator on the item machine for guarded discard v2.").length === 1) {
+      } else if (phase === 6 && tops("Update Orchestrator on the item machine for guarded discard v3.").length === 1) {
         if (button("Discard branch") || confirmCount()) failures.push("discard: old helper allowed confirmation")
         button("Discard").clicked()
         phase = 28
@@ -391,22 +391,16 @@ ShellRoot {
         phase = 29
       } else if (phase === 29 && !scan.discardAction && !scan.loading) {
         if (tops("partial: switched to refs/heads/trunk; discard not verified").length !== 1
-            || tops("git branch -- topic " + oid).length !== 1 || !button("Discard")?.enabled
-            || confirmCount() !== 2) failures.push("discard: partial switch did not show the failure and verified recovery")
+            || tops("Branch discarded.").length !== 0 || !button("Discard")?.enabled
+            || confirmCount() !== 2) failures.push("discard: partial switch did not show the failure")
         button("Discard").clicked()
         phase = 30
       } else if (phase === 30 && button("Discard branch")) {
         button("Discard branch").clicked()
         phase = 12
-      } else if (phase === 12 && !button("Discard") && tops("git branch -- topic " + oid).length === 1) {
-        const restore = controls().find(object => object.text === "git branch -- topic " + oid)
-        if (!restore.readOnly || !restore.selectByMouse || restore.textFormat !== TextEdit.PlainText
-            || tops("To restore, run in /work/<branch> on away:").length !== 1
-            || tops("Local recovery expires at 2033-05-18T03:33:20Z (UTC).").length !== 1
-            || scan.discardError || confirmCount() !== 3)
-          failures.push("discard: verified recovery was not copyable with the expiry, repo and host named")
-        restore.selectAll()
-        if (restore.selectedText !== restore.text) failures.push("discard: the full recovery command was not selectable")
+      } else if (phase === 12 && !button("Discard") && tops("Branch discarded.").length === 1) {
+        if (scan.discardError || confirmCount() !== 3)
+          failures.push("discard: successful deletion did not show a clean result")
         tooltip("Refresh Unsaved").clicked()
         phase = 13
       } else if (phase === 13 && tops(error).length === 1) {
@@ -526,9 +520,17 @@ ShellRoot {
         if (!file) { failures.push("unsaved: no changed file action"); finish(); return }
         file.clicked()
         phase = 27
-      } else if (phase === 27 && tops("+<b>literal diff</b>\n").length === 1) {
-        const diff = objects().find(object => object.visible && object.text === "+<b>literal diff</b>\n")
-        if (diff.textFormat !== TextEdit.PlainText || !diff.readOnly) failures.push("unsaved: diff was not plain and read-only")
+      } else if (phase === 27 && scan.detailDiff) {
+        const diff = objects().find(object => object.visible && object.text?.includes("literal diff")
+          && typeof object.getText === "function")
+        const page = objects().find(object => object instanceof UnsavedDetails)
+        const text = diff?.getText(0, diff.length)
+        const rendered = diff?.getFormattedText(0, diff.length)
+        const markup = page.colorPatch(scan.detailDiff.diffs[0].text)
+        if (!diff?.readOnly || !text.includes("+<b>literal diff & text</b>")
+            || !rendered?.includes(page.addedColor) || !rendered?.includes(page.removedColor)
+            || !markup.includes("+++ b/file\n@@") || markup.includes("<b>literal"))
+          failures.push("unsaved: diff did not color changes and preserve literal text")
         tooltip("Back to Unsaved").clicked()
         card.front.enabled = true
         if (view.flipped || scan.detailItem !== null) failures.push("unsaved: did not return and clear the item")

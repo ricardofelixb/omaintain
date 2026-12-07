@@ -622,7 +622,7 @@ The peer needs the harness on its login shell’s `PATH`, not Omaintain. Ask sta
 
 **Discard** removes an unpushed local branch. Before confirming, review the machine, repository, exact branch, full commit ID and whether the checkout will switch. If you are on that branch in a clean main checkout, the helper can switch to the local default branch first. It refuses an unsafe switch, a protected branch, a branch checked out elsewhere or a stale preview. It does not remove worktrees or contact Git remotes. Leave uncommitted edits and stale worktrees to Ask.
 
-Discard needs Orchestrator's `git-drop-merged` with guarded discard v2 on the item's machine. If the panel asks you to update Orchestrator there, it has not changed the checkout. The helper keeps local undo under `refs/git-drop-merged/recovery-v2/` for seven days. Copy the restore command from the panel and run it before the shown expiry in the named repository on the named machine. If Discard reports partial progress or an unclear outcome, check the checkout and recovery refs there before retrying.
+Discard needs Orchestrator's `git-drop-merged` with guarded discard v3 on the item's machine. If the panel asks you to update Orchestrator there, it has not changed the checkout. Confirmed Discard removes the branch immediately and has no undo. If Discard reports partial progress or an unclear outcome, check the checkout and branch there before retrying.
 
 `omaintain unsaved fetch [--drift PATH]` prints the full JSON report, including peers not shown in the tab. Android and iOS peers are listed as `unsupported` and are not scanned over SSH. Other discovered peers remain eligible. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
 

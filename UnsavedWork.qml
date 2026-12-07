@@ -136,7 +136,7 @@ Column {
       text: preview.target?.switch_to ? root.strings.t("unsaved.discardSwitch").arg(preview.target.switch_to)
         : root.strings.t("unsaved.discardNoSwitch")
     }
-    WorkText { text: root.strings.t("unsaved.discardUndo"); color: root.dim }
+    WorkText { text: root.strings.t("unsaved.discardPermanent"); color: root.dim }
 
     Row {
       id: actions
@@ -160,25 +160,9 @@ Column {
     }
   }
 
-  Column {
-    readonly property var recovery: root.scan.discardRecovery
-    visible: recovery !== null
-    width: root.width
-    spacing: Style.space(3)
-
-    WorkText { text: parent.recovery ? root.strings.t("unsaved.recoveryExpiry").arg(parent.recovery.expires_at) : "" }
-    WorkText { text: parent.recovery ? root.strings.t("unsaved.restoreBranch").arg(parent.recovery.machine).arg(parent.recovery.repo) : "" }
-    TextEdit {
-      width: parent.width
-      text: parent.recovery ? parent.recovery.restore : ""
-      textFormat: TextEdit.PlainText
-      readOnly: true
-      selectByMouse: true
-      wrapMode: TextEdit.Wrap
-      color: root.foreground
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-    }
+  WorkText {
+    visible: root.scan.discarded
+    text: root.strings.t("unsaved.discarded")
   }
 
   WorkText {
