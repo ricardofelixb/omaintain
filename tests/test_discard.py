@@ -337,12 +337,13 @@ exec /usr/bin/git "$@"
                 preview = self.preview()
                 (self.home / "mode").write_text(mode)
                 code, result = self.cli(preview)
-                self.assertEqual(self.git("rev-parse", recovery), self.oid)
+                recovered = self.git("rev-parse", recovery)
+                self.git("update-ref", self.ref, self.oid)
+                self.git("update-ref", "-d", recovery)
+                self.assertEqual(recovered, self.oid)
                 self.assertNotEqual(code, 0, result)
                 self.assertIs(result.get("refresh"), True, result)
                 self.assertNotIn("recovery", result)
-                self.git("update-ref", self.ref, self.oid)
-                self.git("update-ref", "-d", recovery)
 
     def calls(self, step):
         log = self.home / ("helper." + step)

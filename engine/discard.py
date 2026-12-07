@@ -16,10 +16,13 @@ import unicodedata
 PROTOCOL = "git-drop-merged/discard-guarded/v2"
 FLAG = "--discard-guarded-v2"
 HEADS = "refs/heads/"
-OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+OID_PATTERN = r"[0-9a-f]{40}|[0-9a-f]{64}"
+OID = re.compile(rf"(?:{OID_PATTERN})\Z")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
 RECOVERY_NAMESPACE = "refs/git-drop-merged/recovery-v2/"
-RECOVERY = re.compile(re.escape(RECOVERY_NAMESPACE) + r"([1-9][0-9]{0,10})/[0-9a-f]{32}/([0-9a-f]+)\Z")
+# Match the ref names Orchestrator's v2 expiry sweep recognizes.
+RECOVERY = re.compile(re.escape(RECOVERY_NAMESPACE) + r"([1-9][0-9]{0,11})/"
+                      r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}/" + rf"({OID_PATTERN})")
 INSPECT_RECOVERY = f"Check the checkout and {RECOVERY_NAMESPACE} in the item's repository before retrying."
 PREVIEW_KEYS = {"protocol", "repo", "ref", "oid", "fingerprint", "switch_to"}
 RECOVERY_KEYS = {"recovery_ref", "restore", "expires_at"}
