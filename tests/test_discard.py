@@ -16,6 +16,7 @@ PROTOCOL = "git-drop-merged/discard-guarded/v2"
 MARKER = "# " + PROTOCOL
 EXPIRY = 2000000000
 EXPIRES_AT = datetime.fromtimestamp(EXPIRY, timezone.utc).isoformat().replace("+00:00", "Z")
+RECOVERY_ID = "0123456789ab4def8123456789abcdef"
 DEFAULT = "refs/heads/main"
 HELPER = '''#!/usr/bin/env bash
 __MARKER__
@@ -68,13 +69,14 @@ if mode == 'refusal':
     refuse('active orchestrate job <job>')
 if dest:
     git('switch', '--', dest.removeprefix('refs/heads/'))
-recovery = 'refs/git-drop-merged/recovery-v2/__EXPIRY__/' + '1' * 32 + '/' + oid
+transaction = '1' * 32 if mode.startswith('invalid-id') else '__RECOVERY_ID__'
+recovery = f'refs/git-drop-merged/recovery-v2/__EXPIRY__/{transaction}/{oid}'
 if mode == 'switch-only':
     refuse(f'partial: switched to {dest}; discard not verified [transaction recovery ref: {recovery}]')
 if mode != 'no-ref':
     subprocess.run(['git', 'update-ref', '--stdin'],
                    input=f'create {recovery} {oid}\\ndelete {ref} {oid}\\n', text=True, check=True)
-if mode == 'nonzero':
+if mode in ('nonzero', 'invalid-id-partial'):
     refuse(f'partial failure <job> [transaction recovery ref: {recovery}]')
 receipt.update(recovery_ref=recovery, expires_at='__EXPIRES_AT__',
                restore=shlex.join(['git', 'branch', '--', ref.removeprefix('refs/heads/'), oid]))
@@ -83,7 +85,7 @@ if mode in receipt:
 print(json.dumps(receipt))
 PY
 '''.replace('__MARKER__', MARKER).replace('__PROTOCOL__', PROTOCOL).replace(
-    '__EXPIRY__', str(EXPIRY)).replace('__EXPIRES_AT__', EXPIRES_AT)
+    '__EXPIRY__', str(EXPIRY)).replace('__EXPIRES_AT__', EXPIRES_AT).replace('__RECOVERY_ID__', RECOVERY_ID)
 
 
 class Discard(unittest.TestCase):
@@ -109,7 +111,7 @@ class Discard(unittest.TestCase):
         self.git("switch", "-qc", self.branch)
         self.git("commit", "--allow-empty", "-qm", "unpushed")
         self.oid = self.git("rev-parse", "HEAD")
-        self.recovery = f"refs/git-drop-merged/recovery-v2/{EXPIRY}/{'1' * 32}/{self.oid}"
+        self.recovery = f"refs/git-drop-merged/recovery-v2/{EXPIRY}/{RECOVERY_ID}/{self.oid}"
         self.git("switch", "-q", "main")
         self.git("branch", "keep", self.base)
         (self.repo / "untracked").write_text("keep")
@@ -327,6 +329,20 @@ exec /usr/bin/git "$@"
                 self.git("update-ref", self.ref, self.oid)
                 self.git("update-ref", "-d", self.recovery)
                 (self.home / "mode").unlink()
+
+    def test_unexpirable_recovery_id_is_not_offered_even_when_ref_exists(self):
+        recovery = f"refs/git-drop-merged/recovery-v2/{EXPIRY}/{'1' * 32}/{self.oid}"
+        for mode in ("invalid-id", "invalid-id-partial"):
+            with self.subTest(mode=mode):
+                preview = self.preview()
+                (self.home / "mode").write_text(mode)
+                code, result = self.cli(preview)
+                self.assertEqual(self.git("rev-parse", recovery), self.oid)
+                self.assertNotEqual(code, 0, result)
+                self.assertIs(result.get("refresh"), True, result)
+                self.assertNotIn("recovery", result)
+                self.git("update-ref", self.ref, self.oid)
+                self.git("update-ref", "-d", recovery)
 
     def calls(self, step):
         log = self.home / ("helper." + step)
