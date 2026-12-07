@@ -13,6 +13,7 @@ Column {
   required property color urgent
   required property string fontFamily
   signal confirmDiscardRequested()
+  signal rowRevealRequested(Item row)
 
   readonly property int total: scan.report ? scan.report.total : 0
   readonly property string summary: scan.loading ? strings.t("unsaved.scanning")
@@ -30,7 +31,8 @@ Column {
     if (buttons.length === 0) return null
     const current = buttons.findIndex(button => button.focus)
     const next = current < 0 ? (step > 0 ? 0 : buttons.length - 1) : current + step
-    const button = buttons[Math.max(0, Math.min(buttons.length - 1, next))]
+    if (next < 0 || next >= buttons.length) return null
+    const button = buttons[next]
     button.forceActiveFocus(Qt.TabFocusReason)
     return button
   }
@@ -191,6 +193,12 @@ Column {
           property alias disclosure: detailsButton
           width: machine.width
           spacing: 0
+
+          // The Loader and wrapped text resize the row after the chevron is pressed.
+          onHeightChanged: if (expanded || disclosure.focus) Qt.callLater(revealAfterLayout)
+          function revealAfterLayout() {
+            if (expanded || disclosure.focus) root.rowRevealRequested(work)
+          }
 
           RowLayout {
             Layout.fillWidth: true
