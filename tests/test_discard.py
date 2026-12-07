@@ -2,10 +2,12 @@
 
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 from support import ROOT, STAND_INS
@@ -14,14 +16,14 @@ from support import ROOT, STAND_INS
 CLI = ROOT / "omaintain"
 PROTOCOL = "git-drop-merged/discard-guarded/v2"
 MARKER = "# " + PROTOCOL
-EXPIRY = 2000000000
-EXPIRES_AT = datetime.fromtimestamp(EXPIRY, timezone.utc).isoformat().replace("+00:00", "Z")
+RECOVERY_NS = "refs/git-drop-merged/recovery-v2/"
 RECOVERY_ID = "0123456789ab4def8123456789abcdef"
 DEFAULT = "refs/heads/main"
 HELPER = '''#!/usr/bin/env bash
 __MARKER__
 exec python3 -I -B - "$0" "$@" <<'PY'
-import hashlib, json, os, shlex, subprocess, sys
+from datetime import datetime, timezone
+import hashlib, json, math, os, shlex, subprocess, sys, time
 from pathlib import Path
 
 home = Path.home()
@@ -70,22 +72,27 @@ if mode == 'refusal':
 if dest:
     git('switch', '--', dest.removeprefix('refs/heads/'))
 transaction = '1' * 32 if mode.startswith('invalid-id') else '__RECOVERY_ID__'
-recovery = f'refs/git-drop-merged/recovery-v2/__EXPIRY__/{transaction}/{oid}'
+expiry = math.ceil(time.time()) + 7 * 86400
+if mode.startswith('expiry-past'):
+    expiry -= 8 * 86400
+elif mode.startswith('expiry-future'):
+    expiry = 2000000000
+recovery = f'refs/git-drop-merged/recovery-v2/{expiry}/{transaction}/{oid}'
 if mode == 'switch-only':
     refuse(f'partial: switched to {dest}; discard not verified [transaction recovery ref: {recovery}]')
 if mode != 'no-ref':
     subprocess.run(['git', 'update-ref', '--stdin'],
                    input=f'create {recovery} {oid}\\ndelete {ref} {oid}\\n', text=True, check=True)
-if mode in ('nonzero', 'invalid-id-partial'):
+if mode == 'nonzero' or mode.endswith('-partial'):
     refuse(f'partial failure <job> [transaction recovery ref: {recovery}]')
-receipt.update(recovery_ref=recovery, expires_at='__EXPIRES_AT__',
+expires_at = datetime.fromtimestamp(expiry, timezone.utc).isoformat().replace('+00:00', 'Z')
+receipt.update(recovery_ref=recovery, expires_at=expires_at,
                restore=shlex.join(['git', 'branch', '--', ref.removeprefix('refs/heads/'), oid]))
 if mode in receipt:
     receipt[mode] = 'wrong'
 print(json.dumps(receipt))
 PY
-'''.replace('__MARKER__', MARKER).replace('__PROTOCOL__', PROTOCOL).replace(
-    '__EXPIRY__', str(EXPIRY)).replace('__EXPIRES_AT__', EXPIRES_AT).replace('__RECOVERY_ID__', RECOVERY_ID)
+'''.replace('__MARKER__', MARKER).replace('__PROTOCOL__', PROTOCOL).replace('__RECOVERY_ID__', RECOVERY_ID)
 
 
 class Discard(unittest.TestCase):
@@ -111,7 +118,6 @@ class Discard(unittest.TestCase):
         self.git("switch", "-qc", self.branch)
         self.git("commit", "--allow-empty", "-qm", "unpushed")
         self.oid = self.git("rev-parse", "HEAD")
-        self.recovery = f"refs/git-drop-merged/recovery-v2/{EXPIRY}/{RECOVERY_ID}/{self.oid}"
         self.git("switch", "-q", "main")
         self.git("branch", "keep", self.base)
         (self.repo / "untracked").write_text("keep")
@@ -162,6 +168,10 @@ exec /bin/sh -c "$7"
         self.assertEqual(code, 0, result)
         return result
 
+    @property
+    def recovery(self):
+        return self.git("for-each-ref", "--format=%(refname)", RECOVERY_NS)
+
     def unused(self):
         self.assertEqual(self.calls("confirm"), [])
         self.assertEqual(self.git("rev-parse", self.ref), self.oid)
@@ -175,11 +185,15 @@ exec /bin/sh -c "$7"
         self.assertEqual((preview["machine"], preview["repo"], preview["ref"], preview["oid"]),
                          ("desk", str(self.repo), self.ref, self.oid))
         self.unused()
+        before = math.ceil(time.time())
         code, result = self.cli(preview)
+        after = math.ceil(time.time())
         self.assertEqual(code, 0, result)
         self.assertIsNone(preview["switch_to"])
         self.assertEqual(result["recovery_ref"], self.recovery)
-        self.assertEqual(result["expires_at"], EXPIRES_AT)
+        expiry = int(self.recovery.removeprefix(RECOVERY_NS).split("/", 1)[0])
+        self.assertTrue(before + 7 * 86400 <= expiry <= after + 7 * 86400)
+        self.assertEqual(datetime.fromisoformat(result["expires_at"]).timestamp(), expiry)
         self.assertEqual(self.git("rev-parse", self.recovery), self.oid)
         self.assertEqual(self.git("branch", "--list", self.branch), "")
         self.assertNotEqual(self.cli(preview)[0], 0)
@@ -317,33 +331,45 @@ exec /usr/bin/git "$@"
                 preview = self.preview()
                 (self.home / "mode").write_text(mode)
                 code, result = self.cli(preview)
+                recovery = self.recovery
+                if recovery:
+                    self.git("update-ref", "-d", recovery)
+                self.git("update-ref", self.ref, self.oid)
+                (self.home / "mode").unlink()
                 self.assertNotEqual(code, 0, result)
                 self.assertNotIn("restore", result)
                 if mode in ("refusal", "nonzero"):
                     self.assertIn("<job>", result["error"])
                 if mode == "nonzero":
-                    self.assertEqual(result["recovery"]["recovery_ref"], self.recovery)
-                    self.assertEqual(result["recovery"]["expires_at"], EXPIRES_AT)
+                    self.assertEqual(result["recovery"]["recovery_ref"], recovery)
+                    expiry = int(recovery.removeprefix(RECOVERY_NS).split("/", 1)[0])
+                    self.assertEqual(datetime.fromisoformat(result["recovery"]["expires_at"]).timestamp(), expiry)
                 else:
                     self.assertNotIn("recovery", result)
-                self.git("update-ref", self.ref, self.oid)
-                self.git("update-ref", "-d", self.recovery)
-                (self.home / "mode").unlink()
 
     def test_unexpirable_recovery_id_is_not_offered_even_when_ref_exists(self):
-        recovery = f"refs/git-drop-merged/recovery-v2/{EXPIRY}/{'1' * 32}/{self.oid}"
-        for mode in ("invalid-id", "invalid-id-partial"):
+        self.reject_recovery(("invalid-id", "invalid-id-partial"), "1" * 32)
+
+    def test_recovery_outside_seven_day_window_is_uncertain(self):
+        self.reject_recovery(("expiry-past", "expiry-future", "expiry-past-partial", "expiry-future-partial"),
+                             RECOVERY_ID)
+
+    def reject_recovery(self, modes, transaction):
+        for mode in modes:
             with self.subTest(mode=mode):
                 preview = self.preview()
                 (self.home / "mode").write_text(mode)
                 code, result = self.cli(preview)
+                recovery = self.recovery
                 recovered = self.git("rev-parse", recovery)
                 self.git("update-ref", self.ref, self.oid)
                 self.git("update-ref", "-d", recovery)
+                self.assertTrue(recovery.endswith(f"/{transaction}/{self.oid}"), recovery)
                 self.assertEqual(recovered, self.oid)
                 self.assertNotEqual(code, 0, result)
                 self.assertIs(result.get("refresh"), True, result)
                 self.assertNotIn("recovery", result)
+                self.assertNotIn("restore", result)
 
     def calls(self, step):
         log = self.home / ("helper." + step)
