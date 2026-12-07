@@ -620,9 +620,9 @@ Click **Ask** on an item from a successful scan to start an interactive session 
 
 The peer needs the harness on its login shell’s `PATH`, not Omaintain. Ask starts with a read-only briefing: inspect the work, recommend what to do, then wait for your decision. It does not bypass tool approvals or start a maintenance run. Pi starts with read-only tools because it does not prompt for tool approval.
 
-**Discard** removes an unpushed local branch. Before confirming, review the machine, repository, exact branch, full commit ID and whether the checkout will switch. If you are on that branch in a clean main checkout, the helper can switch to the local default branch first. It refuses an unsafe switch, a protected branch, a branch checked out elsewhere or a stale preview. It does not remove worktrees or contact Git remotes. Leave uncommitted edits and stale worktrees to Ask.
+**Discard** removes the selected local branch. If any project folders use it, the preview lists them. Those folders keep their files, edits and current commit, but stop being on that branch. Discard does not remove folders, contact Git remotes or create an undo record.
 
-Discard needs Orchestrator's `git-drop-merged` with guarded discard v3 on the item's machine. If the panel asks you to update Orchestrator there, it has not changed the checkout. Confirmed Discard removes the branch immediately and has no undo. If Discard reports partial progress or an unclear outcome, check the checkout and branch there before retrying.
+Discard needs Orchestrator's `git-drop-merged` with guarded discard v4 on the item's machine. If the panel asks you to update Orchestrator there, it has not changed the checkout. If Discard reports an unclear outcome, check the checkout and branch before retrying.
 
 `omaintain unsaved fetch [--drift PATH]` prints the full JSON report, including peers not shown in the tab. Android and iOS peers are listed as `unsupported` and are not scanned over SSH. Other discovered peers remain eligible. On first use, Omaintain can seed its own cache from the standalone widget's cache without changing it.
 

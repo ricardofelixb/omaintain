@@ -100,24 +100,24 @@ EOF
     touch "$PANEL_TEST_CALLS.late-ask"
     echo 'ask launched' >> "$PANEL_TEST_CALLS" ;;
   'unsaved discard preview --machine=away --path=/work/<branch> --ref=refs/heads/topic')
-    plan='{"protocol":"git-drop-merged/discard-guarded/v3","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk"}'
+    plan='{"protocol":"git-drop-merged/discard-guarded/v4","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","detach":["/work/linked"]}'
     previews=$(grep -c '^unsaved discard preview ' "$PANEL_TEST_CALLS")
     if [[ $previews == 1 ]]; then
-      echo '{"error":"Update Orchestrator on the item machine for guarded discard v3."}'
+      echo '{"error":"Update Orchestrator on the item machine for guarded discard v4."}'
       exit 1
     elif [[ $previews == 2 ]]; then
-      jq -c 'del(.switch_to)' <<< "$plan"
+      jq -c 'del(.detach)' <<< "$plan"
     else
       echo "$plan"
     fi ;;
   'unsaved discard confirm --machine=away --path=/work/<branch> --ref=refs/heads/topic --oid=1111111111111111111111111111111111111111 --fingerprint=2222222222222222222222222222222222222222222222222222222222222222')
     confirms=$(grep -c '^unsaved discard confirm ' "$PANEL_TEST_CALLS")
-    receipt='{"protocol":"git-drop-merged/discard-guarded/v3","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk"}'
+    receipt='{"protocol":"git-drop-merged/discard-guarded/v4","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","detach":["/work/linked"]}'
     if [[ $confirms == 1 ]]; then
       echo '{"error":"<b>branch tip changed</b>"}'
       exit 1
     elif [[ $confirms == 2 ]]; then
-      echo '{"error":"partial: switched to refs/heads/trunk; discard not verified","refresh":true}'
+      echo '{"error":"detached checkout; discard not verified","refresh":true}'
       exit 1
     fi
     echo 'discard succeeded' >> "$PANEL_TEST_CALLS"

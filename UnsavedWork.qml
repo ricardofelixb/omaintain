@@ -133,8 +133,8 @@ Column {
     WorkText { text: preview.target ? root.strings.t("unsaved.discardRef").arg(preview.target.ref) : "" }
     WorkText { text: preview.target ? root.strings.t("unsaved.discardCommit").arg(preview.target.oid) : "" }
     WorkText {
-      text: preview.target?.switch_to ? root.strings.t("unsaved.discardSwitch").arg(preview.target.switch_to)
-        : root.strings.t("unsaved.discardNoSwitch")
+      visible: (preview.target?.detach?.length ?? 0) > 0
+      text: root.strings.t("unsaved.discardDetach") + "\n" + (preview.target?.detach || []).join("\n")
     }
     WorkText { text: root.strings.t("unsaved.discardPermanent"); color: root.dim }
 

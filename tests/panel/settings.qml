@@ -348,7 +348,7 @@ ShellRoot {
         }
         discard.clicked()
         phase = 6
-      } else if (phase === 6 && tops("Update Orchestrator on the item machine for guarded discard v3.").length === 1) {
+      } else if (phase === 6 && tops("Update Orchestrator on the item machine for guarded discard v4.").length === 1) {
         if (button("Discard branch") || confirmCount()) failures.push("discard: old helper allowed confirmation")
         button("Discard").clicked()
         phase = 28
@@ -360,7 +360,7 @@ ShellRoot {
         phase = 7
       } else if (phase === 7 && button("Discard branch")) {
         const preview = controls().find(object => object.text === "Repository: /work/<branch>")
-        const destination = "Switch this checkout to refs/heads/trunk before discarding."
+        const destination = "These folders will stop using the branch. Their files will stay as they are.\n/work/linked"
         const fields = ["Machine: away", "Repository: /work/<branch>", "Branch: refs/heads/topic", "Commit: " + oid, destination]
         const actionY = button("Discard branch").mapToItem(null, 0, 0).y
         if (!preview || preview.textFormat !== Text.PlainText || fields.some(text => tops(text).length !== 1
@@ -390,7 +390,7 @@ ShellRoot {
         button("Discard branch").clicked()
         phase = 29
       } else if (phase === 29 && !scan.discardAction && !scan.loading) {
-        if (tops("partial: switched to refs/heads/trunk; discard not verified").length !== 1
+        if (tops("detached checkout; discard not verified").length !== 1
             || tops("Branch discarded.").length !== 0 || !button("Discard")?.enabled
             || confirmCount() !== 2) failures.push("discard: partial switch did not show the failure")
         button("Discard").clicked()
