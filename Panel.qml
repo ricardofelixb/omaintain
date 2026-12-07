@@ -35,7 +35,7 @@ Panel {
   }
 
   onOpenedChanged: {
-    if (!opened) { cancelDiscard(); return }
+    if (!opened) { cancelDiscard(); unsaved.closeDetails(); return }
     forks.skillsDue = true
     forks.forgetListings()  // the Agent section lists the roles' models again
     forks.refresh(true)
@@ -53,6 +53,7 @@ Panel {
     id: unsaved
     onDiscardPreviewChanged: if (discardPreview) frontFlick.contentY = 0
     onAskErrorChanged: if (askError && view.onUnsaved) frontFlick.contentY = 0
+    onDetailFileChanged: if (view.onUnsavedItem) backFlick.contentY = 0
   }
   Translations { id: unsavedStrings; directory: Qt.resolvedUrl("i18n") }
 
@@ -854,6 +855,8 @@ Panel {
   QtObject {
     id: view
     property bool flipped: false
+    onFlippedChanged: if (!flipped && onUnsavedItem) unsaved.closeDetails()
+    readonly property bool onUnsavedItem: unsaved.detailItem !== null
     property string front: "forks"
     readonly property bool onUnsaved: view.front === "unsaved"
     onOnUnsavedChanged: if (!onUnsaved) root.cancelDiscard()
@@ -864,9 +867,10 @@ Panel {
     property string repoSlug: ""  // the repo whose page the back shows, "" for none
     property bool pageForUpkeep: false
     readonly property bool onRepo: repoSlug !== ""
-    readonly property bool forkSettings: !machines && !onRepo && tab === "forks"
-    readonly property bool upkeepSettings: !machines && !onRepo && forUpkeep
-    readonly property bool unsavedSettings: !machines && !onRepo && tab === "unsaved"
+    readonly property bool onSettings: !machines && !onRepo && !onUnsavedItem
+    readonly property bool forkSettings: onSettings && tab === "forks"
+    readonly property bool upkeepSettings: onSettings && forUpkeep
+    readonly property bool unsavedSettings: onSettings && tab === "unsaved"
     readonly property bool rolesReady: (forkSettings || upkeepSettings) && forks.choosing === "" && (forUpkeep ? forks.upkeepSettingsReady
       : forks.status === "ok" && forks.enabledCount > 0 && forks.agent !== null)
     readonly property string roleNote: forUpkeep ? (forks.upkeepAgentSaving ? "" : forks.upkeepAgentNote)
@@ -911,6 +915,15 @@ Panel {
       pageForUpkeep = upkeep
       repoSlug = slug
       backFlick.contentY = 0
+      flipped = true
+    }
+
+    function showUnsavedItem(machine, item) {
+      root.cancelDiscard()
+      machines = false
+      repoSlug = ""
+      backFlick.contentY = 0
+      unsaved.openDetails(machine, item)
       flipped = true
     }
 
@@ -1099,6 +1112,7 @@ Panel {
               scan: unsaved
               strings: unsavedStrings
               onConfirmDiscardRequested: discardConfirm.opened = true
+              onItemRequested: function(machine, item) { view.showUnsavedItem(machine, item) }
               onRowRevealRequested: function(row) {
                 if (view.onUnsaved && !view.flipped) frontFlick.reveal(row)
               }
@@ -1153,37 +1167,14 @@ Panel {
               delegate: view.front === "forks" ? forkRowComponent : upkeepRowComponent
             }
 
-            Item {
-              id: offFold
+            OffFold {
               visible: root.offSlugs.length > 0
               width: front.width
-              height: visible ? offFoldRow.implicitHeight : 0
-
-              RowLayout {
-                id: offFoldRow
-                width: parent.width
-                spacing: Style.space(8)
-
-                Text {
-                  textFormat: Text.PlainText
-                  Layout.fillWidth: true
-                  text: "Off " + root.offSlugs.length
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                }
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: view.offOpen ? "󰅃" : "󰅀"
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
-                }
-              }
-
-              TapHandler { onTapped: view.offOpen = !view.offOpen }
-              HoverHandler { cursorShape: Qt.PointingHandCursor }
+              label: "Off " + root.offSlugs.length
+              opened: view.offOpen
+              foreground: root.dim
+              fontFamily: root.fontFamily
+              onToggled: view.offOpen = !view.offOpen
             }
 
             Repeater {
@@ -1226,7 +1217,9 @@ Panel {
 
             PanelHero {
               width: parent.width
-              title: view.onRepo ? Model.shortName(view.repoSlug) : view.machines ? "Machines" : "Settings"
+              title: view.onUnsavedItem ? unsaved.detailItem.repo || unsavedStrings.t("unsaved.tab")
+                : view.onRepo ? Model.shortName(view.repoSlug) : view.machines ? "Machines" : "Settings"
+              meta: view.onUnsavedItem ? unsaved.detailMachine.name : ""
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconComponent: Component {
@@ -1253,7 +1246,7 @@ Panel {
             }
 
             ButtonGroup {
-              visible: !view.machines && !view.onRepo
+              visible: view.onSettings
               options: [{ value: "forks", label: "Forks" }, { value: "upkeep", label: "Upkeep" },
                 { value: "unsaved", label: unsavedStrings.t("unsaved.tab") }]
               value: view.tab
@@ -1336,6 +1329,17 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
               }
+            }
+
+            UnsavedDetails {
+              visible: view.onUnsavedItem
+              width: parent.width
+              scan: unsaved
+              strings: unsavedStrings
+              foreground: root.foreground
+              dim: root.dim
+              urgent: root.urgent
+              fontFamily: root.fontFamily
             }
 
             // What the repo's last sync or upkeep PR changed.

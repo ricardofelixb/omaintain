@@ -610,13 +610,13 @@ omaintain instructions edit|reset|show --upkeep-review # the upkeep reviewer's i
 omaintain upkeep run [--repo owner/repo [--now]]       # a run now; --now starts that repo even when not due
 ```
 
-## Unsaved Work
+## Unsaved
 
-The **Unsaved Work** tab lists uncommitted files, unpushed commits and stale worktrees here and on discovered tailnet peers, regardless of the maintenance runner. It checks on the first visit and when you click Refresh or press `r`. Each item shows its repo and a short count or worktree status. Open its chevron for the full branch or worktree description and path; use `↑`/`↓` to focus a chevron and `Enter` or `Space` to open it.
+The **Unsaved** tab lists uncommitted files, unpushed commits and stale worktrees here and on discovered tailnet peers, regardless of the maintenance runner. It checks on the first visit and when you click Refresh or press `r`. Each item shows its repo and a short count or worktree status. Open its chevron for the branch or worktree description and path, or click the repo name to flip to changed files. Select a file to read its diff on demand. The preview uses local Git data on the item's machine and never fetches or edits the checkout. Use `↑`/`↓` to focus a chevron and `Enter` or `Space` to open it.
 
-The tab omits clean machines and remote failures without a prior successful report. An offline or failed scan keeps the last reported work and shows when the machine was last scanned successfully, even if that scan found nothing. Local failures are always shown. Maintenance warnings are not part of this list.
+The tab omits clean machines and remote failures without a prior successful report. Offline machines are folded under **Off**. An offline or failed scan keeps the last reported work and shows when the machine was last scanned successfully, even if that scan found nothing. Local failures are always shown. Maintenance warnings are not part of this list.
 
-Click **Ask** on an item from a successful scan to start an interactive session in that checkout, using SSH for a peer. By default, Ask uses the first supported interactive harness installed on the item's machine. To choose a harness, model, or effort for all items, open the gear and select **Unsaved Work**. The panel saves those choices locally without changing Forks or Upkeep. The picker uses local model information; Ask checks the actual item host and reports if your chosen harness is missing instead of picking another.
+Click **Ask** on an item from a successful scan to start an interactive session in that checkout, using SSH for a peer. By default, Ask uses the first supported interactive harness installed on the item's machine. To choose a harness, model, or effort for all items, open the gear and select **Unsaved**. The panel saves those choices locally without changing Forks or Upkeep. The picker uses local model information; Ask checks the actual item host and reports if your chosen harness is missing instead of picking another.
 
 The peer needs the harness on its login shell’s `PATH`, not Omaintain. Ask starts with a read-only briefing: inspect the work, recommend what to do, then wait for your decision. It does not bypass tool approvals or start a maintenance run. Pi starts with read-only tools because it does not prompt for tool approval.
 

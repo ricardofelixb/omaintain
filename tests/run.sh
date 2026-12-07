@@ -23,7 +23,8 @@ if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then
   # warnings, mostly members of Omarchy's own types that qmllint can't see, are only shown.
   /usr/lib/qt6/bin/qmllint -I "$imports" --import error --unresolved-type error --missing-type error --unresolved-alias error \
     --id-shadows-member error --read-only-property error \
-    "$plugin_dir/Panel.qml" "$plugin_dir/Service.qml" "$plugin_dir/UnsavedService.qml" "$plugin_dir/UnsavedWork.qml"
+    "$plugin_dir/Panel.qml" "$plugin_dir/Service.qml" "$plugin_dir/OffFold.qml" \
+    "$plugin_dir/UnsavedService.qml" "$plugin_dir/UnsavedWork.qml" "$plugin_dir/UnsavedDetails.qml"
   # The panel's changes, against a stand-in engine, in a copy of Service.qml with its own config and state folders.
   panel="$imports/panel"
   mkdir -p "$panel/config" "$panel/state"
@@ -37,7 +38,8 @@ if command -v omarchy >/dev/null && [[ -d /usr/share/omarchy/shell ]]; then
   settings="$imports/settings"
   mkdir -p "$settings/config" "$settings/state"
   cp "$plugin_dir/Panel.qml" "$plugin_dir/Service.qml" "$plugin_dir/Model.js" \
-    "$plugin_dir/UnsavedService.qml" "$plugin_dir/UnsavedWork.qml" "$settings/"
+    "$plugin_dir/OffFold.qml" "$plugin_dir/UnsavedService.qml" "$plugin_dir/UnsavedWork.qml" \
+    "$plugin_dir/UnsavedDetails.qml" "$settings/"
   cp -r "$plugin_dir/i18n" "$settings/"
   cp "$test_dir/panel/settings.qml" "$settings/shell.qml"
   cp "$test_dir/panel/helper" "$settings/omaintain"

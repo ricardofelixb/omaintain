@@ -82,6 +82,10 @@ EOF
     echo '{"chosen":'"$chosen"',"harnesses":[{"id":"codex","name":"Codex"},{"id":"pi","name":"pi"}]}' ;;
   'unsaved models --preset=codex')
     echo '{"preset":"codex","listed":true,"models":[{"id":"local-model","efforts":["low"]}],"efforts":["high"]}' ;;
+  'unsaved details --machine=away --path=/work/project --kind=uncommitted --branch=')
+    echo '{"files":[{"path":"<b>file</b>","status":"MM"}],"base":null,"truncated":false}' ;;
+  'unsaved details --machine=away --path=/work/project --kind=uncommitted --branch= --file=<b>file</b>')
+    echo '{"diffs":[{"kind":"staged","text":"+<b>literal diff</b>\n"}],"truncated":false}' ;;
   'unsaved ask --machine=away --path=/work/project --kind=uncommitted --detail=1 uncommitted file on topic --return-on-start')
     if ! gate ask-failed; then
       touch "$PANEL_TEST_CALLS.ask-failed"

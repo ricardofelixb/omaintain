@@ -122,6 +122,12 @@ def parser() -> argparse.ArgumentParser:
             work.add_argument("--return-on-start", action="store_true", help="return when the terminal starts")
             for flag in ("detail", "model", "effort"):
                 work.add_argument("--" + flag, default="")
+    details = scans.add_parser("details", allow_abbrev=False, help="read changed files or a file diff for one item")
+    details.add_argument("--machine", help="the item's tailnet machine name; omit for this machine")
+    details.add_argument("--path", required=True)
+    details.add_argument("--kind", required=True, choices=("uncommitted", "unpushed", "worktree"))
+    details.add_argument("--branch", default="")
+    details.add_argument("--file", help="literal path from the file list; omit to list files")
     discard = scans.add_parser("discard", allow_abbrev=False, help="preview or discard one unpushed branch")
     discard_steps = discard.add_subparsers(dest="step", required=True)
     for step in ("preview", "confirm"):
@@ -1031,6 +1037,8 @@ def main(argv: List[str]) -> int:
     if args.command == "merge-report":  # about the checkout it runs in, so here whatever machine runs the maintenance
         return report_merge(args.merge, args.fresh, args.timeout, args.json)
     if args.command == "unsaved":  # never forwarded to the maintenance runner
+        if args.action == "details":
+            return unsaved.details_command(args)
         if args.action == "discard":
             return unsaved.discard_command(args)
         if args.action != "fetch":

@@ -94,6 +94,83 @@ exec /bin/sh -c "$7"
 python3 -c 'import json, os, sys; print(json.dumps([os.getcwd(), *sys.argv[1:]]))' "$@"
 ''')
 
+    def details_repo(self):
+        self.ask_tools()  # SSH executes our fixture's command locally with its quoting intact.
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.path), *args], text=True).strip()
+
+        git("init", "-q", "-b", "main")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.invalid")
+        return git
+
+    def details(self, kind, branch, *args, code=0):
+        done = self.ask_cli("details", "--machine=away", f"--path={self.path}", f"--kind={kind}",
+                            f"--branch={branch}", *args)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return json.loads(done.stdout)
+
+    def test_details_lists_worktree_files_and_reads_one_literal_diff(self):
+        git = self.details_repo()
+        name = "file $(touch NOT_RUN).txt"
+        path = self.path / name
+        path.write_text("original\n")
+        (self.path / ".gitattributes").write_text("*.txt filter=untrusted\n")
+        git("add", "--", name, ".gitattributes")
+        git("commit", "-qm", "base")
+        path.write_text("staged\n")
+        git("add", "--", name)
+        path.write_text("working\n")
+        (self.path / "untracked").write_text("do not read this\n")
+        git("config", "filter.untrusted.clean", "touch SHOULD_NOT_RUN; cat")
+        index = (self.path / ".git/index").read_bytes()
+        result = self.details("uncommitted", "main")
+        self.assertEqual(result["files"], [{"path": name, "status": "MM"},
+                                           {"path": "untracked", "status": "??"}])
+        self.assertNotIn("diffs", result)
+        diff = self.details("uncommitted", "main", "--file=" + name)["diffs"]
+        self.assertEqual([part["kind"] for part in diff], ["staged", "working"])
+        self.assertIn("+staged", diff[0]["text"])
+        self.assertIn("+working", diff[1]["text"])
+        self.assertTrue(self.details("uncommitted", "main", "--file=untracked")["untracked"])
+        self.assertIn("no longer", self.details("uncommitted", "main", "--file=../outside", code=1)["error"])
+        self.assertIn("changed branches", self.details("uncommitted", "old", code=1)["error"])
+        self.assertEqual((self.path / ".git/index").read_bytes(), index)
+        self.assertEqual(sorted(p.name for p in self.path.iterdir()), [".git", ".gitattributes", name, "untracked"])
+
+    def test_details_compares_a_branch_without_switching_the_checkout(self):
+        git = self.details_repo()
+        git("commit", "-qm", "base", "--allow-empty")
+        base = git("rev-parse", "HEAD")
+        git("update-ref", "refs/remotes/origin/main", base)
+        git("switch", "-qc", "topic")
+        (self.path / "patch").write_text("branch content\n")
+        git("add", "patch")
+        git("commit", "-qm", "branch")
+        git("switch", "-q", "main")
+        report = self.details("unpushed", "topic")
+        self.assertEqual(report["base"], base)
+        self.assertEqual(report["files"], [{"path": "patch", "status": "A"}])
+        diff = self.details("unpushed", "topic", "--file=patch")["diffs"][0]
+        self.assertEqual(diff["kind"], "branch")
+        self.assertIn("+branch content", diff["text"])
+        self.assertEqual(git("branch", "--show-current"), "main")
+        self.assertFalse((self.path / "patch").exists())
+
+    def test_details_caps_large_diffs_and_refuses_an_offline_host(self):
+        git = self.details_repo()
+        path = self.path / "large"
+        path.write_text("base\n")
+        git("add", "large")
+        git("commit", "-qm", "base")
+        path.write_text("a new line of text\n" * 5000)
+        diff = self.details("uncommitted", "main", "--file=large")
+        self.assertTrue(diff["truncated"])
+        self.assertLessEqual(len(diff["diffs"][0]["text"]), 64 * 1024)
+        self.tailnet(online=False)
+        self.assertIn("online tailnet peer", self.details("uncommitted", "main", code=1)["error"])
+
     def ask(self, preset, *args, model=None, effort=""):
         return self.ask_cli("ask", f"--preset={preset}", f"--path={self.path}", "--kind=unpushed",
                             f"--detail={self.detail}", f"--model={self.model if model is None else model}",
