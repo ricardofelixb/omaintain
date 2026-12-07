@@ -61,8 +61,8 @@ ShellRoot {
     const tabs = ["forks", "upkeep", "unsaved"]
     const front = tabs.map((tab, index) => {
       view.showFront(tab)
-      const first = point(["app", "project", "<b>asleep</b>"][index], card?.front, true)
-      const caption = index === 2 ? "Refresh Unsaved Work"
+      const first = point(["app", "project", "away"][index], card?.front, true)
+      const caption = index === 2 ? "Refresh Unsaved"
         : Model.runnerText(forks.runnerName, forks.unreachable, forks.unreachableSince, !forks.remote)
       return [point("Omaintain", card?.front), point("Forks", card?.front), first, point(caption, card?.front)]
     })
@@ -235,13 +235,13 @@ ShellRoot {
       if (tops(longPath).length || tops(description).length) failures.push("unsaved: disclosure did not close")
     }
     onTriggered: {
-      const error = "Could not refresh Unsaved Work."
+      const error = "Could not refresh Unsaved."
       const work = "<b>" + longName + "</b>"
-      if (++ticks > 30) {
+      if (++ticks > 38) {
         failures.push("unsaved: tab did not load or refresh, phase " + phase)
         finish()
       } else if (phase === 0 && tops(work).length === 1) {
-        const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
+        const refresh = tooltip("Refresh Unsaved")
         const repo = controls().find(object => object.text === work)
         const count = controls().find(object => object.text === "1 file")
         const ask = button("Ask")
@@ -249,11 +249,16 @@ ShellRoot {
         if (!repo || repo.textFormat !== Text.PlainText || repo.lineCount !== 1 || !repo.truncated
             || !count || !ask || Math.abs(middle(repo) - middle(count)) > 1 || Math.abs(middle(repo) - middle(ask)) > 1)
           failures.push("unsaved: repo, count and action should stay on one line, with the long repo elided")
+        const fold = controls().find(object => object.label === "Off 1" && typeof object.toggled === "function")
+        if (!fold || fold.opened || tops("<b>asleep</b>").length) failures.push("unsaved: offline peers should start folded")
+        fold?.toggled()
         if (!refresh || ["<b>asleep</b>", "desk", "last-clean", "last-dirty", "legacy", "cached-branch", "cached-worktree",
             "other", "5 UNSAVED ITEMS", "Scan failed", "Tailnet status unavailable"].some(text => tops(text).length !== 1)
             || ["broken", "phone", "idle"].some(text => tops(text).length)
             || ["Offline", "Scan failed"].some(state => !controls().some(object => String(object.text).startsWith(state + " · Last good: "))))
           failures.push("unsaved: missing known/local status or cached work, or showing unscanned and clean peers")
+        fold?.toggled()
+        if (tops("<b>asleep</b>").length) failures.push("unsaved: offline peers did not fold again")
         expectDetails()
         if (tops("fork listing failed").length || tops("fork review note").length || tops("Sign in to GitHub").length
             || tops("Runs here").length)
@@ -277,6 +282,7 @@ ShellRoot {
         compactReport = scan.report
         const items = Array.from({length: 12}, (_, index) => ({repo: "cached-" + index, kind: "worktree"}))
         scan.report = Object.assign({}, compactReport, {machines: compactReport.machines.concat({name: "scroll", status: "offline", items})})
+        controls().find(object => object.label === "Off 2" && typeof object.toggled === "function")?.toggled()
         tops("cached-11")
         const ask = button("Ask")
         if (!ask || !ask.enabled || card.front.contentHeight < 160) {
@@ -360,7 +366,7 @@ ShellRoot {
       } else if (phase === 9 && tops("<b>branch tip changed</b>").length === 1) {
         if (controls().find(object => object.text === "<b>branch tip changed</b>").textFormat !== Text.PlainText)
           failures.push("discard: refusal was not plain text")
-        objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible).clicked()
+        tooltip("Refresh Unsaved").clicked()
         phase = 10
       } else if (phase === 10 && button("Discard") && button("Discard").enabled) {
         if (tops("<b>branch tip changed</b>").length !== 1) failures.push("discard: refresh lost the refusal")
@@ -377,18 +383,18 @@ ShellRoot {
           failures.push("discard: verified recovery was not copyable with the repo and host named")
         restore.selectAll()
         if (restore.selectedText !== restore.text) failures.push("discard: the full recovery command was not selectable")
-        objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible).clicked()
+        tooltip("Refresh Unsaved").clicked()
         phase = 13
       } else if (phase === 13 && tops(error).length === 1) {
         if (tops(work).length !== 1) failures.push("unsaved: refresh failure hid last good work")
         const found = objects()
         const keys = found.find(object => typeof object.textKey === "function")
-        const refresh = found.find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
+        const refresh = tooltip("Refresh Unsaved")
         if (keys) keys.textKey("r", 0)
         if (!refresh || refresh.enabled) failures.push("unsaved: r did not start a scan")
         phase = 14
       } else if (phase === 14) {
-        const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
+        const refresh = tooltip("Refresh Unsaved")
         if (refresh && refresh.enabled && tops(error).length === 1) {
           scan.failed = false
           scan.report = {total: 0, machines: [{name: "desk", local: true, status: "ok", items: []},
@@ -419,7 +425,7 @@ ShellRoot {
           failures.push("ask settings: reopening during a save should reread only after it finishes")
         if (picker("codex")?.value !== "codex" || picker("local-model")?.value !== "local-model")
           failures.push("ask settings: choices lost after changing tabs")
-        const back = tooltip("Back to Unsaved Work")
+        const back = tooltip("Back to Unsaved")
         if (back) back.clicked()
         if (!back || view.flipped) { failures.push("unsaved: missing standard back navigation"); finish(); return }
         view.showFront("forks")
@@ -443,7 +449,7 @@ ShellRoot {
       } else if (phase === 21 && picker("local-model")?.enabled) {
         if (picker("local-model")?.value !== "other-model")
           failures.push("ask settings: reopening did not show the other service's saved choice")
-        tooltip("Back to Unsaved Work").clicked()
+        tooltip("Back to Unsaved").clicked()
         card.front.enabled = true
         openLastDisclosure()
         phase = 23
@@ -480,6 +486,28 @@ ShellRoot {
         if (card.front.contentY >= end || !tooltip("Hide details")?.focus)
           failures.push("unsaved: Up did not scroll back within the open row")
         scan.report = compactReport
+        calls.reload()
+        if (calls.text().includes("unsaved details")) failures.push("unsaved: read details before opening a row")
+        const away = scan.report.machines.find(machine => machine.name === "away")
+        objects().find(object => object instanceof UnsavedWork).itemRequested(away, away.items[0])
+        card.back.enabled = true
+        if (!view.flipped || !view.onUnsavedItem || view.onSettings) failures.push("unsaved: did not flip to the item page")
+        phase = 26
+      } else if (phase === 26 && tops("Changed files").length === 1) {
+        calls.reload()
+        if (!calls.text().includes("unsaved details --machine=away --path=/work/project --kind=uncommitted --branch=\n")
+            || calls.text().includes("--file=")) failures.push("unsaved: wrong details host or loaded a diff early")
+        const file = objects().find(object => object.visible && object.text === "MM  <b>file</b>"
+          && typeof object.clicked === "function")
+        if (!file) { failures.push("unsaved: no changed file action"); finish(); return }
+        file.clicked()
+        phase = 27
+      } else if (phase === 27 && tops("+<b>literal diff</b>\n").length === 1) {
+        const diff = objects().find(object => object.visible && object.text === "+<b>literal diff</b>\n")
+        if (diff.textFormat !== TextEdit.PlainText || !diff.readOnly) failures.push("unsaved: diff was not plain and read-only")
+        tooltip("Back to Unsaved").clicked()
+        card.front.enabled = true
+        if (view.flipped || scan.detailItem !== null) failures.push("unsaved: did not return and clear the item")
         phase = 1
       }
     }

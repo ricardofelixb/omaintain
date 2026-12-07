@@ -38,6 +38,79 @@ Item {
   readonly property bool discardPending: discardAction !== "" || discardPreview !== null
   readonly property bool canRefresh: !loading && askAction !== "ask" && !discardPending
 
+  property var detailItem: null
+  property var detailMachine: null
+  property var detailReport: null
+  property var detailDiff: null
+  property string detailFile: ""
+  property string detailError: ""
+  property int detailGeneration: 0
+  property var detailInFlight: null
+  property var detailPending: null
+  property var detailAnswer: ({})
+  readonly property bool detailLoading: detailPending !== null
+    || (detailInFlight !== null && detailInFlight.generation === detailGeneration)
+  readonly property bool detailLive: detailMachine !== null && detailMachine.status === "ok" && !failed
+
+  function openDetails(machine, item) {
+    closeDetails()
+    detailMachine = machine
+    detailItem = item
+    if (detailLive) requestDetails("")
+  }
+
+  function closeDetails() {
+    ++detailGeneration
+    detailPending = null
+    detailItem = detailMachine = detailReport = detailDiff = null
+    detailFile = detailError = ""
+  }
+
+  function showFileList() {
+    ++detailGeneration
+    detailPending = detailDiff = null
+    detailFile = detailError = ""
+  }
+
+  function requestDetails(file) {
+    if (!detailLive || !detailItem) return
+    detailError = ""
+    detailFile = file
+    detailDiff = null
+    const args = ["details"].concat(detailMachine.local ? [] : ["--machine=" + detailMachine.name],
+      ["--path=" + detailItem.path, "--kind=" + detailItem.kind, "--branch=" + (detailItem.branch || "")],
+      file ? ["--file=" + file] : [])
+    detailPending = { generation: detailGeneration, command: helper.concat(args), file: file }
+    startDetails()
+  }
+
+  function startDetails() {
+    if (detailInFlight || !detailPending) return
+    detailAnswer = ({})
+    detailInFlight = detailPending
+    detailPending = null
+    detailProcess.command = detailInFlight.command
+    detailProcess.running = true
+  }
+
+  function receiveDetails(key, value) {
+    detailAnswer[key] = value
+    if (!("exit" in detailAnswer && "out" in detailAnswer)) return
+    const request = detailInFlight
+    if (request.generation === detailGeneration && !detailPending) {
+      try {
+        const result = JSON.parse(detailAnswer.out)
+        if (detailAnswer.exit !== 0) detailError = result.error || qsTr("Could not read Git details.")
+        else if (request.file) detailDiff = result
+        else detailReport = result
+      } catch (failure) {
+        detailError = qsTr("Could not read Git details.")
+      }
+    }
+    detailInFlight = null
+    startDetails()
+  }
+
   function canAsk(machine, item) {
     return canRefresh && !asking && !failed && machine.status === "ok"
       && ["uncommitted", "unpushed", "worktree"].includes(item.kind) && /^(\/|~\/)/.test(item.path || "")
@@ -203,6 +276,12 @@ Item {
     onExited: function(code) { root.receiveAsk("exit", code) }
     stdout: StdioCollector { onStreamFinished: root.receiveAsk("out", text) }
     stderr: StdioCollector { onStreamFinished: root.receiveAsk("err", text) }
+  }
+
+  Process {
+    id: detailProcess
+    onExited: function(code) { root.receiveDetails("exit", code) }
+    stdout: StdioCollector { onStreamFinished: root.receiveDetails("out", text) }
   }
 
   Process {

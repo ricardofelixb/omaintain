@@ -14,19 +14,26 @@ Column {
   required property string fontFamily
   signal confirmDiscardRequested()
   signal rowRevealRequested(Item row)
+  signal itemRequested(var machine, var item)
 
   readonly property int total: scan.report ? scan.report.total : 0
   readonly property string summary: scan.loading ? strings.t("unsaved.scanning")
     : scan.report ? strings.tn("unsaved.count", total).arg(I18n.formatNumber(total)) : ""
   spacing: Style.space(10)
   property Item expandedRow: null
-  onVisibleChanged: if (!visible) expandedRow = null
+  property bool offlineOpen: false
+  readonly property var machines: scan.report ? scan.report.machines.filter(machine => machine.items.length > 0
+    || ((machine.status !== "ok" || scan.failed) && (machine.local || !!machine.seen_at))) : []
+  readonly property var offline: machines.filter(machine => machine.status === "offline")
+  onVisibleChanged: if (!visible) { expandedRow = null; offlineOpen = false }
 
   function focusDisclosure(step) {
     const buttons = []
-    for (let i = 0; i < machineRows.count; i++) {
-      const rows = machineRows.itemAt(i).rows
-      for (let j = 0; j < rows.count; j++) buttons.push(rows.itemAt(j).disclosure)
+    for (const group of [machineRows, offlineRows]) {
+      for (let i = 0; i < group.count; i++) {
+        const rows = group.itemAt(i).rows
+        for (let j = 0; j < rows.count; j++) buttons.push(rows.itemAt(j).disclosure)
+      }
     }
     if (buttons.length === 0) return null
     const current = buttons.findIndex(button => button.focus)
@@ -141,7 +148,7 @@ Column {
   }
 
   WorkText {
-    visible: !!root.scan.report && !root.scan.loading && machineRows.count === 0
+    visible: !!root.scan.report && !root.scan.loading && root.machines.length === 0
     text: root.strings.t("unsaved.empty")
     color: root.dim
   }
@@ -155,8 +162,28 @@ Column {
 
   Repeater {
     id: machineRows
-    model: root.scan.report ? root.scan.report.machines.filter(machine => machine.items.length > 0
-      || ((machine.status !== "ok" || root.scan.failed) && (machine.local || !!machine.seen_at))) : []
+    model: root.machines.filter(machine => machine.status !== "offline")
+    delegate: machineSection
+  }
+
+  OffFold {
+    width: parent.width
+    visible: root.offline.length > 0
+    label: root.strings.t("unsaved.offlineFold").arg(I18n.formatNumber(root.offline.length))
+    opened: root.offlineOpen
+    foreground: root.dim
+    fontFamily: root.fontFamily
+    onToggled: root.offlineOpen = !root.offlineOpen
+  }
+
+  Repeater {
+    id: offlineRows
+    model: root.offlineOpen ? root.offline : []
+    delegate: machineSection
+  }
+
+  Component {
+    id: machineSection
 
     Column {
       id: machine
@@ -208,6 +235,14 @@ Column {
               id: brief
               Layout.fillWidth: true
               implicitHeight: Math.max(repoLabel.implicitHeight, kindLabel.implicitHeight)
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: work.modelData.repo || root.itemSummary(work.modelData)
+              Accessible.onPressAction: root.itemRequested(machine.modelData, work.modelData)
+              Keys.onReturnPressed: root.itemRequested(machine.modelData, work.modelData)
+              Keys.onSpacePressed: root.itemRequested(machine.modelData, work.modelData)
+              TapHandler { onTapped: root.itemRequested(machine.modelData, work.modelData) }
+              HoverHandler { cursorShape: Qt.PointingHandCursor }
 
               SummaryText {
                 id: repoLabel

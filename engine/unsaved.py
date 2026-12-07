@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from . import agents, config, discard
+from . import agents, config, discard, unsaved_details
 from .tailnet import node_name, resolve_ssh, self_name, shell_path, ssh_aliases, tailnet_peers, tailscale_status
 
 ORCHESTRATOR = "~/Projects/orchestrator"
@@ -213,6 +213,26 @@ def on_item_host(target, argv, *, tty=False):
     ssh = [*SSH[:1], "-tt", *SSH[1:]] if tty else SSH
     command = ["/bin/sh", "-c", WITH_LOGIN_PATH, "ask", *argv]
     return [*ssh, target, " ".join(map(literal, command))]
+
+
+def details_command(args):
+    try:
+        target = item_target(args.machine)
+        worker = Path(unsaved_details.__file__).read_text(encoding="utf-8")
+        request = {key: getattr(args, key) for key in ("path", "kind", "branch", "file")}
+        done = subprocess.run(on_item_host(target, ["python3", "-I", "-B", "-c", worker]),
+                              input=json.dumps(request), capture_output=True, text=True, errors="replace", timeout=45)
+        prefix = unsaved_details.PREFIX
+        replies = [entry[len(prefix):] for entry in done.stdout.splitlines() if entry.startswith(prefix)]
+        if len(replies) != 1 or len(replies[0]) > 1024 * 1024:
+            raise ValueError(done.stderr.strip()[:500] or "Could not read details from the item's machine.")
+        result = json.loads(replies[0])
+        if not isinstance(result, dict) or (done.returncode != 0) != ("error" in result):
+            raise ValueError("Invalid details from the item's machine.")
+    except (agents.Error, OSError, ValueError, subprocess.SubprocessError) as failure:
+        result = {"error": str(failure)[:500]}
+    print(json.dumps(result))
+    return int("error" in result)
 
 
 def discard_command(args):
