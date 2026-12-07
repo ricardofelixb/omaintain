@@ -162,7 +162,11 @@ ShellRoot {
     readonly property string oid: "1111111111111111111111111111111111111111"
     readonly property string longName: "project".repeat(30)
     readonly property string longPath: "/work/" + longName + "/<extra>"
-    function dialog() { return objects().find(object => object.confirmText === "Discard branch" && object.visible) }
+    function discardPlan() { return controls().find(object => typeof object.handleDiscardKey === "function") }
+    function confirmCount() {
+      calls.reload()
+      return (calls.text().match(/^unsaved discard confirm /gm) || []).length
+    }
     function controls() {
       return objects().filter(object => {
         if (!object.visible) return false
@@ -344,43 +348,63 @@ ShellRoot {
         }
         discard.clicked()
         phase = 6
-      } else if (phase === 6 && button("Continue to confirmation")) {
-        const preview = controls().find(object => object.text === "Repository: /work/<branch>")
-        if (!preview || preview.textFormat !== Text.PlainText || tops("Commit: " + oid).length !== 1
-            || tops("Machine: away").length !== 1 || tops("Branch: refs/heads/topic").length !== 1)
-          failures.push("discard: preview did not show the exact target as plain text")
-        button("Continue to confirmation").clicked()
+      } else if (phase === 6 && tops("Update Orchestrator on the item machine for guarded discard v2.").length === 1) {
+        if (button("Discard branch") || confirmCount()) failures.push("discard: old helper allowed confirmation")
+        button("Discard").clicked()
+        phase = 28
+      } else if (phase === 28 && !scan.discardAction) {
+        if (button("Discard branch") || !scan.discardError || confirmCount()) {
+          failures.push("discard: incomplete plan enabled confirmation"); finish(); return
+        }
+        button("Discard").clicked()
         phase = 7
-      } else if (phase === 7 && dialog()) {
-        if (dialog().selectedIndex !== 0) failures.push("discard: dialog did not default to Cancel")
-        dialog().handleKey({key: Qt.Key_Escape})
-        calls.reload()
-        if (dialog() || button("Continue to confirmation") || calls.text().includes("unsaved discard confirm"))
-          failures.push("discard: Cancel did not clear the preview without applying")
+      } else if (phase === 7 && button("Discard branch")) {
+        const preview = controls().find(object => object.text === "Repository: /work/<branch>")
+        const destination = "Switch this checkout to refs/heads/trunk before discarding."
+        const fields = ["Machine: away", "Repository: /work/<branch>", "Branch: refs/heads/topic", "Commit: " + oid, destination]
+        const actionY = button("Discard branch").mapToItem(null, 0, 0).y
+        if (!preview || preview.textFormat !== Text.PlainText || fields.some(text => tops(text).length !== 1
+            || tops(text)[0] >= actionY)) failures.push("discard: exact plan was not visible before the confirm action")
+        if (!button("Cancel").selected) failures.push("discard: confirmation did not default to Cancel")
+        discardPlan().handleDiscardKey({key: Qt.Key_Return, isAutoRepeat: true})
+        if (!button("Discard branch") || confirmCount()) failures.push("discard: held Enter applied the preview")
+        discardPlan().handleDiscardKey({key: Qt.Key_Return})
+        if (button("Discard branch") || confirmCount()) failures.push("discard: Cancel did not clear the preview without applying")
         button("Discard").clicked()
         phase = 8
-      } else if (phase === 8 && button("Continue to confirmation")) {
-        button("Continue to confirmation").clicked()
-        dialog().confirmed()
+      } else if (phase === 8 && button("Discard branch")) {
+        const confirm = button("Discard branch")
+        confirm.clicked()
+        confirm.clicked()
         phase = 9
       } else if (phase === 9 && tops("<b>branch tip changed</b>").length === 1) {
-        if (controls().find(object => object.text === "<b>branch tip changed</b>").textFormat !== Text.PlainText)
-          failures.push("discard: refusal was not plain text")
+        if (controls().find(object => object.text === "<b>branch tip changed</b>").textFormat !== Text.PlainText
+            || confirmCount() !== 1) failures.push("discard: refusal not plain text or approval applied twice")
         tooltip("Refresh Unsaved").clicked()
         phase = 10
       } else if (phase === 10 && button("Discard") && button("Discard").enabled) {
         if (tops("<b>branch tip changed</b>").length !== 1) failures.push("discard: refresh lost the refusal")
         button("Discard").clicked()
         phase = 11
-      } else if (phase === 11 && button("Continue to confirmation")) {
-        button("Continue to confirmation").clicked()
-        dialog().confirmed()
+      } else if (phase === 11 && button("Discard branch")) {
+        button("Discard branch").clicked()
+        phase = 29
+      } else if (phase === 29 && !scan.discardAction && !scan.loading) {
+        if (tops("partial: switched to refs/heads/trunk; discard not verified").length !== 1
+            || tops("git branch -- topic " + oid).length !== 1 || !button("Discard")?.enabled
+            || confirmCount() !== 2) failures.push("discard: partial switch did not show the failure and verified recovery")
+        button("Discard").clicked()
+        phase = 30
+      } else if (phase === 30 && button("Discard branch")) {
+        button("Discard branch").clicked()
         phase = 12
       } else if (phase === 12 && !button("Discard") && tops("git branch -- topic " + oid).length === 1) {
         const restore = controls().find(object => object.text === "git branch -- topic " + oid)
         if (!restore.readOnly || !restore.selectByMouse || restore.textFormat !== TextEdit.PlainText
-            || tops("To restore, run in /work/<branch> on away:").length !== 1)
-          failures.push("discard: verified recovery was not copyable with the repo and host named")
+            || tops("To restore, run in /work/<branch> on away:").length !== 1
+            || tops("Local recovery expires at 2033-05-18T03:33:20Z (UTC).").length !== 1
+            || scan.discardError || confirmCount() !== 3)
+          failures.push("discard: verified recovery was not copyable with the expiry, repo and host named")
         restore.selectAll()
         if (restore.selectedText !== restore.text) failures.push("discard: the full recovery command was not selectable")
         tooltip("Refresh Unsaved").clicked()
