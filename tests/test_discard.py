@@ -11,9 +11,8 @@ from support import ROOT, STAND_INS
 
 
 CLI = ROOT / "omaintain"
-PROTOCOL = "git-drop-merged/discard-guarded/v3"
+PROTOCOL = "git-drop-merged/discard-guarded/v4"
 MARKER = "# " + PROTOCOL
-DEFAULT = "refs/heads/main"
 HELPER = '''#!/usr/bin/env bash
 __MARKER__
 exec python3 -I -B - "$0" "$@" <<'PY'
@@ -24,7 +23,7 @@ home = Path.home()
 assert Path(sys.argv.pop(1)).resolve() == home / 'bin/helper'
 mode = (home / 'mode').read_text() if (home / 'mode').exists() else ''
 _, flag, step, ref, *approval = sys.argv
-assert flag == '--discard-guarded-v3' and step in ('preview', 'confirm')
+assert flag == '--discard-guarded-v4' and step in ('preview', 'confirm')
 
 def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
@@ -37,36 +36,26 @@ with (home / ('helper.' + step)).open('a') as calls:
     print(json.dumps([repo, os.environ.get('ITEM_HOST'), *sys.argv[1:]]), file=calls)
 if git('rev-parse', '--absolute-git-dir') != git('rev-parse', '--path-format=absolute', '--git-common-dir'):
     refuse('run Discard from the main checkout')
-head = git('symbolic-ref', 'HEAD')
-default = git('symbolic-ref', 'refs/remotes/origin/HEAD').replace('refs/remotes/origin/', 'refs/heads/')
-if ref in ('refs/heads/main', default):
-    refuse('protected or default branch')
-listing = git('worktree', 'list', '--porcelain')
-if ref != head and ('branch ' + ref) in listing:
-    refuse('checked out elsewhere')
 oid = git('rev-parse', '--verify', ref)
-if not git('rev-list', '-1', oid, '--not', '--remotes'):
-    refuse('no unpushed commits')
-dest = default if head == ref else None
-if dest and git('status', '--porcelain'):
-    refuse('main checkout is not clean')
-fingerprint = hashlib.sha256(json.dumps([repo, ref, oid, head, default, listing]).encode()).hexdigest()
-receipt = dict(protocol='__PROTOCOL__', repo=repo, ref=ref, oid=oid, fingerprint=fingerprint, switch_to=dest)
+detach = [record.splitlines()[0][9:] for record in git('worktree', 'list', '--porcelain').split('\\n\\n')
+          if 'branch ' + ref in record.splitlines()]
+fingerprint = hashlib.sha256(json.dumps([repo, ref, oid, detach]).encode()).hexdigest()
+receipt = dict(protocol='__PROTOCOL__', repo=repo, ref=ref, oid=oid, fingerprint=fingerprint, detach=detach)
 if step == 'preview':
     assert not approval
     if mode == 'bad-preview':
-        del receipt['switch_to']
-    if mode == 'forged-switch':
-        receipt['switch_to'] = 'refs/remotes/origin/main'
+        del receipt['detach']
+    if mode == 'forged-detach':
+        receipt['detach'] = ['relative']
     print(json.dumps(receipt))
     sys.exit()
 assert approval == [oid, fingerprint]
 if mode == 'refusal':
     refuse('active orchestrate job <job>')
-if dest:
-    git('switch', '--', dest.removeprefix('refs/heads/'))
-if mode == 'switch-only':
-    refuse(f'partial: switched to {dest}; discard not verified')
+for path in detach:
+    git('-C', path, 'update-ref', '--no-deref', 'HEAD', oid, oid)
+if mode == 'detach-only':
+    refuse('detached checkout; discard not verified')
 if mode != 'no-delete':
     git('update-ref', '-d', ref, oid)
 if mode == 'nonzero':
@@ -166,7 +155,7 @@ exec /bin/sh -c "$7"
         self.unused()
         code, result = self.cli(preview)
         self.assertEqual(code, 0, result)
-        self.assertIsNone(preview["switch_to"])
+        self.assertEqual(preview["detach"], [])
         self.assertEqual(result, preview)
         self.assertEqual(self.git("for-each-ref", "refs/git-drop-merged/"), "")
         self.assertEqual(self.git("branch", "--list", self.branch), "")
@@ -177,7 +166,7 @@ exec /bin/sh -c "$7"
         calls = self.calls("confirm")
         self.assertEqual(len(calls), 1)
         argv = calls[0]
-        self.assertEqual(argv[:-1], [str(self.repo), None, "--discard-guarded-v3", "confirm", self.ref, self.oid])
+        self.assertEqual(argv[:-1], [str(self.repo), None, "--discard-guarded-v4", "confirm", self.ref, self.oid])
         self.assertRegex(argv[-1], "^[0-9a-f]{64}$")
         self.assertNotEqual(argv[-1], preview["fingerprint"])
         self.assertFalse((self.repo / "NO").exists())
@@ -211,22 +200,13 @@ exec /bin/sh -c "$7"
         self.git("update-ref", "-d", f"refs/remotes/origin/{self.branch}", cwd=twin)
         self.git("update-ref", "-d", "refs/remotes/origin/other", cwd=twin)
         self.assertIn("does not match the preview", self.cli(preview, path=twin)[1]["error"])
-        self.git("update-ref", "refs/remotes/origin/other", self.oid)
-        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/other")
-        self.assertIn("default branch", self.cli(ref="refs/heads/other")[1]["error"])
-        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-        self.git("update-ref", "-d", "refs/remotes/origin/other")
         (self.repo / "sub").mkdir()
         self.assertNotEqual(self.cli(path=self.repo / "sub")[0], 0)
-        self.assertNotEqual(self.cli(ref="refs/heads/main")[0], 0)
         self.git("worktree", "add", "-q", str(self.home / "another"), self.branch)
-        self.assertIn("checked out", self.cli()[1]["error"])
+        self.assertEqual(self.preview()["detach"], [str(self.home / "another")])
         self.assertNotEqual(self.cli(preview)[0], 0)
         self.assertNotEqual(self.cli(path=self.home / "another")[0], 0)
         self.git("worktree", "remove", str(self.home / "another"))
-        self.git("update-ref", f"refs/remotes/origin/{self.branch}", self.oid)
-        self.assertIn("unpushed", self.cli(preview)[1]["error"])
-        self.git("update-ref", "-d", f"refs/remotes/origin/{self.branch}")
         self.unused()
         self.git("update-ref", self.ref, self.base)
         self.assertNotEqual(self.cli(preview)[0], 0)
@@ -235,7 +215,7 @@ exec /bin/sh -c "$7"
     def test_missing_marker_and_helper_disappearing_never_execute(self):
         preview = self.preview()
         previews = self.calls("preview")
-        self.helper.write_text(HELPER.replace(MARKER, MARKER.replace("/v3", "/v2")))
+        self.helper.write_text(HELPER.replace(MARKER, MARKER.replace("/v4", "/v3")))
         self.assertIn("Update Orchestrator", self.cli()[1]["error"])
         self.assertIn("helper", self.cli(preview)[1]["error"])
         self.installed.unlink()
@@ -295,7 +275,7 @@ exec /usr/bin/git "$@"
         self.assertEqual(self.calls("confirm")[0][1], "peer")
 
     def test_real_refusal_and_invalid_receipts_are_not_success(self):
-        for mode in ("refusal", "protocol", "repo", "ref", "oid", "fingerprint", "switch_to", "no-delete", "nonzero"):
+        for mode in ("refusal", "protocol", "repo", "ref", "oid", "fingerprint", "detach", "no-delete", "nonzero"):
             with self.subTest(mode=mode):
                 preview = self.preview()
                 (self.home / "mode").write_text(mode)
@@ -311,44 +291,33 @@ exec /usr/bin/git "$@"
         log = self.home / ("helper." + step)
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
-    def test_clean_current_branch_previews_switch_and_only_helper_can_confirm(self):
-        (self.repo / "untracked").unlink()
+    def test_current_branch_previews_detach_and_confirm_keeps_files(self):
         self.git("switch", "--", self.branch)
         preview = self.preview()
-        self.assertEqual(preview["switch_to"], DEFAULT)
+        self.assertEqual(preview["detach"], [str(self.repo)])
         self.unused()
         self.assertEqual(self.git("symbolic-ref", "HEAD"), self.ref)
-        (self.repo / "untracked").write_text("keep")
-        self.assertIn("not clean", self.cli(preview)[1]["error"])
-        self.unused()
-        self.assertEqual(self.git("symbolic-ref", "HEAD"), self.ref)
-        (self.repo / "untracked").unlink()
-        self.git("switch", "main")
-        self.assertIn("does not match the preview", self.cli(preview)[1]["error"])
-        self.unused()
-        self.git("switch", "--", self.branch)
-        code, result = self.cli(self.preview())
+        code, result = self.cli(preview)
         self.assertEqual(code, 0, result)
-        self.assertEqual(result["switch_to"], DEFAULT)
-        self.assertEqual(self.git("symbolic-ref", "HEAD"), DEFAULT)
-        self.assertEqual(self.git("rev-parse", "keep"), self.base)
+        self.assertEqual(result, preview)
+        self.assertEqual(self.git("branch", "--show-current"), "")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.oid)
+        self.assertEqual((self.repo / "untracked").read_text(), "keep")
         self.assertEqual(self.git("branch", "--list", self.branch), "")
-        self.assertEqual(self.git("for-each-ref", "refs/git-drop-merged/"), "")
 
-    def test_partial_switch_reports_error_without_claiming_deletion(self):
-        (self.repo / "untracked").unlink()
+    def test_partial_detach_reports_error_without_claiming_deletion(self):
         self.git("switch", "--", self.branch)
         preview = self.preview()
-        (self.home / "mode").write_text("switch-only")
+        (self.home / "mode").write_text("detach-only")
         code, result = self.cli(preview)
         self.assertNotEqual(code, 0, result)
-        self.assertIn(f"switched to {DEFAULT}", result["error"])
+        self.assertIn("detached checkout", result["error"])
         self.assertTrue(result["refresh"])
-        self.assertEqual(self.git("symbolic-ref", "HEAD"), DEFAULT)
+        self.assertEqual(self.git("branch", "--show-current"), "")
         self.assertEqual(self.git("rev-parse", self.ref), self.oid)
 
     def test_incomplete_or_out_of_namespace_previews_never_approve(self):
-        for mode in ("bad-preview", "forged-switch"):
+        for mode in ("bad-preview", "forged-detach"):
             with self.subTest(mode=mode):
                 (self.home / "mode").write_text(mode)
                 self.assertNotEqual(self.cli()[0], 0)

@@ -226,14 +226,13 @@ Item {
   }
 
   function discardPlanMatches(result, target) {
-    return result?.protocol === "git-drop-merged/discard-guarded/v3"
+    return result?.protocol === "git-drop-merged/discard-guarded/v4"
       && result.machine === target.machine && result.ref === target.ref
       && typeof result.repo === "string" && result.repo.startsWith("/")
       && (result.repo === target.repo || (target.repo.startsWith("~/") && result.repo.endsWith(target.repo.slice(1))))
       && typeof result.oid === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(result.oid) && /[1-9a-f]/.test(result.oid)
       && typeof result.fingerprint === "string" && /^[0-9a-f]{64}$/.test(result.fingerprint)
-      && (result.switch_to === null || (typeof result.switch_to === "string" && result.switch_to !== result.ref
-        && /^refs\/heads\/[^\s]+$/.test(result.switch_to)))
+      && Array.isArray(result.detach) && result.detach.every(path => typeof path === "string" && path.startsWith("/"))
   }
 
   function receiveDiscard(key, value) {
@@ -255,7 +254,7 @@ Item {
         return
       } else {
         if (!discardPlanMatches(result, target) || result.oid !== target.oid
-            || result.fingerprint !== target.fingerprint || result.switch_to !== target.switch_to)
+            || result.fingerprint !== target.fingerprint || JSON.stringify(result.detach) !== JSON.stringify(target.detach))
           throw new Error("Invalid discard result")
         discarded = true
         refresh()

@@ -11,14 +11,14 @@ import sys
 import unicodedata
 
 
-PROTOCOL = "git-drop-merged/discard-guarded/v3"
-FLAG = "--discard-guarded-v3"
+PROTOCOL = "git-drop-merged/discard-guarded/v4"
+FLAG = "--discard-guarded-v4"
 HEADS = "refs/heads/"
 OID_PATTERN = r"[0-9a-f]{40}|[0-9a-f]{64}"
 OID = re.compile(rf"(?:{OID_PATTERN})\Z")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
 CHECK_OUTCOME = "Check the checkout and branch on the item's machine before retrying."
-PREVIEW_KEYS = {"protocol", "repo", "ref", "oid", "fingerprint", "switch_to"}
+PREVIEW_KEYS = {"protocol", "repo", "ref", "oid", "fingerprint", "detach"}
 MAX_RECEIPT = 24 * 1024
 
 
@@ -81,7 +81,7 @@ def installed_helper() -> list[str]:
         return ["bash", "-p", "-c", script.decode("utf-8"), str(helper)]
     except (OSError, RuntimeError, ValueError):
         raise ValueError("Update Orchestrator on the item's machine: the installed git-drop-merged helper "
-                         "must support guarded discard v3. No changes were made.") from None
+                         "must support guarded discard v4. No changes were made.") from None
 
 
 def checked_root(request):
@@ -119,13 +119,15 @@ def read_receipt(raw):
 
 def validate_plan(plan, ref, repo):
     path = plan["repo"]
-    switch_to = plan["switch_to"]
+    detach = plan["detach"]
     if (plan["protocol"] != PROTOCOL or plan["ref"] != ref or not local_ref(ref)
             or not displayable(path, 1024) or not path.startswith("/")
             or (path != repo and not (repo.startswith("~/") and path.endswith(repo[1:])))
             or not OID.fullmatch(plan["oid"]) or not plan["oid"].strip("0")
             or not FINGERPRINT.fullmatch(plan["fingerprint"])
-            or (switch_to is not None and (not local_ref(switch_to) or switch_to == ref))):
+            or not isinstance(detach, list)
+            or any(not displayable(path, 1024) or not path.startswith("/") for path in detach)
+            or len(set(detach)) != len(detach)):
         raise ValueError("Invalid guarded discard plan")
 
 

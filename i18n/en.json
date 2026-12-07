@@ -45,8 +45,7 @@
   "unsaved.discardRepo": "Repository: %1",
   "unsaved.discardRef": "Branch: %1",
   "unsaved.discardCommit": "Commit: %1",
-  "unsaved.discardSwitch": "Switch this checkout to %1 before discarding.",
-  "unsaved.discardNoSwitch": "No checkout switch.",
+  "unsaved.discardDetach": "These folders will stop using the branch. Their files will stay as they are.",
   "unsaved.discardPermanent": "Omaintain cannot undo this.",
   "unsaved.discardBranch": "Discard branch",
   "unsaved.discarded": "Branch discarded."
