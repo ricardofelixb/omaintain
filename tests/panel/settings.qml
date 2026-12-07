@@ -156,8 +156,12 @@ ShellRoot {
     property int phase: 0
     property string maintenanceSettings: ""
     property var savedForkList
+    property var compactReport
     property UnsavedService recreated: null
+    readonly property var scan: objects().find(object => object instanceof UnsavedService)
     readonly property string oid: "1111111111111111111111111111111111111111"
+    readonly property string longName: "project".repeat(30)
+    readonly property string longPath: "/work/" + longName + "/<extra>"
     function dialog() { return objects().find(object => object.confirmText === "Discard branch" && object.visible) }
     function controls() {
       return objects().filter(object => {
@@ -173,24 +177,84 @@ ShellRoot {
       return controls().filter(object => object.text === label && typeof object.clicked === "function")[index]
     }
     function tooltip(label) { return objects().find(object => object.visible && object.tooltipText === label) }
+    function keys() { return objects().find(object => typeof object.moveRequested === "function") }
+    function inViewport(text) {
+      tops(text)
+      const item = controls().find(object => object.text === text)
+      if (!item) return false
+      const y = item.mapToItem(card.front, 0, 0).y
+      return y >= -1 && y + item.height <= card.front.height + 1
+    }
+    function openLastDisclosure() {
+      tops("cached-worktree")
+      const buttons = controls().filter(object => object.iconText === "󰅀" && object.focusable)
+      const last = buttons[buttons.length - 1]
+      card.front.contentY = 0
+      keys().forceActiveFocus()
+      keys().moveRequested(0, -1)
+      if (!last?.focus || card.front.contentY <= 0) {
+        failures.push("unsaved: Up did not focus and scroll to the last disclosure")
+        return
+      }
+      last.clicked()
+      // The fixture never maps. Measure the Loader, then reflow the text at its assigned width.
+      const items = objects().reverse()
+      for (let pass = 0; pass < 2; pass++) {
+        items.forEach(object => {
+          object.ensurePolished?.()
+          object.forceLayout?.()
+        })
+      }
+    }
     function picker(value) {
       const side = view.flipped ? card.back : card.front
       return objects().find(object => object.visible && onSide(object, side) && typeof object.changed === "function"
         && Array.isArray(object.options) && object.options.some(option => (option.value ?? option) === value))
     }
+    function expectDetails() {
+      const description = "A dirty worktree"
+      if (tops(longPath).length || tops(description).length || tops("1 uncommitted file on topic").length)
+        failures.push("unsaved: full paths and details should be hidden by default")
+      const chevrons = controls().filter(object => object.iconText === "󰅀" && object.focusable)
+      const keyCatcher = keys()
+      if (chevrons.length !== 5 || !keyCatcher) {
+        failures.push("unsaved: each row needs a focusable disclosure")
+        return
+      }
+      keyCatcher.moveRequested(0, 1)
+      if (!chevrons[0].focus) failures.push("unsaved: Down did not focus the first disclosure")
+      keyCatcher.moveRequested(0, 1)
+      keyCatcher.moveRequested(0, 1)
+      if (!chevrons[2].focus) failures.push("unsaved: Down did not move between machine groups")
+      chevrons[2].clicked()
+      const path = controls().find(object => object.text === longPath)
+      if (tops(description).length !== 1 || !path || !path.readOnly || !path.selectByMouse
+          || path.textFormat !== TextEdit.PlainText || path.contentHeight <= path.font.pixelSize * 2)
+        failures.push("unsaved: disclosure did not reveal the full description and wrapped, selectable plain path")
+      chevrons[2].clicked()
+      if (tops(longPath).length || tops(description).length) failures.push("unsaved: disclosure did not close")
+    }
     onTriggered: {
       const error = "Could not refresh Unsaved Work."
-      const work = "1 uncommitted file on topic"
+      const work = "<b>" + longName + "</b>"
       if (++ticks > 30) {
         failures.push("unsaved: tab did not load or refresh, phase " + phase)
         finish()
       } else if (phase === 0 && tops(work).length === 1) {
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
-        const repo = objects().find(object => object.text === "<b>project</b>" && object.visible)
-        if (!refresh || !repo || repo.textFormat !== Text.PlainText || tops("<b>asleep</b>").length !== 1
-            || tops("3 UNSAVED ITEMS").length !== 1 || tops("Scan failed").length !== 1
-            || !objects().some(object => object.visible && String(object.text).startsWith("Offline · Last good: ")))
-          failures.push("unsaved: missing refresh, plain work rows, count or per-machine status")
+        const repo = controls().find(object => object.text === work)
+        const count = controls().find(object => object.text === "1 file")
+        const ask = button("Ask")
+        function middle(item) { return item.mapToItem(null, 0, item.height / 2).y }
+        if (!repo || repo.textFormat !== Text.PlainText || repo.lineCount !== 1 || !repo.truncated
+            || !count || !ask || Math.abs(middle(repo) - middle(count)) > 1 || Math.abs(middle(repo) - middle(ask)) > 1)
+          failures.push("unsaved: repo, count and action should stay on one line, with the long repo elided")
+        if (!refresh || ["<b>asleep</b>", "desk", "last-clean", "last-dirty", "legacy", "cached-branch", "cached-worktree",
+            "other", "5 UNSAVED ITEMS", "Scan failed", "Tailnet status unavailable"].some(text => tops(text).length !== 1)
+            || ["broken", "phone", "idle"].some(text => tops(text).length)
+            || ["Offline", "Scan failed"].some(state => !controls().some(object => String(object.text).startsWith(state + " · Last good: "))))
+          failures.push("unsaved: missing known/local status or cached work, or showing unscanned and clean peers")
+        expectDetails()
         if (tops("fork listing failed").length || tops("fork review note").length || tops("Sign in to GitHub").length
             || tops("Runs here").length)
           failures.push("unsaved: fork status or controls leaked into the tab")
@@ -210,8 +274,14 @@ ShellRoot {
         card.back.enabled = true
         phase = 15
       } else if (phase === 1) {
+        compactReport = scan.report
+        const items = Array.from({length: 12}, (_, index) => ({repo: "cached-" + index, kind: "worktree"}))
+        scan.report = Object.assign({}, compactReport, {machines: compactReport.machines.concat({name: "scroll", status: "offline", items})})
+        tops("cached-11")
         const ask = button("Ask")
-        if (!ask || !ask.enabled) { failures.push("unsaved: no Ask action on the item"); finish(); return }
+        if (!ask || !ask.enabled || card.front.contentHeight < 160) {
+          failures.push("unsaved: no Ask action or insufficient rows to scroll"); finish(); return
+        }
         card.front.contentY = 160
         if (card.front.contentY < 100) failures.push("ask: fixture did not scroll away from the error area")
         ask.clicked()
@@ -224,6 +294,7 @@ ShellRoot {
         const issue = controls().find(object => object.text === "<b>terminal unavailable</b>")
         if (issue.textFormat !== Text.PlainText) failures.push("ask: did not show launch failure as plain text")
         if (Math.abs(card.front.contentY) > 1) failures.push("ask: launch error stayed above the viewport")
+        scan.report = compactReport
         button("Ask").clicked()
         phase = 3
       } else if (phase === 3 && action("Ask", 2)?.enabled) {
@@ -234,7 +305,8 @@ ShellRoot {
         const commands = calls.text()
         const routes = commands.split("\n").filter(line => line.startsWith("unsaved ask "))
         if (routes.length !== 3 || !routes[0].includes("--machine=away --path=/work/project") || routes[0] !== routes[1]
-            || !routes[2].includes("--machine=other --path=/work/extra") || /--(preset|model|effort)=/.test(routes.join(" "))
+            || !routes[2].includes("--machine=other --path=" + longPath + " --kind=worktree --detail=A dirty worktree")
+            || /--(preset|model|effort)=/.test(routes.join(" "))
             || (commands.match(/^ask launched$/gm) || []).length !== 2)
           failures.push("ask: not one click per launch on the exact item hostname: " + JSON.stringify(routes))
         if (changes() !== maintenanceSettings || /^(set-agent|set-review|upkeep (agent|review)) /m.test(commands))
@@ -317,7 +389,14 @@ ShellRoot {
         phase = 14
       } else if (phase === 14) {
         const refresh = objects().find(object => object.tooltipText === "Refresh Unsaved Work" && object.visible)
-        if (refresh && refresh.enabled && tops(error).length === 1) finish()
+        if (refresh && refresh.enabled && tops(error).length === 1) {
+          scan.failed = false
+          scan.report = {total: 0, machines: [{name: "desk", local: true, status: "ok", items: []},
+            {name: "unreachable", status: "failed", items: []}]}
+          if (tops("No unsaved work reported.").length !== 1 || tops("desk").length || tops("unreachable").length)
+            failures.push("unsaved: empty state should describe the report, not claim unscanned peers are clean")
+          finish()
+        }
       } else if (phase === 15 && picker("codex")?.enabled) {
         if (!picker("pi") || picker("custom") || picker("codex").value !== "")
           failures.push("ask settings: should start at Auto with interactive harnesses only")
@@ -366,6 +445,41 @@ ShellRoot {
           failures.push("ask settings: reopening did not show the other service's saved choice")
         tooltip("Back to Unsaved Work").clicked()
         card.front.enabled = true
+        openLastDisclosure()
+        phase = 23
+      } else if (phase === 23) {
+        if (!inViewport("worktree archived: idle, idle 6 days") || !inViewport("/work/archive"))
+          failures.push("unsaved: last row opened but its description or path was clipped")
+        compactReport = scan.report
+        const machines = compactReport.machines.slice()
+        const last = machines[machines.length - 1]
+        const item = Object.assign({}, last.items[0], {text: "Another detail line\n".repeat(80)})
+        machines[machines.length - 1] = Object.assign({}, last, {items: [item]})
+        scan.report = Object.assign({}, compactReport, {machines})
+        phase = 24
+      } else if (phase === 24) {
+        openLastDisclosure()
+        phase = 25
+      } else if (phase === 25) {
+        if (!inViewport("cached-worktree") || inViewport("/work/archive"))
+          failures.push("unsaved: oversized details did not open at the start of the row")
+        const start = card.front.contentY
+        let previous = start
+        for (let i = 0; i < 30 && !inViewport("/work/archive"); i++) {
+          keys().moveRequested(0, 1)
+          const next = card.front.contentY
+          if (next <= previous || next - previous >= card.front.height) break
+          previous = next
+        }
+        if (!inViewport("/work/archive") || previous === start)
+          failures.push("unsaved: Down could not scroll through the oversized details to the path")
+        const end = card.front.contentY
+        keys().moveRequested(0, 1)
+        if (!inViewport("/work/archive")) failures.push("unsaved: Down at the end jumped back to the chevron")
+        keys().moveRequested(0, -1)
+        if (card.front.contentY >= end || !tooltip("Hide details")?.focus)
+          failures.push("unsaved: Up did not scroll back within the open row")
+        scan.report = compactReport
         phase = 1
       }
     }

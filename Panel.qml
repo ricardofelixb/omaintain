@@ -967,10 +967,17 @@ Panel {
         else if (root.resetConfirmOpen) root.resetConfirmOpen = false
         else if (root.findingsText !== "") root.findingsText = ""
         else if (view.flipped) view.flipped = false
+        else if (view.onUnsaved && unsavedWork.expandedRow) unsavedWork.expandedRow = null
         else if (root.expandedSlug !== "") root.expandedSlug = ""
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
+      onMoveRequested: function(dx, dy) {
+        if (view.flipped || !view.onUnsaved || dy === 0) return
+        if (frontFlick.scrollOpenRow(unsavedWork.expandedRow, dy)) return
+        const button = unsavedWork.focusDisclosure(dy)
+        if (button) frontFlick.reveal(button)
+      }
       onTextKey: function(text) {
         if (text !== "r" && text !== "R") return
         if (!view.flipped && view.onUnsaved) unsaved.refresh()
@@ -999,6 +1006,25 @@ Panel {
           flickableDirection: Flickable.VerticalFlick
           interactive: contentHeight > height
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+          function reveal(item) {
+            if (height <= 0) return
+            const top = item.mapToItem(contentItem, 0, 0).y
+            const bottom = top + item.height
+            if (item.height > height || top < contentY) contentY = top
+            else if (bottom > contentY + height) contentY = bottom - height
+          }
+
+          // Keep the same keyboard target while reading details taller than the viewport.
+          function scrollOpenRow(row, step) {
+            if (!row || !row.disclosure.focus || row.height <= height || height <= 0) return false
+            const top = row.mapToItem(contentItem, 0, 0).y
+            const limit = step > 0 ? top + row.height - height : top
+            const remaining = step * (limit - contentY)
+            if (remaining <= 0) return false
+            contentY += step * Math.min(remaining, height / 2)
+            return true
+          }
 
           Column {
             id: front
@@ -1073,6 +1099,9 @@ Panel {
               scan: unsaved
               strings: unsavedStrings
               onConfirmDiscardRequested: discardConfirm.opened = true
+              onRowRevealRequested: function(row) {
+                if (view.onUnsaved && !view.flipped) frontFlick.reveal(row)
+              }
               foreground: root.foreground
               dim: root.dim
               urgent: root.urgent
