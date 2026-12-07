@@ -43,7 +43,7 @@ echo "$*" >> "$PANEL_TEST_CALLS"
 case "$*" in
   "unsaved fetch")
     scans=$(grep -c '^unsaved fetch$' "$PANEL_TEST_CALLS")
-    if [[ $scans -gt 3 ]]; then
+    if [[ $scans -gt 4 ]]; then
       chmod a-x -- "$0" # the next refresh also exercises failure to start the copied helper
       echo '{"total":0,"machines":[]}'
       exit 1
@@ -100,15 +100,28 @@ EOF
     touch "$PANEL_TEST_CALLS.late-ask"
     echo 'ask launched' >> "$PANEL_TEST_CALLS" ;;
   'unsaved discard preview --machine=away --path=/work/<branch> --ref=refs/heads/topic')
-    echo '{"machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222"}' ;;
+    plan='{"protocol":"git-drop-merged/discard-guarded/v2","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk"}'
+    previews=$(grep -c '^unsaved discard preview ' "$PANEL_TEST_CALLS")
+    if [[ $previews == 1 ]]; then
+      echo '{"error":"Update Orchestrator on the item machine for guarded discard v2."}'
+      exit 1
+    elif [[ $previews == 2 ]]; then
+      jq -c 'del(.switch_to)' <<< "$plan"
+    else
+      echo "$plan"
+    fi ;;
   'unsaved discard confirm --machine=away --path=/work/<branch> --ref=refs/heads/topic --oid=1111111111111111111111111111111111111111 --fingerprint=2222222222222222222222222222222222222222222222222222222222222222')
-    if ! gate discard-failed; then
-      touch "$PANEL_TEST_CALLS.discard-failed"
+    confirms=$(grep -c '^unsaved discard confirm ' "$PANEL_TEST_CALLS")
+    receipt='{"protocol":"git-drop-merged/discard-guarded/v2","machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","switch_to":"refs/heads/trunk","recovery_ref":"refs/git-drop-merged/recovery-v2/2000000000/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1111111111111111111111111111111111111111","expires_at":"2033-05-18T03:33:20Z","restore":"git branch -- topic 1111111111111111111111111111111111111111"}'
+    if [[ $confirms == 1 ]]; then
       echo '{"error":"<b>branch tip changed</b>"}'
+      exit 1
+    elif [[ $confirms == 2 ]]; then
+      jq -cn --argjson receipt "$receipt" '{error:"partial: switched to refs/heads/trunk; discard not verified", refresh:true, recovery:$receipt}'
       exit 1
     fi
     echo 'discard succeeded' >> "$PANEL_TEST_CALLS"
-    echo '{"machine":"away","repo":"/work/<branch>","ref":"refs/heads/topic","oid":"1111111111111111111111111111111111111111","fingerprint":"2222222222222222222222222222222222222222222222222222222222222222","recovery_ref":"refs/git-drop-merged/recovery/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","restore":"git branch -- topic 1111111111111111111111111111111111111111"}' ;;
+    echo "$receipt" ;;
   'unsaved harnesses'*|'unsaved models'*|'unsaved ask'*|'unsaved discard'*) exit 2 ;;
   "set-agent --model too-long") sleep 0.5; echo "model name is longer than 200 characters" >&2; exit 1 ;;
   set-agent*) sleep 0.5; echo '{"chosen":{"custom":"my-agent","model":"sonnet"},"model":"sonnet"}' ;;

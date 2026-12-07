@@ -250,7 +250,7 @@ def discard_command(args):
         target = item_target(args.machine, status=status)
         oid, fingerprint = getattr(args, "oid", None), getattr(args, "fingerprint", None)
         if args.step == "confirm" and (not discard.OID.fullmatch(oid) or not oid.strip("0")
-                                       or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)):
+                                       or not discard.FINGERPRINT.fullmatch(fingerprint)):
             raise ValueError("Confirm requires the original preview's full commit ID and fingerprint")
         # The peer need not have Omaintain installed. Ship the same Tailscale reader used by discovery.
         worker = "\n".join([Path(module.__file__).read_text(encoding="utf-8") for module in (tailnet, discard)]
@@ -258,25 +258,40 @@ def discard_command(args):
         request = dict(machine=machine, node=node_id, path=args.path, ref=args.ref, oid=oid, fingerprint=fingerprint)
         sent = True
         done = subprocess.run(on_item_host(target, ["python3", "-I", "-B", "-c", worker]),
-                              input=json.dumps(request), capture_output=True, text=True, errors="replace", timeout=85)
+                              input=json.dumps(request), capture_output=True, text=True, errors="strict", timeout=105)
         prefix = "omaintain-discard:"
         replies = [line.removeprefix(prefix) for line in done.stdout.splitlines() if line.startswith(prefix)]
         # ASCII JSON can use 12 bytes per character. Allow the 1024-char path and
         # 256-char branch twice (ref and restore), or the 2000-char error, plus JSON overhead.
-        if len(replies) != 1 or len(replies[0]) > 24 * 1024:
+        if len(replies) != 1:
             raise ValueError(done.stderr.strip()[:1200] or "No unambiguous reply from the item's machine")
-        result = json.loads(replies[0])
+        result = discard.read_receipt(replies[0])
         if not isinstance(result, dict) or (done.returncode != 0) != ("error" in result):
             raise ValueError("Invalid reply from the item's machine")
-        if not done.returncode and (result.get("machine") != machine or result.get("ref") != args.ref
-                                    or (oid is not None and (result.get("oid"), result.get("fingerprint"),
-                                         result.get("repo")) != (oid, fingerprint, args.path))):
-            raise ValueError("The reply does not match the requested branch")
-    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError, agents.Error) as failure:
+        receipt = result
+        if done.returncode:
+            if (not isinstance(result["error"], str) or not 0 < len(result["error"]) <= 2000
+                    or result.keys() - ({"error", "refresh", "recovery"} if oid else {"error"})
+                    or ("refresh" in result and result["refresh"] is not True)
+                    or ("recovery" in result and (result.get("refresh") is not True
+                                                 or not isinstance(result["recovery"], dict)))):
+                raise ValueError("Invalid failure reply from the item's machine")
+            receipt = result.get("recovery")
+        if receipt is not None:
+            keys = discard.PREVIEW_KEYS | {"machine"} | (discard.RECOVERY_KEYS if oid else set())
+            if not isinstance(receipt, dict) or receipt.keys() != keys or receipt["machine"] != machine:
+                raise ValueError("Invalid receipt from the item's machine")
+            discard.validate_plan(receipt, args.ref, args.path)
+            if oid is not None:
+                if (receipt["oid"], receipt["fingerprint"], receipt["repo"]) != (oid, fingerprint, args.path):
+                    raise ValueError("The reply does not match the confirmed preview")
+                discard.validate_recovery(receipt)
+    except (AttributeError, agents.Error, *discard.FAILURES) as failure:
         error = "The item's machine did not respond in time" if isinstance(failure, subprocess.TimeoutExpired) else str(failure)
         result = {"error": error[:1500]}
         if sent and args.step == "confirm":
             result["error"] += "\n" + discard.INSPECT_RECOVERY
+            result["refresh"] = True
     print(json.dumps(result))
     return int("error" in result)
 
