@@ -112,6 +112,16 @@ class Ci(Remote):
 
 
 class Phase(Ci):
+    def test_failed_job_tails_are_shared_by_run_and_bounded(self):
+        self.checks.append({"name": "lint", "link": f"https://github.com/{SLUG}/actions/runs/77/job/6"})
+        self.logs["77"] = "old output" + "x" * review.FINDINGS_MAX + LOG
+        text, runs = ci.failures(SLUG, 12, ["test", "lint"])
+        self.assertEqual(runs, ["77"])
+        self.assertEqual(self.calls("run", "view"), [("run", "view", "77", "--log-failed")])
+        self.assertLessEqual(len(text), review.FINDINGS_MAX)
+        self.assertIn("test, lint", text)
+        self.assertTrue(text.endswith(LOG.strip()))
+
     def test_a_clean_review_with_merge_on_opens_a_ready_pr_and_waits_for_its_checks(self):
         state = self.in_checks()
         self.assertEqual((state["phase"], state["pr"]["number"], state["ci_launches"], state["ci"]), ("checks", 12, 0, {"failed": []}))

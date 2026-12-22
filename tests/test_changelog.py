@@ -229,6 +229,7 @@ class Changelog(SyncCase):
 
     def test_sync_does_not_look_up_merged_prs_on_the_sync_path(self):
         head = self.open_sync_pr()
+        self.gh.calls.clear()  # opening a PR reads the last merged one, to say if it was squashed
         self.merge_pr(head)
         lookups = [args for args in self.gh.calls if args[:2] == ("pr", "list") and "merged" in args]
         self.assertEqual(lookups, [])

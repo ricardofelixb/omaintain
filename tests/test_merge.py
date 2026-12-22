@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
-from engine import github, seen, sync
+from engine import config, github, seen, sync
 from test_sync import SyncCase
 
 UTC = datetime.timezone.utc
@@ -49,6 +49,40 @@ class Merge(SyncCase):
     def has_commit(self, tip, sha):
         return subprocess.run(["git", "merge-base", "--is-ancestor", sha, tip], cwd=self.origin).returncode == 0
 
+    def test_a_fork_with_a_check_command_is_only_told_to_turn_local_checks_on(self):
+        head = self.open_sync_pr()
+        config.set_check_command("me/app", "make test")
+        self.gh.runs[head] = []
+        self.gh.workflows = 2
+        self.clock = FAR
+        self.assertEqual(
+            self.run_forks(),
+            ["me/app: sync PR #1: no checks ran, though it has workflows: enable Actions on the fork, "
+             "or turn on local checks with `omaintain set me/app local-checks on`"],
+        )
+
+    def test_the_sync_prs_body_asks_for_a_merge_commit_when_merged_by_hand(self):
+        self.open_sync_pr()
+        self.assertIn("merge commit (never squash or rebase)", self.gh.prs[0]["body"])
+
+    def test_a_squashed_sync_pr_is_a_warning_when_the_next_one_opens(self):
+        self.open_sync_pr()
+        self.assertEqual(self.gh.merge(("pr", "merge", "1", "--squash", "--delete-branch"))[0], 0)
+        self.advance(8)  # the next slot
+        self.assertEqual(
+            self.run_forks(),
+            ["me/app: sync PR #1 was squashed or rebased, which dropped the link to upstream's history: "
+             "merge the next sync PR with a merge commit"],
+        )
+        self.assertEqual([pr["number"] for pr in self.gh.prs], [2])  # the next PR opens all the same
+
+    def test_a_sync_pr_merged_with_a_merge_commit_warns_of_nothing(self):
+        self.open_sync_pr()
+        self.assertEqual(self.gh.merge(("pr", "merge", "1", "--merge", "--delete-branch"))[0], 0)
+        self.commit_to(self.upstream, "b.txt", "2")
+        self.advance(8)
+        self.assertEqual(self.run_forks(), [])
+
     # -- when it merges
 
     def test_a_sync_pr_whose_checks_passed_is_merged_and_its_branch_deleted(self):
@@ -79,6 +113,7 @@ class Merge(SyncCase):
         self.assertIn("me/app: sync PR #1 waits for its checks", self.said)
 
     def test_a_sync_pr_with_a_failed_check_stays_open_and_is_a_warning_naming_it(self):
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI", "completed failure test", "completed cancelled lint"]
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: test, lint"])
@@ -99,7 +134,12 @@ class Merge(SyncCase):
         self.gh.runs[head] = []
         self.gh.workflows = 2  # Actions is off, or none of them runs on pull requests
         self.clock = FAR
-        self.assertEqual(self.run_forks(), ["me/app: sync PR #1: no checks ran, though it has workflows"])
+        self.assertEqual(
+            self.run_forks(),
+            ["me/app: sync PR #1: no checks ran, though it has workflows: enable Actions on the fork, "
+             "or turn on local checks with `omaintain set me/app check-command '<command>'` "
+             "and `omaintain set me/app local-checks on`"],
+        )
         self.assertEqual(self.merges(), [])
 
     def test_a_pr_another_machine_merged_first_is_not_an_error(self):
@@ -189,6 +229,7 @@ class Merge(SyncCase):
         self.assertEqual(self.merges(), [self.merge_call(head)])
 
     def test_a_branch_without_protection_counts_every_check_run(self):
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         head = self.open_sync_pr()  # the protection read answers 404
         self.gh.runs[head] = ["completed success CI", "completed failure test"]
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: test"])
@@ -254,6 +295,7 @@ class Merge(SyncCase):
         self.assertEqual(len(self.merges()), 1)
 
     def test_a_failed_required_commit_status_is_a_warning(self):
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         self.gh.required = ["ci/external"]
         head = self.open_sync_pr()
         self.gh.statuses[head] = ["failure ci/external"]
@@ -273,6 +315,7 @@ class Merge(SyncCase):
         self.assertEqual(len(self.merges()), 1)
 
     def test_the_newest_run_of_a_check_counts_even_when_it_failed(self):
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI", "completed failure CI"]
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: CI"])

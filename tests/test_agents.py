@@ -121,6 +121,17 @@ class Agents(SyncCase):
         self.assertIn(f"- Merge report: `{entry} merge-report`", agents.prompt(facts, "THE INSTRUCTIONS\n").split("THE INSTRUCTIONS")[0])
         self.assertIn("Run in this checkout once the merge is committed", agents.instructions())
 
+    def test_the_ci_prompt_holds_the_failed_checks_their_logs_and_the_fork_ci_rules(self):
+        facts = agents.Facts("me/app", "main", "main", "abc123", [], "sync/upstream", 7, "/state/agents/me-app")
+        text = agents.ci_prompt(facts, ["test", "lint"], "FAIL: test_x\n", "OWN RULES", review=True)
+        for fact in ("me/app", "#7", "/state/agents/me-app", "test, lint", "FAIL: test_x", agents.NO_READY, "OWN RULES"):
+            self.assertIn(fact, text)
+        self.assertIn("Never delete, skip or weaken a test", text)
+        self.assertIn("docs/fork.md", text)
+        self.assertLess(text.index("test, lint"), text.index("# Fix the failing checks"))
+        self.assertLess(text.index("# Fix the failing checks"), text.index("FAIL: test_x"))
+        self.assertNotIn(agents.CI, agents.WHICH)  # the panel edits no copy of it
+
     def test_the_shipped_instructions_are_read(self):
         self.assertIn("## Review findings", agents.instructions())
         self.assertNotIn("BLOCKED:", agents.instructions())  # no exit: the loop runs until the review is clean

@@ -387,6 +387,19 @@ class Run(Remote):
             self.assertEqual(upkeep.load(SLUG)["phase"], "nothing")
         self.assertEqual(folders, [".", "engine", "web", "."])
 
+    def test_the_sweep_of_an_old_done_file_frees_the_agent_slot_its_ended_agent_held(self):
+        self.tend()
+        self.finish(edit=False)
+        done = upkeep.load(SLUG)["run"]["done"]
+        upkeep.advance(SLUG, self.say, clock=lambda: T0)  # nothing to publish: the loop is over
+        old = time.time() - agents.KEPT - 60
+        os.utime(done, (old, old))  # its agent ended long ago; its pid, this process's, still lives
+        self.assertEqual(json.loads(Path(review.active_path()).read_text())["done"], done)
+        upkeep.sweep(T0)
+        self.assertFalse(os.path.exists(done))
+        with review.agent_slot() as free:
+            self.assertTrue(free)
+
     def test_a_removed_last_folder_does_not_break_the_turn(self):
         self.tend()
         self.finish(edit=False)
@@ -851,7 +864,6 @@ class After(Remote):
         self.assertEqual(self.tend(monday, only=SLUG, force=True), [])
         self.assertEqual((self.starts, self.said), ([], [f"upkeep {SLUG}: waiting on PR #12"]))
         self.viewed = (0, '{"state": "MERGED", "headRefOid": "abc"}')
-        agents.remove(review.active_path())  # the first run's agent, whose done file the sweep took, is not one that is going
         self.tend(monday)
         self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["folder"], len(self.starts)), ("implementing", "engine", 1))
 

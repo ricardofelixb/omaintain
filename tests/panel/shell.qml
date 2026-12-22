@@ -50,6 +50,7 @@ ShellRoot {
       const unknownPr = Object.assign({}, unknown, {pr: {number: 7, checks: "unknown"}})
       expect([Model.statusText(unknown), Model.statusText(unknownPr)], ["", "#7 checks unknown"],
         "an unknown count is not zero and does not hide PR checks")
+      expect(Model.prText({number: 7, checks: "missing"}), "#7 checks missing", "checks that didn't run are not none")
       expect(Model.changeAnswer(0, JSON.stringify({ settings: settings }), ""),
         { failed: false, note: "", settings: settings }, "A successful toggle keeps the settings without a save notice")
       const ended = {enabled: true, lastLog: "/state/agents/me-app.reviewer-2.log"}  // its loop is over, the log kept

@@ -161,7 +161,7 @@ class PullRequest(StatusCase):
         self.gh.runs[head] = []
         self.assertEqual(self.fork()["pr"]["checks"], "pending")
         self.clock += datetime.timedelta(hours=1)
-        self.assertEqual(self.fork()["pr"]["checks"], "none")
+        self.assertEqual(self.fork()["pr"]["checks"], "missing")
 
     def test_a_new_head_on_a_fork_that_already_has_a_note_gets_its_grace_period_from_the_first_read(self):
         head = self.open_sync_pr()
@@ -172,7 +172,7 @@ class PullRequest(StatusCase):
         self.gh.runs[head] = []
         self.assertEqual(self.fork()["pr"]["checks"], "pending")
         self.clock += datetime.timedelta(hours=1)
-        self.assertEqual(self.fork()["pr"]["checks"], "none")
+        self.assertEqual(self.fork()["pr"]["checks"], "missing")
         self.assertEqual(notes.read_text(), before)  # the run's note is the run's alone
 
     def test_a_check_running_on_the_first_read_does_not_hide_when_the_head_was_first_seen(self):
@@ -183,7 +183,7 @@ class PullRequest(StatusCase):
         self.assertEqual(self.fork()["pr"]["checks"], "pending")
         self.clock += datetime.timedelta(hours=1)
         self.gh.runs[head] = ["completed success CI"]  # lint never started
-        self.assertEqual(self.fork()["pr"]["checks"], "none")
+        self.assertEqual(self.fork()["pr"]["checks"], "missing")
 
     def test_a_head_a_run_noted_since_keeps_the_runs_time_over_the_reads(self):
         head = self.open_sync_pr()
@@ -193,7 +193,7 @@ class PullRequest(StatusCase):
         self.assertEqual(self.fork()["pr"]["checks"], "pending")  # the read saw it first, now
         pushed = self.clock - datetime.timedelta(days=2)
         seen.note("me/app", head, pushed)  # a run noted it as pushed two days ago
-        self.assertEqual(self.fork()["pr"]["checks"], "none")
+        self.assertEqual(self.fork()["pr"]["checks"], "missing")
 
     def test_a_pr_whose_checks_cannot_be_read_stays_with_its_checks_unknown_and_needs_nothing(self):
         head = self.open_sync_pr()
@@ -234,6 +234,21 @@ class NeedsYou(StatusCase):
             self.fork()["needsYou"], [{"kind": "checks-failed", "text": "sync PR #1 checks failed: lint"}]
         )
         self.assertEqual(answer["needsYouTotal"], 1)
+
+    def test_checks_that_never_ran_need_the_user_apart_from_a_fork_without_workflows(self):
+        head = self.open_sync_pr()
+        self.gh.runs[head] = []
+        self.clock += datetime.timedelta(hours=1)
+        self.assertEqual((self.fork()["pr"]["checks"], self.fork()["needsYou"]), ("none", []))  # no workflows
+        self.gh.workflows = 2  # Actions is off on the fork
+        self.write_report(warnings=["sync PR #1: no checks ran, though it has workflows: enable Actions"])
+        self.assertEqual(self.fork()["pr"]["checks"], "missing")
+        self.assertEqual(
+            self.fork()["needsYou"],
+            [{"kind": "checks-missing", "text": "sync PR #1: its checks didn't run: enable Actions on the fork, "
+              "or turn on local checks with `omaintain set me/app check-command '<command>'` "
+             "and `omaintain set me/app local-checks on`"}],
+        )
 
     def test_the_agents_failure_and_a_missing_agent_are_kinds_of_their_own(self):
         stuck = "upstream sync conflicts in README: the agent didn't resolve them (PR #1)"

@@ -133,6 +133,7 @@ class Settings(SettingsCase):
         self.assertEqual(self.gh.prs, [])
 
     def test_with_merge_off_failed_checks_are_still_a_warning_and_verbose_says_what_was_skipped(self):
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         head = self.open_sync_pr()
         self.main("set", "merge", "off")
         self.gh.runs[head] = ["completed success CI"]

@@ -53,6 +53,7 @@ class FakeGh:
         self.notice = ""  # what gh prints after the URL, as on a gh that has news for its user
         self.calls = []
         self.number = 0
+        self.failed_logs = {}  # the failed log of each Actions run, by run id: `gh pr checks` links them by name
 
     def __call__(self, slug, *args, json_out=False):
         self.calls.append(args)
@@ -85,10 +86,16 @@ class FakeGh:
                     pr["title"] = args[args.index("--title") + 1]
             return 0, ""
         if args[:2] == ("pr", "ready"):
+            undo = "--undo" in args
             for pr in self.prs:
-                if pr["number"] == int(args[2]):
-                    pr["draft"] = False
+                if pr["number"] == int(args[-1]):
+                    pr["draft"] = undo
             return 0, ""
+        if args[:2] == ("pr", "checks"):
+            rows = [{"name": name, "link": f"https://github.com/{slug}/actions/runs/{run}/job/1"} for run, (name, _) in self.failed_logs.items()]
+            return 8, json.dumps(rows)
+        if args[:2] == ("run", "view") and args[2] in self.failed_logs:
+            return 0, self.failed_logs[args[2]][1]
         if args[:2] == ("pr", "close"):
             self.prs[:] = [pr for pr in self.prs if pr["number"] != int(args[2])]
             return 0, ""

@@ -22,7 +22,8 @@ PARALLEL = 6
 STUCK = re.compile(r"^upstream sync conflicts in .*: the agent didn't resolve them")  # see sync.Job.resolve
 NO_AGENT = re.compile(r"^upstream sync conflicts in .*: no agent is installed")
 BY_HAND = re.compile(r"^upstream sync conflicts in .*: resolve them by hand")  # the fork's agent is off
-CHECKS_FAILED = re.compile(r"^sync PR #\d+ checks failed")  # a run's warning the PR's live checks say better
+# a run's warning the PR's live checks say better: they failed, or didn't run
+CHECKS_FAILED = re.compile(r"^sync PR #\d+( checks failed|: no checks ran|: its required checks didn't all run)")
 
 
 def standing(warning: str) -> bool:
@@ -106,7 +107,8 @@ def observe(slug: str, sha: str) -> datetime.datetime:
 
 def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
     """The open sync PR with its head commit and the state of its checks (passed, or ready when passed with the merge
-    setting off, failed, pending, none without any that count, or unknown when GitHub can't say); None when there is none
+    setting off, failed, pending, missing when checks the fork has didn't run, with what turns them on, none
+    without any that count, or unknown when GitHub can't say); None when there is none
     or the list can't be read. An agent's PR, one with a claim among its commits, is judged by the agent's rules."""
     try:
         prs = job.prs()
@@ -126,10 +128,11 @@ def pull_request(job: sync.Job) -> Optional[Dict[str, Any]]:
         state, failed = job.checks(pr.head) if local else job.judge(pr.head, runs, agent)
     except sync.Failed:
         return {"number": pr.number, "url": pr.url, "draft": pr.draft, "head": pr.head, "checks": "unknown", "failed": []}
-    shown = "none" if state == "missing" or (state == "passed" and not runs and not local) else state
+    shown = "none" if state == "passed" and not runs and not local else state  # missing: checks the fork has didn't run
     if shown == "passed" and not job.settings["merge"]:
         shown = "ready"  # passed, and the user's to merge
-    return {"number": pr.number, "url": pr.url, "draft": pr.draft, "head": pr.head, "checks": shown, "failed": failed}
+    found = {"number": pr.number, "url": pr.url, "draft": pr.draft, "head": pr.head, "checks": shown, "failed": failed}
+    return {**found, "fix": sync.missing_fix(job.fork.slug)} if shown == "missing" else found
 
 
 def last_run(report: Dict[str, Any], slug: str) -> Optional[Dict[str, Any]]:
@@ -190,6 +193,8 @@ def needs_you(
     found = []
     if pr and pr["checks"] == "failed":
         found.append({"kind": "checks-failed", "text": f"sync PR #{pr['number']} checks failed: {', '.join(pr['failed'])}"})
+    if pr and pr["checks"] == "missing":
+        found.append({"kind": "checks-missing", "text": f"sync PR #{pr['number']}: its checks didn't run: {pr['fix']}"})
     if loop and loop["phase"] == "needs-you":
         found.append({"kind": "review", "text": review.WARNING + loop["reason"]})
     for warning in last["warnings"] if last else []:
