@@ -419,6 +419,21 @@ def active_path() -> str:
     return agents.named(".runner", ".json")
 
 
+def release_done(done: str) -> None:
+    """Free the agent slot of a run that ended with its done file, before that file is removed: without it the record
+    falls back to the run's pid, which a later process can hold."""
+    with lock(".runner", 5) as mine:
+        if not mine:
+            return
+        try:
+            with open(active_path()) as f:
+                active = json.load(f)
+        except (OSError, ValueError):
+            return
+        if isinstance(active, dict) and active.get("done") == done and finished(active)[0]:
+            agents.remove(active_path())
+
+
 @contextlib.contextmanager
 def agent_slot(owner: Optional[str] = None) -> Iterator[bool]:
     """Serialize the check, launch and registration across runs and review wakes on this machine. An upkeep run whose

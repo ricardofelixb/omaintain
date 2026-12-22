@@ -974,6 +974,8 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
                 state = load(key) or {}
                 for name in mine_in(key):  # the lock just taken too
                     if not (name == "state.json" and (state.get("pr") or {}).get("number") and state.get("phase") != "merged"):
+                        if name.endswith(".done"):
+                            review.release_done(where(name))
                         agents.remove(where(name))
                 with contextlib.suppress(OSError):
                     os.rmdir(os.path.join(upkeep_dir(), key))  # once nothing is left in it
@@ -987,6 +989,8 @@ def sweep(at: Optional[datetime.datetime] = None) -> None:
             for name in names:
                 with contextlib.suppress(OSError):
                     if RUN.fullmatch(name) and os.path.getmtime(where(name)) < old:
+                        if name.endswith(".done"):
+                            review.release_done(where(name))
                         agents.remove(where(name))
 
 
