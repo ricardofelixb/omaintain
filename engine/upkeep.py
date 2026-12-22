@@ -825,32 +825,6 @@ def pr_view(slug: str, number: int) -> Dict[str, str]:
         raise agents.Error(f"gh pr view failed (exit {code}): {error}") from None
 
 
-def failures(slug: str, number: int, names: List[str]) -> Tuple[str, List[str]]:
-    """The tail of the log of each run the failed checks belong to, together at most review.FINDINGS_MAX characters, and
-    the runs' ids. `gh pr checks` exits non-zero while a check fails, its JSON is on stdout all the same; output with no
-    JSON is a failed read. Raises agents.Error."""
-    code, out = github.gh(slug, "pr", "checks", str(number), "--json", "name,link", json_out=True)
-    try:
-        rows = json.JSONDecoder().raw_decode(out[out.index("[") :])[0]
-    except ValueError:
-        raise agents.Error(f"gh pr checks failed (exit {code}): {whole(out)}") from None
-    groups: Dict[str, List[str]] = {}
-    for row in rows if isinstance(rows, list) else []:
-        found = re.search(r"/runs/(\d+)", str(row.get("link") or "")) if isinstance(row, dict) else None
-        if found and row.get("name") in names:
-            groups.setdefault(found.group(1), []).append(str(row["name"]))
-    if not groups:
-        return "(no log: the failed checks are not runs of GitHub Actions)", []
-    each = max(500, review.FINDINGS_MAX // len(groups) - 200)
-    parts = []
-    for run_id, who in groups.items():
-        code, out = github.gh(slug, "run", "view", run_id, "--log-failed", json_out=True)
-        if code:
-            raise agents.Error(f"gh run view {run_id} failed (exit {code}): {whole(out)}")
-        parts.append(f"## {', '.join(who)} (run {run_id})\n\n{github.redact(out).strip()[-each:]}")
-    return "\n\n".join(parts)[-review.FINDINGS_MAX :], list(groups)
-
-
 def read_checks(slug: str, state: Dict[str, Any], at: datetime.datetime) -> Dict[str, Any]:
     """What `settle` needs of a PR waiting for its checks: its state and head, and while it is open the judgment of the
     head's checks, with the failed ones' logs. A read that failed is the `error`."""
@@ -871,7 +845,7 @@ def read_checks(slug: str, state: Dict[str, Any], at: datetime.datetime) -> Dict
         if seen["checks"] == "missing":
             seen["ran"] = "its required checks didn't all run" if ci.required_checks(slug, base) else "no checks ran, though it has workflows"
         elif seen["checks"] == "failed":
-            seen["log"], seen["runs"] = failures(slug, number, seen["failed"])  # type: ignore[arg-type]
+            seen["log"], seen["runs"] = ci.failures(slug, number, seen["failed"])  # type: ignore[arg-type]
     except ci.Failed as error:  # the reason's first words, then gh's whole answer
         seen["error"] = github.redact(f"{first_words(str(error))}: {error.output.strip()}" if error.output else str(error))
     except (agents.Error, ValueError, KeyError) as error:

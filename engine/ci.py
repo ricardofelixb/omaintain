@@ -8,10 +8,11 @@ pushed, then 'missing' when the repo has workflows or requires checks: Actions i
 from __future__ import annotations
 
 import datetime
+import json
 import re
 from typing import Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from engine import github
+from engine import github, review
 
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that passed
 GRACE = 900  # seconds a commit may go without check runs before having none counts as passing
@@ -93,6 +94,31 @@ def relevant(slug: str, sha: str, required: Set[str], agent: bool = False, cla: 
     if required:
         runs = (runs if agent else [run for run in runs if run.name in required]) + statuses(slug, sha, required)
     return runs
+
+
+def failures(slug: str, number: int, names: List[str]) -> Tuple[str, List[str]]:
+    """Redacted log tails and run IDs for failed Actions checks. `gh pr checks` exits non-zero while a check
+    fails, its JSON is on stdout all the same; output with no JSON is a failed read."""
+    code, out = github.gh(slug, "pr", "checks", str(number), "--json", "name,link", json_out=True)
+    try:
+        rows = json.JSONDecoder().raw_decode(out[out.index("[") :])[0]
+    except ValueError:
+        raise Failed(f"gh pr checks failed (exit {code}): {github.redact(out.strip())}") from None
+    groups: Dict[str, List[str]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        found = re.search(r"/runs/(\d+)", str(row.get("link") or "")) if isinstance(row, dict) else None
+        if found and row.get("name") in names:
+            groups.setdefault(found.group(1), []).append(str(row["name"]))
+    if not groups:
+        return "(no log: the failed checks are not runs of GitHub Actions)", []
+    each = max(500, review.FINDINGS_MAX // len(groups) - 200)
+    parts = []
+    for run_id, who in groups.items():
+        code, out = github.gh(slug, "run", "view", run_id, "--log-failed", json_out=True)
+        if code:
+            raise Failed(f"gh run view {run_id} failed (exit {code}): {github.redact(out.strip())}")
+        parts.append(f"## {', '.join(who)} (run {run_id})\n\n{github.redact(out).strip()[-each:]}")
+    return "\n\n".join(parts)[-review.FINDINGS_MAX :], list(groups)
 
 
 def workflows(slug: str) -> int:
