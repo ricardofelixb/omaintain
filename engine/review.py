@@ -492,6 +492,14 @@ def resolved(slug: str, since: float = 0) -> bool:
     return finished(run_) == (True, 0) and (ended(run_) or 0) >= since
 
 
+def failed(slug: str, since: float = 0) -> Optional[int]:
+    """The exit code of the fork's last resolver without a loop on this machine, when it failed at `since` or later;
+    None while it runs, when it ended well or with no code, or when it was of an earlier claim."""
+    run_ = {"done": agents.named(slug, ".done")}
+    done, code = finished(run_)
+    return code if done and code and (ended(run_) or 0) >= since else None
+
+
 def over(slug: str, state: Dict[str, Any]) -> None:
     """The loop is dropped, with what its agents left; under an agent that still runs the sweep removes that, once
     it exited. The caller holds the fork's lock."""

@@ -246,7 +246,8 @@ class NeedsYou(StatusCase):
         self.assertEqual(
             self.fork()["needsYou"],
             [{"kind": "checks-missing", "text": "sync PR #1: its checks didn't run: enable Actions on the fork, "
-              "or turn on local checks with `omaintain set me/app local-checks on`"}],
+              "or turn on local checks with `omaintain set me/app check-command '<command>'` "
+             "and `omaintain set me/app local-checks on`"}],
         )
 
     def test_the_agents_failure_and_a_missing_agent_are_kinds_of_their_own(self):

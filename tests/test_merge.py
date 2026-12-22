@@ -49,6 +49,18 @@ class Merge(SyncCase):
     def has_commit(self, tip, sha):
         return subprocess.run(["git", "merge-base", "--is-ancestor", sha, tip], cwd=self.origin).returncode == 0
 
+    def test_a_fork_with_a_check_command_is_only_told_to_turn_local_checks_on(self):
+        head = self.open_sync_pr()
+        config.set_check_command("me/app", "make test")
+        self.gh.runs[head] = []
+        self.gh.workflows = 2
+        self.clock = FAR
+        self.assertEqual(
+            self.run_forks(),
+            ["me/app: sync PR #1: no checks ran, though it has workflows: enable Actions on the fork, "
+             "or turn on local checks with `omaintain set me/app local-checks on`"],
+        )
+
     def test_the_sync_prs_body_asks_for_a_merge_commit_when_merged_by_hand(self):
         self.open_sync_pr()
         self.assertIn("merge commit (never squash or rebase)", self.gh.prs[0]["body"])
@@ -125,7 +137,8 @@ class Merge(SyncCase):
         self.assertEqual(
             self.run_forks(),
             ["me/app: sync PR #1: no checks ran, though it has workflows: enable Actions on the fork, "
-             "or turn on local checks with `omaintain set me/app local-checks on`"],
+             "or turn on local checks with `omaintain set me/app check-command '<command>'` "
+             "and `omaintain set me/app local-checks on`"],
         )
         self.assertEqual(self.merges(), [])
 

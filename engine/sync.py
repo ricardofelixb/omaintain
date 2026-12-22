@@ -83,8 +83,12 @@ def now() -> datetime.datetime:
 
 
 def missing_fix(slug: str) -> str:
-    """What turns a fork's checks on, when none ran on its sync PR though it has workflows."""
-    return f"enable Actions on the fork, or turn on local checks with `omaintain set {slug} local-checks on`"
+    """What turns a fork's checks on, when none ran on its sync PR though it has workflows: local checks need their
+    command first, when the fork has none."""
+    turn_on = f"`omaintain set {slug} local-checks on`"
+    if not config.fork_options(slug)["checkCommand"]:
+        turn_on = f"`omaintain set {slug} check-command '<command>'` and {turn_on}"
+    return f"enable Actions on the fork, or turn on local checks with {turn_on}"
 
 
 class Job:
@@ -668,7 +672,7 @@ class Job:
                 continue
             if agent:
                 self.track(pr.number, pr.head, since, False)
-                if self.young(pr.head, since):
+                if self.young(pr.head, since) and not self.ci_agent_failed(pr, since):
                     self.log(f"sync PR #{pr.number} waits for its agent")
                     continue
             if pr.draft:
@@ -676,6 +680,15 @@ class Job:
                 continue  # the checks a draft skips start now: they are read on a later run
             self.settle(pr, *self.checks(pr.head, agent))
         self.merged = not unknown
+
+    def ci_agent_failed(self, pr: PR, since: int) -> bool:
+        """Whether the agent of the PR's newest claim, one that fixes its checks, failed on this machine: said at once,
+        and its PR's checks are read, whatever it pushed before."""
+        code = review.failed(self.fork.slug, since)
+        if code is None or self.claimed_since(pr.head, kinds=(CLAIM_CI,)) != since:
+            return False
+        self.warn(f"sync PR #{pr.number}: the agent fixing its checks failed (exit {code})")
+        return True
 
     def young(self, sha: str, since: int) -> bool:
         """Whether the agent of the claim made at `since` can still be working on the PR at sha: not once this machine's
@@ -781,7 +794,10 @@ class Job:
         claim = self.must("commit-tree", f"{pr.head}^{{tree}}", "-p", pr.head, "-m", f"{CLAIM_CI}{pr.head}", "-m", host)
         code, out = self.git("push", "-q", "origin", f"{claim}:refs/heads/{BRANCH}")  # never forced: a moved head wins
         if code:
-            return self.log(f"sync PR #{pr.number} moved on while its checks were read; the next run reads the new ones")
+            self.git("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
+            if self.rev(f"origin/{BRANCH}") != pr.head:
+                return self.log(f"sync PR #{pr.number} moved on while its checks were read; the next run reads the new ones")
+            return self.warn(f"{shown}: push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}")
         self.note(claim, now())
         self.log(f"claimed {BRANCH} for an agent: {shown}")
         review.end(slug)  # the loop of an earlier claim is over: its clean review was of another head

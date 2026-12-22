@@ -108,6 +108,26 @@ class CiFix(CiCase):
         self.assertEqual(self.run_forks(), [f"{FAILED}: the agent didn't fix them"])
         self.assertEqual((len(self.spawned), self.tip("sync/upstream")), (1, claim))
 
+    def test_an_agent_that_failed_is_a_warning_at_once_and_its_pushed_fix_is_checked(self):
+        self.failing_pr()
+        self.run_forks()
+        self.clock = datetime.datetime.now(UTC)  # well within the claim's wait
+        fixed = self.agent_pushes()
+        Path(agents.named("me/app", ".done")).write_text("1\n")  # then it failed
+        self.gh.runs[fixed] = ["completed success lint", "completed success test"]
+        self.assertEqual(self.run_forks(), ["me/app: sync PR #1: the agent fixing its checks failed (exit 1)"])
+        self.assertEqual([c for c in self.gh.calls if c[:2] == ("pr", "merge")][-1][-1], fixed)
+
+    def test_a_push_of_the_claim_that_fails_is_a_warning_not_a_moved_head(self):
+        head = self.failing_pr()
+        hook = self.origin / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\necho denied >&2\nexit 1\n")
+        hook.chmod(0o755)
+        warned = self.run_forks()
+        self.assertEqual(len(warned), 1, warned)
+        self.assertIn("push of the claim on sync/upstream failed", warned[0])
+        self.assertEqual((self.spawned, self.tip("sync/upstream")), ([], head))
+
     def test_after_three_agents_the_failing_checks_are_the_users(self):
         self.failing_pr()
         for attempt in range(sync.CI_TRIES):
