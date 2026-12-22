@@ -154,7 +154,7 @@ class Prompts(unittest.TestCase):
             self.assertIn(rule, told)
         self.assertNotIn("gh pr", told)
         self.assertIn("not run:", told)  # a check it could not run is said, not a finding the fixer can't fix
-        for name in ("upkeep.md", "upkeep-review.md", "upkeep-ci.md", "review.md", "fork-conflicts.md"):
+        for name in ("upkeep.md", "upkeep-review.md", "upkeep-ci.md", "review.md", "fork-conflicts.md", "fork-ci.md"):
             self.assertIn("dependencies from its lockfile", (ROOT / "prompts" / name).read_text(), name)  # installing them is no reach outside
 
     def test_the_agent_prompt_holds_the_rule_for_review_findings(self):

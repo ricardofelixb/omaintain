@@ -677,9 +677,12 @@ def command(preset: Preset, prompt_path: str, facts: Optional[Facts] = None, ext
 # Whose instructions: False the conflict agent's, True the fork reviewer's, UPKEEP upkeep's agent's, UPKEEP_REVIEW
 # upkeep's reviewer's.
 UPKEEP, UPKEEP_REVIEW = "upkeep", "upkeep-review"
+CI = "fork-ci"  # the agent that fixes a sync PR's failing checks: not in WHICH, the panel edits no copy of it
 Which = Union[bool, str]
 WHICH: Tuple[Which, ...] = (False, True, UPKEEP, UPKEEP_REVIEW)
-FILES: Dict[Which, str] = {False: "fork-conflicts.md", True: "review.md", UPKEEP: "upkeep.md", UPKEEP_REVIEW: "upkeep-review.md"}
+FILES: Dict[Which, str] = {
+    False: "fork-conflicts.md", True: "review.md", UPKEEP: "upkeep.md", UPKEEP_REVIEW: "upkeep-review.md", CI: "fork-ci.md",
+}
 
 
 def instructions_name(review: Which = False) -> str:
@@ -807,6 +810,26 @@ def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False)
     if review:
         lines.append(f"- {NO_READY}")
     told = "\n".join(lines) + "\n\n" + text
+    if conventions:
+        told = f"{told.rstrip()}\n\n# Fork conventions\n\n{UNATTENDED}\n\n{conventions}"
+    return told
+
+
+def ci_prompt(facts: Facts, failed: List[str], logs: str, conventions: str = "", review: bool = False) -> str:
+    """What the agent that fixes a sync PR's failing checks is told: the facts of the PR and its failed checks, the
+    tail of their logs, then the instructions, then the fork conventions when the user turned them on."""
+    pr = f"PR #{facts.pr}" if facts.pr else "the PR open from it"
+    lines = [
+        "# The failing checks",
+        "",
+        f"- Fork: {facts.slug}, default branch `{facts.base}`; upstream's `upstream/{facts.theirs}` is merged in.",
+        f"- Branch: `{facts.branch}`, at a claim commit on top of the head whose checks failed; {pr}.",
+        f"- Checkout: {facts.checkout} (remotes `origin`, the fork, and `upstream`).",
+        f"- Failed checks: {', '.join(map(printable, failed))}.",
+    ]
+    if review:
+        lines.append(f"- {NO_READY}")
+    told = "\n".join(lines) + f"\n\n{instructions(CI)}".rstrip() + f"\n\n# Their logs\n\n{logs.strip() or '(none)'}\n"
     if conventions:
         told = f"{told.rstrip()}\n\n# Fork conventions\n\n{UNATTENDED}\n\n{conventions}"
     return told
