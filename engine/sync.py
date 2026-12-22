@@ -82,6 +82,11 @@ def now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def missing_fix(slug: str) -> str:
+    """What turns a fork's checks on, when none ran on its sync PR though it has workflows."""
+    return f"enable Actions on the fork, or turn on local checks with `omaintain set {slug} local-checks on`"
+
+
 class Job:
     """One fork, tended in a throwaway repo."""
 
@@ -615,12 +620,14 @@ class Job:
     def open_pr(self, news: int, draft: bool = False) -> None:
         if self.prs():
             return  # another machine opened it first
+        self.squashed()
         if self.dry:
             return self.log(f'would open PR "{TITLE}" into {self.base}')
         body = (
             f"Merges the {news} new commits of upstream's {self.theirs} into {self.base}. "
             "omaintain merges this PR once its checks pass."
         )
+        body += " If you merge it by hand, use a merge commit (never squash or rebase): it keeps upstream's history linked."
         if draft:
             body += " They conflict with the fork's own changes: an agent resolves them and pushes its merge onto this branch."
         args = ["--head", BRANCH, "--base", self.base, "--title", TITLE, "--body", body] + (["--draft"] if draft else [])
@@ -698,8 +705,10 @@ class Job:
         if state == "failed":
             self.fix_checks(pr, failed)
         elif state == "missing":
-            ran = "its required checks didn't all run" if self.required() else "no checks ran, though it has workflows"
-            self.warn(f"sync PR #{number}: {ran}")
+            if self.required():
+                self.warn(f"sync PR #{number}: its required checks didn't all run")
+            else:  # Actions is off on the fork, as GitHub leaves it on a new one, or no workflow runs on PRs
+                self.warn(f"sync PR #{number}: no checks ran, though it has workflows: {missing_fix(self.fork.slug)}")
         elif state == "pending":
             self.waiting = number
             self.log(f"sync PR #{number} waits for its checks")
@@ -790,20 +799,41 @@ class Job:
         except ci.Failed as error:
             return f"(no log: {error})"
 
+    def last_merged(self) -> Optional[Dict[str, Any]]:
+        """The sync PR merged last, as GitHub lists it; None when there is none or the list can't be read."""
+        fields = "number,headRefOid,isCrossRepository,url,mergedAt,mergeCommit"
+        code, out = github.gh(
+            self.fork.slug, "pr", "list", "--state", "merged", "--base", self.base, "--head", BRANCH, "--json", fields,
+            json_out=True,
+        )
+        if code:
+            return None
+        prs = [pr for pr in json.loads(out) if not pr["isCrossRepository"]]
+        return max(prs, key=lambda pr: (pr["mergedAt"], pr["number"])) if prs else None
+
+    def squashed(self) -> None:
+        """Warn when the sync PR merged last was squashed or rebased: its merge commit has one parent, so upstream's
+        commits it brought in aren't in the fork's history, and every sync after it merges them over again."""
+        try:
+            found = self.last_merged()
+            merged = found["mergeCommit"]["oid"] if found else ""
+            if not merged or not SHA.fullmatch(merged) or not self.rev(merged):
+                return
+            if len(self.must("show", "-s", "--format=%P", merged).split()) == 1:
+                self.warn(
+                    f"sync PR #{found['number']} was squashed or rebased, which dropped the link to upstream's history: "
+                    "merge the next sync PR with a merge commit"
+                )
+        except (Failed, ValueError, KeyError, TypeError, AttributeError) as error:
+            self.log(f"couldn't read the last merged sync PR: {error}")
+
     def merged_changelog(self) -> None:
         """In the detached worker, catch a merge done by the owner or another runner."""
         slug = self.fork.slug
-        fields = "number,headRefOid,isCrossRepository,url,mergedAt,mergeCommit"
-        code, out = github.gh(
-            slug, "pr", "list", "--state", "merged", "--base", self.base, "--head", BRANCH, "--json", fields, json_out=True
-        )
-        if code:
-            return
         try:
-            prs = [pr for pr in json.loads(out) if not pr["isCrossRepository"]]
-            if not prs:
+            found = self.last_merged()
+            if not found:
                 return
-            found = max(prs, key=lambda pr: (pr["mergedAt"], pr["number"]))
             number, head, when = int(found["number"]), found["headRefOid"], found["mergedAt"]
             if not changelog.newer(slug, number, when):
                 return

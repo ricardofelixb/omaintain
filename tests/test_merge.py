@@ -49,6 +49,28 @@ class Merge(SyncCase):
     def has_commit(self, tip, sha):
         return subprocess.run(["git", "merge-base", "--is-ancestor", sha, tip], cwd=self.origin).returncode == 0
 
+    def test_the_sync_prs_body_asks_for_a_merge_commit_when_merged_by_hand(self):
+        self.open_sync_pr()
+        self.assertIn("merge commit (never squash or rebase)", self.gh.prs[0]["body"])
+
+    def test_a_squashed_sync_pr_is_a_warning_when_the_next_one_opens(self):
+        self.open_sync_pr()
+        self.assertEqual(self.gh.merge(("pr", "merge", "1", "--squash", "--delete-branch"))[0], 0)
+        self.advance(8)  # the next slot
+        self.assertEqual(
+            self.run_forks(),
+            ["me/app: sync PR #1 was squashed or rebased, which dropped the link to upstream's history: "
+             "merge the next sync PR with a merge commit"],
+        )
+        self.assertEqual([pr["number"] for pr in self.gh.prs], [2])  # the next PR opens all the same
+
+    def test_a_sync_pr_merged_with_a_merge_commit_warns_of_nothing(self):
+        self.open_sync_pr()
+        self.assertEqual(self.gh.merge(("pr", "merge", "1", "--merge", "--delete-branch"))[0], 0)
+        self.commit_to(self.upstream, "b.txt", "2")
+        self.advance(8)
+        self.assertEqual(self.run_forks(), [])
+
     # -- when it merges
 
     def test_a_sync_pr_whose_checks_passed_is_merged_and_its_branch_deleted(self):
@@ -100,7 +122,11 @@ class Merge(SyncCase):
         self.gh.runs[head] = []
         self.gh.workflows = 2  # Actions is off, or none of them runs on pull requests
         self.clock = FAR
-        self.assertEqual(self.run_forks(), ["me/app: sync PR #1: no checks ran, though it has workflows"])
+        self.assertEqual(
+            self.run_forks(),
+            ["me/app: sync PR #1: no checks ran, though it has workflows: enable Actions on the fork, "
+             "or turn on local checks with `omaintain set me/app local-checks on`"],
+        )
         self.assertEqual(self.merges(), [])
 
     def test_a_pr_another_machine_merged_first_is_not_an_error(self):

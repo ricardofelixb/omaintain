@@ -139,7 +139,7 @@ function behindText(fork) {
 // "#4 checks failing", or what is missing.
 function prText(pr) {
   if (!pr) return "no open sync PR"
-  var checks = { passed: "passing", ready: "ready to merge", failed: "failing", pending: "running", none: "none", unknown: "unknown" }
+  var checks = { passed: "passing", ready: "ready to merge", failed: "failing", pending: "running", missing: "missing", none: "none", unknown: "unknown" }
   return "#" + pr.number + " checks " + (checks[pr.checks] || "unknown")
 }
 
