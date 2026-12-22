@@ -785,7 +785,8 @@ class Job:
         slug = self.fork.slug
         logs = self.failed_logs(pr, failed)
         reviewed = config.review()["enabled"]
-        if reviewed and not pr.draft:
+        drafted = reviewed and not pr.draft
+        if drafted:
             code, out = github.gh(slug, "pr", "ready", "--undo", str(pr.number))
             if code:
                 return self.warn(f"{shown}: the PR didn't go back to draft for its review (exit {code}): {github.last(out)}")
@@ -797,7 +798,12 @@ class Job:
             self.git("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
             if self.rev(f"origin/{BRANCH}") != pr.head:
                 return self.log(f"sync PR #{pr.number} moved on while its checks were read; the next run reads the new ones")
-            return self.warn(f"{shown}: push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}")
+            self.warn(f"{shown}: push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}")
+            if drafted:  # nothing claimed it: it stays as the user left it, ready, not waiting on a review
+                code, out = github.gh(slug, "pr", "ready", str(pr.number))
+                if code:
+                    self.warn(f"sync PR #{pr.number} stayed a draft (exit {code}): {github.last(out)}")
+            return
         self.note(claim, now())
         self.log(f"claimed {BRANCH} for an agent: {shown}")
         review.end(slug)  # the loop of an earlier claim is over: its clean review was of another head

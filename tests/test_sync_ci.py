@@ -216,6 +216,17 @@ class Reviewed(CiCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def test_a_failed_push_of_the_claim_puts_the_pr_back_to_ready(self):
+        head = self.failing_pr()
+        hook = self.origin / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        warned = self.run_forks()
+        self.assertEqual(len(warned), 1, warned)
+        self.assertIn("push of the claim on sync/upstream failed", warned[0])
+        self.assertIn(("pr", "ready", "--undo", "1"), self.gh.calls)
+        self.assertEqual((self.gh.prs[0]["draft"], self.tip("sync/upstream"), self.spawned), (False, head, []))
+
     def test_the_ci_claim_drafts_the_pr_and_starts_a_review_loop_of_its_own(self):
         head = self.failing_pr()
         self.comments.append(review.mark("clean", head, head))  # an earlier claim's clean review of this head
