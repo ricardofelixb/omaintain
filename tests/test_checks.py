@@ -41,6 +41,7 @@ class ChecksCase(SettingsCase):
             self.addCleanup(patch.stop)
         self.addCleanup(self.finish)
         config.set_fork("me/app", "localChecks", True)
+        config.set_setting("agent", False)  # real children run here: no agent takes a failing check
         config.set_check_command("me/app", "test -f README")
         self.gh.workflows, self.gh.default_runs = 1, []  # Actions is off: GitHub never runs a check
         self.gate = self.base / "gate"

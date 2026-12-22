@@ -46,7 +46,8 @@ TITLE = "chore(sync): merge upstream"  # the type(scope): summary form a fork's 
 SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 OFF = {"disabled_fork", "disabled_inactivity"}  # a workflow's states when GitHub turned it off
-CLAIM = "Claim: an agent resolves the conflicts with upstream "  # the subject of the commit that hands a conflict to an agent
+CLAIM, CLAIM_CI = review.CLAIMS  # the subjects of the commits that hand a conflict, or failing checks, to an agent
+CI_TRIES = 3  # agents a sync PR's failing checks get before they are the user's
 CLAIM_WAIT = review.CLAIM_WAIT  # seconds an agent has to push its merge onto its claim
 HOST = "omaintain on "  # the claim body's first line, then the claimer's host name
 REVIEW_ON = "review: on"  # the claim body's line that says only the claimer's review loop readies the PR
@@ -373,7 +374,7 @@ class Job:
         out = self.git("log", "--format=%H%x00%B%x1e", f"origin/{self.base}..{sha}")[1]
         for entry in out.split("\x1e"):
             commit, _, body = entry.strip().partition("\x00")
-            if not body.startswith(CLAIM):
+            if not body.startswith(review.CLAIMS):
                 continue
             if REVIEW_ON not in body.splitlines():
                 return None
@@ -420,28 +421,29 @@ class Job:
             self.warn(review.WARNING + review.words(state))
         return "retry" in state  # a usage limit's stop starts again on its own claim and PR past the reset
 
-    def claimed(self, sha: str) -> Optional[Tuple[str, int]]:
-        """(upstream commit, time) of the claim commit sha is, None when it is none."""
+    def claimed(self, sha: str, kind: str = CLAIM) -> Optional[Tuple[str, int]]:
+        """(what it claims, time) of the claim commit of that kind sha is, None when it is none: a conflict claim's
+        upstream commit, a CI claim's head whose checks failed."""
         if not sha:
             return None
         when, _, subject = self.git("show", "-s", "--format=%ct %s", sha)[1].partition(" ")
-        if not subject.startswith(CLAIM) or not when.isdigit():
+        if not subject.startswith(kind) or not when.isdigit():
             return None
-        return subject[len(CLAIM) :].strip(), int(when)
+        return subject[len(kind) :].strip(), int(when)
 
-    def claimed_since(self, sha: str, base: str = "") -> Optional[int]:
-        """When the newest claim commit among the PR's own commits was made, None when the PR carries none: that is
-        an agent's PR."""
+    def claimed_since(self, sha: str, base: str = "", kinds: Tuple[str, ...] = review.CLAIMS) -> Optional[int]:
+        """When the newest claim commit (of those kinds) among the PR's own commits was made, None when the PR carries
+        none: that is an agent's PR."""
         base = base or f"origin/{self.base}"
         out = self.must("log", "--format=%ct %s", f"{base}..{sha}")
-        times = [int(when) for when, _, subject in (line.partition(" ") for line in out.splitlines()) if subject.startswith(CLAIM) and when.isdigit()]
+        times = [int(when) for when, _, subject in (line.partition(" ") for line in out.splitlines()) if subject.startswith(kinds) and when.isdigit()]
         return max(times) if times else None
 
     def carries_claim(self, sha: str) -> Optional[bool]:
         """Whether the PR at sha has a claim among its commits, as GitHub has them (every page of the comparison): an
         agent's PR. For a read that has no clone. None when GitHub can't say."""
         slug = self.fork.slug
-        jq = f'[.commits[].commit.message | select(startswith("{CLAIM}"))] | length'  # a count per page
+        jq = f'[.commits[].commit.message | select(startswith("{CLAIM}") or startswith("{CLAIM_CI}"))] | length'  # per page
         code, out = github.gh(slug, "api", "--paginate", f"repos/{slug}/compare/{self.base}...{sha}", "--jq", jq, json_out=True)
         counts = out.split()
         if code or not counts or not all(count.isdigit() for count in counts):
@@ -462,11 +464,13 @@ class Job:
         self.agent = {"pr": number, "head": head, "since": when, "log": log if os.path.exists(log) else "", "claim": claim}
 
     def start_agent(
-        self, preset: agents.Preset, claim: str, theirs: str, files: List[str], lacks_base: bool, reviewed: bool = False
+        self, preset: agents.Preset, claim: str, theirs: str, files: List[str], lacks_base: bool, reviewed: bool = False,
+        fixing: Optional[Tuple[List[str], str]] = None,
     ) -> None:
         """The agent, in a checkout of its own, with the facts and the instructions as its prompt. lacks_base:
         the claim is on top of an older sync PR that lacks the fork's newest commits, which the agent merges too.
-        reviewed: its review loop begins, and its exit wakes the loop."""
+        reviewed: its review loop begins, and its exit wakes the loop. fixing: the failed checks and their logs, for
+        the agent that fixes them instead of conflicts."""
         slug = self.fork.slug
         listed = self.prs()
         number = listed[0].number if listed else None
@@ -474,20 +478,28 @@ class Job:
         loop: Optional[Dict[str, Any]] = None
         if reviewed:
             known = {"base": self.base, "theirs": self.theirs, "sha": theirs, "files": files, "parent": self.fork.parent, "pr": number, "identity": self.identity}
+            if fixing:
+                known["checks"] = fixing[0]
             loop, _ = review.step(review.begin(claim, known), {"done": False}, now().timestamp())
             log = review.run_files(slug, "resolver", 1)[0]
         with review.lock(slug, review.WAKE_WAIT if reviewed else 0):  # its exit wake reads the loop once saved
             try:
                 try:
+                    if fixing:
+                        raise OSError("not a conflict")  # the conflict agent's changelog stays as it wrote it
                     path = agents.changelog_path(slug, number)
                     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
                     agents.write_private(path, "")
                 except OSError as error:
-                    self.log(f"couldn't prepare the conflict changelog: {error}")
+                    if not fixing:
+                        self.log(f"couldn't prepare the conflict changelog: {error}")
                 where = agents.checkout(slug, self.fork.parent, self.theirs, BRANCH, claim, self.identity)
                 facts = agents.Facts(slug, self.base, self.theirs, theirs, files, BRANCH, number, where, lacks_base, self.fork.parent)
                 agents.private(prompt_path)
-                told = agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed)
+                if fixing:
+                    told = agents.ci_prompt(facts, *fixing, agents.conventions(), review=reviewed)
+                else:
+                    told = agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed)
                 with open(prompt_path, "w") as f:
                     f.write(review.resolver_prompt(slug, told, loop) if loop is not None else told)
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
@@ -509,7 +521,7 @@ class Job:
             if loop is not None:
                 self.save_loop(loop)
         self.track(number, claim, int(now().timestamp()), True, loop)
-        self.log(f"started {agents.label(preset)} on the conflicts, writing to {log}")
+        self.log(f"started {agents.label(preset)} on the {'failing checks' if fixing else 'conflicts'}, writing to {log}")
 
     def save_loop(self, loop: Dict[str, Any]) -> None:
         try:
@@ -684,7 +696,7 @@ class Job:
         """Merge the PR whose checks passed, but only at the head they passed at; say why the others wait."""
         number = pr.number
         if state == "failed":
-            self.warn(f"sync PR #{number} checks failed: {', '.join(failed)}")
+            self.fix_checks(pr, failed)
         elif state == "missing":
             ran = "its required checks didn't all run" if self.required() else "no checks ran, though it has workflows"
             self.warn(f"sync PR #{number}: {ran}")
@@ -713,6 +725,70 @@ class Job:
                 self.log(f"sync PR #{number} moved on while its checks were read; the next run reads the new ones")
             elif still:
                 raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
+
+    def fix_checks(self, pr: PR, failed: List[str]) -> None:
+        """The sync PR's checks failed: an agent fixes them, on a claim commit of its own on top of the PR's head. One
+        agent per head, CI_TRIES per PR: past that, and with the agent off, they are the user's."""
+        shown = f"sync PR #{pr.number} checks failed: {', '.join(failed)}"
+        if not self.settings["agent"]:
+            return self.warn(shown)
+        tried = self.ci_claims(pr.head)
+        if self.claimed(pr.head, CLAIM_CI) or pr.head in tried:  # its agent pushed nothing that passes
+            return self.warn(f"{shown}: the agent didn't fix them")
+        if len(tried) >= CI_TRIES:
+            return self.warn(f"{shown}: {len(tried)} agents didn't fix them")
+        try:
+            preset = agents.chosen()
+        except agents.Error as error:
+            return self.warn(f"{shown}: {error}")
+        if not preset:
+            return self.warn(f"{shown}: no agent is installed to fix them")
+        if self.dry:
+            return self.log(f"{shown}: would claim {BRANCH} and start an agent")
+        with review.agent_slot() as free:
+            if not free:
+                self.agent = {"waiting": True, "force": self.force}
+                return self.warn(f"{shown}: an agent fixes them once the running one ends")
+            self.claim_checks(preset, pr, failed, shown)
+
+    def ci_claims(self, sha: str) -> List[str]:
+        """The heads the CI claims among the PR's own commits at sha were made on: each one an agent's try."""
+        out = self.must("log", "--format=%s", f"origin/{self.base}..{sha}")
+        return [subject[len(CLAIM_CI) :].strip() for subject in out.splitlines() if subject.startswith(CLAIM_CI)]
+
+    def claim_checks(self, preset: agents.Preset, pr: PR, failed: List[str], shown: str) -> None:
+        """Hand the failing checks to an agent: their logs, a claim commit on the PR's head, and the agent on it; under
+        review the PR goes back to draft, and a new loop reviews the fix (a fresh claim, so no earlier clean review
+        counts)."""
+        slug = self.fork.slug
+        logs = self.failed_logs(pr, failed)
+        reviewed = config.review()["enabled"]
+        if reviewed and not pr.draft:
+            code, out = github.gh(slug, "pr", "ready", "--undo", str(pr.number))
+            if code:
+                return self.warn(f"{shown}: the PR didn't go back to draft for its review (exit {code}): {github.last(out)}")
+            self.log(f"put sync PR #{pr.number} back to draft: an agent fixes its checks, then a review")
+        host = f"omaintain on {socket.gethostname()}" + (f"\n{REVIEW_ON}" if reviewed else "")
+        claim = self.must("commit-tree", f"{pr.head}^{{tree}}", "-p", pr.head, "-m", f"{CLAIM_CI}{pr.head}", "-m", host)
+        code, out = self.git("push", "-q", "origin", f"{claim}:refs/heads/{BRANCH}")  # never forced: a moved head wins
+        if code:
+            return self.log(f"sync PR #{pr.number} moved on while its checks were read; the next run reads the new ones")
+        self.note(claim, now())
+        self.log(f"claimed {BRANCH} for an agent: {shown}")
+        review.end(slug)  # the loop of an earlier claim is over: its clean review was of another head
+        theirs = self.rev(f"upstream/{self.theirs}")
+        self.start_agent(preset, claim, theirs, [], False, reviewed, fixing=(failed, logs))
+
+    def failed_logs(self, pr: PR, failed: List[str]) -> str:
+        """The tail of the failed checks' logs: the local check's, else those of their GitHub Actions runs."""
+        slug = self.fork.slug
+        if self.settings["localChecks"]:
+            path = checks.record(slug, pr.head).get("log") or checks.named(slug, pr.head, ".log")
+            return review.tail(path, review.FINDINGS_MAX) or "(no log: the local check wrote none)"
+        try:
+            return ci.failures(slug, pr.number, failed)[0]
+        except ci.Failed as error:
+            return f"(no log: {error})"
 
     def merged_changelog(self) -> None:
         """In the detached worker, catch a merge done by the owner or another runner."""
@@ -748,7 +824,7 @@ class Job:
             base = base or f"origin/{self.base}"
             upstream = f"upstream/{self.theirs}" if self.theirs else ""
             revisions, messages = changelog.commits(self.git, base, pr.head, upstream)
-            agent_pr = self.claimed_since(pr.head, base) is not None
+            agent_pr = self.claimed_since(pr.head, base, (CLAIM,)) is not None  # a conflict agent wrote its changelog
             self.log(changelog.landed(self.fork.slug, self.fork.parent, pr.number, pr.url, messages, agent_pr, spawn,
                                       merged_at=merged_at or now().isoformat(), revisions=revisions))
         except Exception as error:  # noqa: BLE001 - whatever goes wrong, the merge stands

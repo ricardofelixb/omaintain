@@ -17,6 +17,9 @@ from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional
 from engine import agents, config, github
 
 BRANCH = "sync/upstream"
+# the subjects of the commits that hand the branch to an agent: for upstream's conflicts, and for the failing checks of
+# its PR (sync.CLAIM and sync.CLAIM_CI, which imports this module)
+CLAIMS = ("Claim: an agent resolves the conflicts with upstream ", "Claim: an agent fixes failing checks on ")
 CLAIM_WAIT = 6 * 3600  # seconds a run has before it needs the user; sync.CLAIM_WAIT, which imports this module
 WAKE_WAIT = 600  # seconds an exit wake waits for the step that holds the loop's lock
 FINDINGS_MAX = 8000  # characters of findings kept
@@ -309,7 +312,8 @@ def reviewer_prompt(slug: str, state: Dict[str, Any], base_sha: str, verdict_pat
         f"- Fork: {slug}, default branch `{facts['base']}` at {base_sha}.",
         f"- Upstream: {facts.get('parent') or 'upstream'}, `upstream/{facts['theirs']}` at {facts['sha']}.",
         f"- Merge under review: {state['reviewed']}, on `{BRANCH}`.",
-        f"- Files that conflicted: {shown}.",
+        f"- Checks that failed, which the other agent fixed: {', '.join(facts['checks'])}." if facts.get("checks")
+        else f"- Files that conflicted: {shown}.",
         f"- Review round {state['round']}.",
         f"- Verdict file: {verdict_path}",
         agents.MERGE_REPORT,
@@ -685,6 +689,9 @@ def look(slug: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             git(clone, "fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
             if git(clone, "merge-base", "--is-ancestor", state["claim"], head)[0] == 1:
                 return None
+            later = git(clone, "log", "--format=%s", f"{state['claim']}..{head}")[1].splitlines()
+            if any(subject.startswith(CLAIMS) for subject in later):
+                return None  # a newer claim took the branch on: its own loop, or its own rules, decide now
     verdict_text = read_verdict(agents.named(slug, ".verdict.md")) if state["phase"] == "reviewing" and done else None
     reply = read(reply_file(slug)) if state["phase"] == "resolving" and done else None
     audit = read(audit_file(slug)) if state["phase"] == "resolving" and done else None

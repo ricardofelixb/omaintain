@@ -485,11 +485,13 @@ class Claim(ClaimCase):
 
     def test_an_agents_pr_with_a_failed_check_that_is_not_required_is_a_warning(self):
         self.checked(["completed success CI", "completed failure e2e"], required=["CI"])
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: e2e"])
         self.assertEqual(self.merges(), [])
 
     def test_status_judges_an_agents_pr_by_the_agent_rules_too(self):
         self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: lint"])
         out = io.StringIO()
         with redirect_stdout(out):
@@ -500,6 +502,7 @@ class Claim(ClaimCase):
 
     def test_status_finds_an_agents_pr_another_machine_claimed(self):
         self.checked(["completed success CI", "completed failure lint"], required=["CI"])
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         self.run_forks()
         os.remove(self.report_path())  # this machine's report knows nothing of the PR
         out = io.StringIO()
@@ -560,6 +563,7 @@ class Claim(ClaimCase):
 
     def test_an_agents_pr_still_answers_to_the_required_statuses(self):
         head = self.checked(["completed success CI"], required=["CI", "ci/status"])
+        config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         self.gh.statuses[head] = ["failure ci/status"]
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: ci/status"])
         self.gh.statuses[head] = ["success ci/status"]
