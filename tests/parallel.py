@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 from typing import Dict, List, Optional, Tuple
 
@@ -146,6 +147,7 @@ def run_parallel(args: argparse.Namespace) -> int:
         selected = test_ids
 
     lock = threading.Lock()
+    completed = 0
     totals: Dict[str, int] = {
         "ran": 0,
         "failures": 0,
@@ -180,84 +182,121 @@ def run_parallel(args: argparse.Namespace) -> int:
         worker_cmd.append("-B")
     worker_cmd.extend([os.path.abspath(__file__), "--worker", start_dir])
 
+    def record_error(name: str, detail: str, count_run: bool = False) -> None:
+        with lock:
+            if count_run:
+                totals["ran"] += 1
+            totals["errors"] += 1
+            blocks.append(("ERROR", name, detail))
+            if args.verbose:
+                sys.stderr.write(f"{name} ... ERROR\n")
+                sys.stderr.flush()
+
     def worker_loop() -> None:
+        nonlocal completed
         if work.empty():
             return
-        with tempfile.TemporaryFile() as tmp_out, tempfile.TemporaryFile() as tmp_err:
-            p2c_r, p2c_w = os.pipe()
-            c2p_r, c2p_w = os.pipe()
-            proc: Optional[subprocess.Popen[bytes]] = None
-            try:
-                proc = subprocess.Popen(
-                    [*worker_cmd, str(p2c_r), str(c2p_w)],
-                    pass_fds=(p2c_r, c2p_w),
-                    stdout=tmp_out,
-                    stderr=tmp_err,
-                )
-            finally:
-                os.close(p2c_r)
-                os.close(c2p_w)
+        current: Optional[str] = None
+        unowned_fds: List[int] = []
+        try:
+            with tempfile.TemporaryFile() as tmp_out, tempfile.TemporaryFile() as tmp_err:
+                p2c_r, p2c_w = os.pipe()
+                unowned_fds.extend((p2c_r, p2c_w))
+                c2p_r, c2p_w = os.pipe()
+                unowned_fds.extend((c2p_r, c2p_w))
+                proc: Optional[subprocess.Popen[bytes]] = None
+                try:
+                    proc = subprocess.Popen(
+                        [*worker_cmd, str(p2c_r), str(c2p_w)],
+                        pass_fds=(p2c_r, c2p_w),
+                        stdout=tmp_out,
+                        stderr=tmp_err,
+                    )
+                finally:
+                    for fd in (p2c_r, c2p_w):
+                        unowned_fds.remove(fd)
+                        os.close(fd)
 
-            assert proc is not None
-            current: Optional[str] = None
-            crashed = False
-            try:
-                with os.fdopen(p2c_w, "w", encoding="utf-8") as writer, os.fdopen(c2p_r, "r", encoding="utf-8") as reader:
-                    while True:
-                        try:
-                            current = work.get_nowait()
-                        except queue.Empty:
-                            break
-                        writer.write(json.dumps(current) + "\n")
-                        writer.flush()
-                        line = reader.readline()
-                        if not line:
-                            crashed = True
-                            break
-                        payload = json.loads(line)
-                        with lock:
-                            totals["ran"] += payload["ran"]
-                            totals["failures"] += payload["failures"]
-                            totals["errors"] += payload["errors"]
-                            totals["skipped"] += payload["skipped"]
-                            totals["expected_failures"] += payload["expected_failures"]
-                            totals["unexpected_successes"] += payload["unexpected_successes"]
-                            blocks.extend(tuple(block) for block in payload["blocks"])
-                            if args.verbose:
-                                sys.stderr.write(f"{current} ... {payload['status']}\n")
-                                sys.stderr.flush()
-            except (BrokenPipeError, OSError, ValueError) as exc:
-                crashed = True
-                crash_note = f"{type(exc).__name__}: {exc}"
-            else:
+                assert proc is not None
+                crashed = False
                 crash_note = ""
+                writer = os.fdopen(p2c_w, "w", encoding="utf-8")
+                unowned_fds.remove(p2c_w)
+                try:
+                    reader = os.fdopen(c2p_r, "r", encoding="utf-8")
+                    unowned_fds.remove(c2p_r)
+                    try:
+                        while True:
+                            try:
+                                current = work.get_nowait()
+                            except queue.Empty:
+                                current = None
+                                break
+                            writer.write(json.dumps(current) + "\n")
+                            writer.flush()
+                            line = reader.readline()
+                            if not line:
+                                crashed = True
+                                break
+                            payload = json.loads(line)
+                            with lock:
+                                completed += 1
+                                totals["ran"] += payload["ran"]
+                                totals["failures"] += payload["failures"]
+                                totals["errors"] += payload["errors"]
+                                totals["skipped"] += payload["skipped"]
+                                totals["expected_failures"] += payload["expected_failures"]
+                                totals["unexpected_successes"] += payload["unexpected_successes"]
+                                blocks.extend(tuple(block) for block in payload["blocks"])
+                                if args.verbose:
+                                    sys.stderr.write(f"{current} ... {payload['status']}\n")
+                                    sys.stderr.flush()
+                    finally:
+                        reader.close()
+                except (BrokenPipeError, OSError, ValueError) as exc:
+                    crashed = True
+                    crash_note = f"{type(exc).__name__}: {exc}"
+                finally:
+                    writer.close()
 
-            try:
-                returncode = proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                returncode = proc.wait()
+                try:
+                    returncode = proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    returncode = proc.wait()
 
-            if crashed or returncode != 0:
-                captured = read_capture(tmp_out) + read_capture(tmp_err)
-                detail = f"worker exited with code {returncode}"
-                if crash_note:
-                    detail += f" ({crash_note})"
-                if captured:
-                    detail += f"\n{captured}"
+                if crashed or returncode != 0:
+                    captured = read_capture(tmp_out) + read_capture(tmp_err)
+                    detail = f"worker exited with code {returncode}"
+                    if crash_note:
+                        detail += f" ({crash_note})"
+                    if captured:
+                        detail += f"\n{captured}"
+                    if crashed and current is not None:
+                        with lock:
+                            completed += 1
+                    record_error(current or "worker", detail + "\n", count_run=crashed)
+        except Exception:
+            if current is not None:
                 with lock:
-                    totals["ran"] += 1 if crashed else 0
-                    totals["errors"] += 1
-                    blocks.append(("ERROR", current or "worker", detail + "\n"))
-                    if args.verbose:
-                        sys.stderr.write(f"{current or 'worker'} ... ERROR\n")
-                        sys.stderr.flush()
+                    completed += 1
+            record_error(current or "worker", traceback.format_exc(), count_run=False)
+        finally:
+            for fd in unowned_fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     threads = [threading.Thread(target=worker_loop) for _ in range(worker_count)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+
+    missing = len(selected) - completed
+    if missing > 0 or not work.empty():
+        record_error("runner", f"{max(missing, work.qsize())} assigned test(s) did not run\n")
 
     elapsed = time.monotonic() - started
     if blocks:

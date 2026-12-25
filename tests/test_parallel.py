@@ -3,14 +3,19 @@
 # pyright: basic
 
 import os
+import resource
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
+import parallel
 from support import ROOT  # noqa: F401  (loads the stand-ins every test file needs)
 
 RUNNER = ROOT / "tests/parallel.py"
@@ -210,6 +215,34 @@ class ParallelRunner(unittest.TestCase):
         done = self.run_runner("-p", "test_*.py", "-p", "test_dup.py", "-j", "2", "-v")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("Ran 1 test in ", done.stderr)
+
+    def test_worker_startup_failure_fails_instead_of_reporting_ok(self):
+        self.write("test_good.py", "import unittest\nclass G(unittest.TestCase):\n    def test_ok(self): pass\n")
+        for target in ("os.pipe", "subprocess.Popen"):
+            with self.subTest(target=target):
+                err = StringIO()
+                with mock.patch(target, side_effect=OSError(24, "Too many open files")), redirect_stderr(err):
+                    rc = parallel.main(["-s", str(self.dir), "-j", "1"])
+                self.assertNotEqual(rc, 0, err.getvalue())
+                self.assertIn("ERROR", err.getvalue())
+                self.assertIn("FAILED", err.getvalue())
+                self.assertNotIn("\nOK\n", err.getvalue())
+
+        def limit_fds():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (9, 9))
+
+        done = subprocess.run(
+            [sys.executable, "-I", str(RUNNER), "-s", str(self.dir), "-j", "1"],
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True,
+            text=True,
+            check=False,
+            preexec_fn=limit_fds,
+        )
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("ERROR", done.stderr)
+        self.assertIn("FAILED", done.stderr)
+        self.assertNotIn("\nOK\n", done.stderr)
 
 
 if __name__ == "__main__":
