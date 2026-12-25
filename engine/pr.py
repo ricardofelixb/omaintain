@@ -345,7 +345,7 @@ def _is_subsequence(needles: Sequence[str], haystack: Sequence[str]) -> bool:
     return all(needle in it for needle in needles)
 
 
-def skill_template(guide: str) -> Optional[str]:
+def skill_template(guide: str, *, match_headings: Sequence[str] = ()) -> Optional[str]:
     """Extract a markdown PR template from a `pr-descriptions` guide, preferring fenced blocks under `## Template`."""
     if not guide.strip():
         return None
@@ -373,8 +373,10 @@ def skill_template(guide: str) -> Optional[str]:
         match = HEADING.match(line)
         if match and len(match.group(1)) == 2:
             in_template_section = _normalize_heading(match.group(2)) == "template"
+    wanted = set(match_headings)
     for block in template_blocks + other_blocks:
-        if any(_slot_for(name) for name in _headings(block)):
+        block_headings = _headings(block)
+        if any(_slot_for(name) for name in block_headings) or (wanted and any(name in wanted for name in block_headings)):
             return block
     return None
 
@@ -477,11 +479,15 @@ def fallback_upkeep_body(
 def _active_layout(
     template: Optional[Tuple[str, str]] = None,
     guide: str = "",
+    present: Sequence[str] = (),
 ) -> Tuple[str, bool]:
     """Pick the active PR layout text and whether it came from an explicit repo template or skill."""
-    if template is not None and any(_slot_for(h) for h in _headings(template[1])):
-        return template[1], True
-    extracted = skill_template(guide)
+    present_set = set(present)
+    if template is not None:
+        tpl_headings = _headings(template[1])
+        if any(_slot_for(h) for h in tpl_headings) or (present_set and any(h in present_set for h in tpl_headings)):
+            return template[1], True
+    extracted = skill_template(guide, match_headings=present)
     if extracted is not None:
         return extracted, True
     return DEFAULT_LAYOUT, False
@@ -500,9 +506,9 @@ def format_upkeep_body(
     cleaned = description.strip()
     if not cleaned:
         return fallback_upkeep_body(folder, fallback_line, template=template, guide=guide)
-    active_layout, explicit = _active_layout(template, guide)
-    layout_headings = _headings(active_layout)
     present = _headings(cleaned)
+    active_layout, explicit = _active_layout(template, guide, present)
+    layout_headings = _headings(active_layout)
     core_slots = ("what", "why", "verified") if explicit else ("what", "verified")
     required = [h for h in layout_headings if _slot_for(h) in core_slots]
     if present and _is_subsequence(present, layout_headings) and all(h in present for h in required):

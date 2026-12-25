@@ -515,6 +515,40 @@ class TemplatesAndBodies(unittest.TestCase):
         self.assertIn("## Summary", extracted)
         self.assertIn("## Verified", extracted)
 
+    def test_custom_language_template_without_built_in_slots_is_preserved(self):
+        german_template = "## Zusammenfassung\n\n## Hintergrund\n\n## Prüfungen\n"
+        body = (
+            "## Zusammenfassung\n\nEntfernt doppelten Hilfscode.\n\n"
+            "## Hintergrund\n\nZwei Kopien derselben Funktion.\n\n"
+            "## Prüfungen\n\n`pytest` bestanden."
+        )
+        self.assertEqual(
+            pr.format_upkeep_body(
+                body,
+                folder="engine",
+                summary_line="refactor(engine): trim helper",
+                template=(".github/PULL_REQUEST_TEMPLATE.md", german_template),
+            ),
+            body,
+        )
+
+        out_of_order = (
+            "## Prüfungen\n\n`pytest` bestanden.\n\n"
+            "## Zusammenfassung\n\nEntfernt doppelten Hilfscode.\n\n"
+            "## Hintergrund\n\nZwei Kopien derselben Funktion.\n"
+        )
+        reordered = pr.format_upkeep_body(
+            out_of_order,
+            folder="engine",
+            summary_line="refactor(engine): trim helper",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", german_template),
+        )
+        self.assertLess(reordered.index("## Zusammenfassung"), reordered.index("## Hintergrund"))
+        self.assertLess(reordered.index("## Hintergrund"), reordered.index("## Prüfungen"))
+        self.assertIn("`pytest` bestanden.", reordered)
+        self.assertNotIn("## What", reordered)
+        self.assertNotIn("## Notes", reordered)
+
 
 if __name__ == "__main__":
     unittest.main()
