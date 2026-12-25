@@ -42,7 +42,6 @@ SLOT_TERMS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("why", ("why", "motivation", "context", "reason", "por que", "motivo")),
     ("what", ("what", "summary", "description", "change", "que cambia", "resumen", "cambios")),
 )
-FENCE = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 
 DEFAULT_LAYOUT = """\
 ## What
@@ -301,25 +300,64 @@ def _render_default(sections: Dict[str, str]) -> str:
     return "\n\n".join(parts)
 
 
-def _headings(text: str) -> List[str]:
-    found: List[str] = []
-    for line in COMMENT.sub("", text).splitlines():
-        match = HEADING.match(line)
+def _parse_sections(text: str) -> Tuple[str, List[Tuple[str, str, str]]]:
+    """Parse markdown into (preamble, [(heading_line, normalized_heading, body), ...]), ignoring fenced code."""
+    cleaned = COMMENT.sub("", text)
+    preamble: List[str] = []
+    sections: List[Tuple[str, str, List[str]]] = []
+    in_fence = False
+    for line in cleaned.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            (sections[-1][2] if sections else preamble).append(line)
+            continue
+        match = None if in_fence else HEADING.match(line)
         if match:
-            found.append(_normalize_heading(match.group(2)))
-    return found
+            sections.append((line.strip(), _normalize_heading(match.group(2)), []))
+        elif sections:
+            sections[-1][2].append(line)
+        else:
+            preamble.append(line)
+    return "\n".join(preamble).strip(), [(h_line, norm, "\n".join(body).strip()) for h_line, norm, body in sections]
+
+
+def _headings(text: str) -> List[str]:
+    return [norm for _, norm, _ in _parse_sections(text)[1]]
+
+
+def _is_subsequence(needles: Sequence[str], haystack: Sequence[str]) -> bool:
+    it = iter(haystack)
+    return all(needle in it for needle in needles)
 
 
 def skill_template(guide: str) -> Optional[str]:
-    """Extract a markdown PR template from a `pr-descriptions` guide when it holds recognizable headings."""
+    """Extract a markdown PR template from a `pr-descriptions` guide, preferring fenced blocks under `## Template`."""
     if not guide.strip():
         return None
-    section = re.search(r"^##\s+Template\s*$(.*?)(?=^##\s|\Z)", guide, re.IGNORECASE | re.MULTILINE | re.DOTALL)
-    candidates: List[str] = []
-    if section:
-        candidates.extend(match.group(1).strip() for match in FENCE.finditer(section.group(1)))
-    candidates.extend(match.group(1).strip() for match in FENCE.finditer(guide))
-    for block in candidates:
+    template_blocks: List[str] = []
+    other_blocks: List[str] = []
+    in_fence = False
+    in_template_section = False
+    block_in_template = False
+    fence_lines: List[str] = []
+    for line in guide.splitlines():
+        if line.lstrip().startswith("```"):
+            if in_fence:
+                content = "\n".join(fence_lines).strip()
+                (template_blocks if block_in_template else other_blocks).append(content)
+                fence_lines = []
+                in_fence = False
+            else:
+                in_fence = True
+                block_in_template = in_template_section
+            continue
+        if in_fence:
+            fence_lines.append(line)
+            continue
+        match = HEADING.match(line)
+        if match and len(match.group(1)) == 2:
+            in_template_section = _normalize_heading(match.group(2)) == "template"
+    for block in template_blocks + other_blocks:
         if any(_slot_for(name) for name in _headings(block)):
             return block
     return None
@@ -427,15 +465,49 @@ def format_upkeep_body(
     template: Optional[Tuple[str, str]] = None,
     guide: str = "",
 ) -> str:
-    """Keep `description` when it matches the active PR layout; otherwise wrap it into that layout."""
+    """Keep `description` when its heading sequence matches the active layout; otherwise remap it into that layout."""
     cleaned = description.strip()
-    if cleaned:
-        extracted_skill = skill_template(guide) if template is None else None
-        active_layout = template[1] if template is not None else (extracted_skill or DEFAULT_LAYOUT)
-        expected = set(_headings(active_layout))
-        present = _headings(cleaned)
-        if expected & set(present):
-            return cleaned
-        if template is None and not extracted_skill and any(_slot_for(name) for name in present):
-            return cleaned
-    return fallback_upkeep_body(folder, cleaned or summary_line, template=template, guide=guide)
+    if not cleaned:
+        return fallback_upkeep_body(folder, summary_line, template=template, guide=guide)
+    extracted_skill = skill_template(guide) if template is None else None
+    active_layout = template[1] if template is not None else (extracted_skill or DEFAULT_LAYOUT)
+    layout_headings = _headings(active_layout)
+    present = _headings(cleaned)
+    core_slots = ("what", "why", "verified") if (template is not None or extracted_skill is not None) else ("what", "verified")
+    required = [h for h in layout_headings if _slot_for(h) in core_slots]
+    if present and _is_subsequence(present, layout_headings) and all(h in present for h in required):
+        return cleaned
+
+    mapped = {
+        "what": summary_line.strip(),
+        "why": f"Scheduled upkeep simplification starting from `{folder}`.",
+        "check": "Review the diff for unintended behavior changes.",
+        "verified": "See the run log for checks run during upkeep.",
+        "notes": "",
+    }
+    preamble, parsed_sections = _parse_sections(cleaned)
+    if not parsed_sections:
+        mapped["what"] = cleaned
+    else:
+        collected: Dict[str, List[str]] = {}
+        extra: List[str] = [preamble] if preamble else []
+        for h_line, norm, body_text in parsed_sections:
+            if not body_text:
+                continue
+            slot = _slot_for(norm)
+            if slot:
+                collected.setdefault(slot, []).append(body_text)
+            else:
+                extra.append(f"{h_line}\n\n{body_text}")
+        for slot, parts in collected.items():
+            mapped[slot] = "\n\n".join(parts)
+        if extra:
+            target = "notes" if "what" in collected else "what"
+            if mapped[target] and target == "notes":
+                mapped[target] = "\n\n".join([mapped[target], *extra])
+            else:
+                mapped[target] = "\n\n".join(extra)
+    filled = _render_with_layout(mapped, template=template, guide=guide)
+    if filled:
+        return filled
+    return _render_default(mapped)

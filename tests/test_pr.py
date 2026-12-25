@@ -340,8 +340,66 @@ class TemplatesAndBodies(unittest.TestCase):
             summary_line="refactor(engine): merge helpers",
             template=(".github/PULL_REQUEST_TEMPLATE.md", BANX_TEMPLATE),
         )
-        self.assertIn("## Qué cambia\n\n## What\nWrong language.", banx_wrapped)
+        self.assertIn("## Qué cambia\n\nWrong language.", banx_wrapped)
+        self.assertNotIn("## What", banx_wrapped)
         self.assertIn("## Por qué", banx_wrapped)
+
+    def test_format_upkeep_body_remaps_partial_and_out_of_order_ovis_bodies(self):
+        partial = "## What\nTrim helper.\n\n## Why\nDead code.\n\n## Verified\nRan unit tests."
+        remapped = pr.format_upkeep_body(
+            partial,
+            folder="engine",
+            summary_line="refactor(engine): trim helper",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", OVIS_TEMPLATE),
+        )
+        self.assertIn("## What changed\n\nTrim helper.", remapped)
+        self.assertIn("## Why\n\nDead code.", remapped)
+        self.assertIn("## How you tested it", remapped)
+        self.assertIn("- [ ] `tools/check.sh all`", remapped)
+        self.assertIn("Ran unit tests.", remapped)
+        self.assertNotIn("## What\n", remapped)
+
+        out_of_order = "## Why\nDead code.\n\n## What changed\nTrim helper.\n\n## How you tested it\nRan tests."
+        reordered = pr.format_upkeep_body(
+            out_of_order,
+            folder="engine",
+            summary_line="refactor(engine): trim helper",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", OVIS_TEMPLATE),
+        )
+        self.assertLess(reordered.index("## What changed"), reordered.index("## Why"))
+        self.assertLess(reordered.index("## Why"), reordered.index("## How you tested it"))
+
+        valid = "## What changed\n\nTrim helper.\n\n## Why\n\nDead code.\n\n## How you tested it\n\nRan tests."
+        self.assertEqual(
+            pr.format_upkeep_body(
+                valid,
+                folder="engine",
+                summary_line="refactor(engine): trim helper",
+                template=(".github/PULL_REQUEST_TEMPLATE.md", OVIS_TEMPLATE),
+            ),
+            valid,
+        )
+
+    def test_skill_template_prefers_template_section_over_earlier_fenced_example(self):
+        guide = (
+            "# Guide\n\n"
+            "## Example\n\n"
+            "```markdown\n"
+            "## Wrong Example\n\n"
+            "## What\n"
+            "Example only.\n"
+            "```\n\n"
+            "## Template\n\n"
+            "```markdown\n"
+            "## Summary\n\n"
+            "## Why\n\n"
+            "## Verified\n"
+            "```\n"
+        )
+        extracted = pr.skill_template(guide)
+        self.assertIsNotNone(extracted)
+        self.assertIn("## Summary", extracted)
+        self.assertNotIn("## Wrong Example", extracted)
 
 
 if __name__ == "__main__":
