@@ -7,9 +7,17 @@ plugin_dir="$(cd -- "$test_dir/.." && pwd)"
 export PYTHONDONTWRITEBYTECODE=1
 # Optional unittest filename patterns narrow Python discovery; panel checks still run.
 if (($# == 0)); then set -- 'test_*.py'; fi
+parallel_args=(-s "$test_dir" -v)
+if [[ -n "${OMAINTAIN_TEST_WORKERS:-}" ]]; then
+  parallel_args+=(-j "$OMAINTAIN_TEST_WORKERS")
+fi
+if [[ -n "${OMAINTAIN_TEST_SHARD:-}" ]]; then
+  parallel_args+=(--shard "$OMAINTAIN_TEST_SHARD")
+fi
 for pattern; do
-  python3 -I -m unittest discover -s "$test_dir" -p "$pattern" -v
+  parallel_args+=(-p "$pattern")
 done
+python3 -I "$test_dir/parallel.py" "${parallel_args[@]}"
 jq empty "$plugin_dir/manifest.json"
 [[ "$(jq -r .version "$plugin_dir/manifest.json")" == "$(<"$plugin_dir/VERSION")" ]] || { echo "VERSION and manifest.json disagree" >&2; exit 1; }
 
