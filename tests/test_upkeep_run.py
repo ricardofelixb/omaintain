@@ -549,7 +549,7 @@ class After(Remote):
         self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "refactor: merge two helpers")
         self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "refactor: merge two helpers")
         self.assertNotIn("Merge two helpers", self.gh_calls[0][2])
-        self.assertTrue(self.gh_calls[0][2].startswith("They were copies.\n\n"))
+        self.assertTrue(self.gh_calls[0][2].startswith("## What\n\nThey were copies.\n"))
 
     def test_a_long_first_line_is_cut_to_72_characters_and_no_summary_names_the_folder(self):
         self.start()
@@ -599,6 +599,23 @@ class After(Remote):
         self.assertTrue(body.startswith("## What\nMerged two copies.\n\n## Verified\nRan unittest.\n\n"))
         self.assertIn("An Omaintain upkeep run made this change from folder `.`", body)
         self.assertEqual(state["pr"]["number"], 12)
+
+    def test_publish_reformats_plain_prose_body_into_repo_pr_template(self):
+        work = self.base / "work"
+        tpl = work / ".github/PULL_REQUEST_TEMPLATE.md"
+        tpl.parent.mkdir(parents=True, exist_ok=True)
+        tpl.write_text("## Qué cambia\n\n## Por qué\n\nCloses BAN-\n\n## Qué revisar\n\n## Cómo se probó\n")
+        self.git(work, "add", "-A")
+        self.git(work, "commit", "-q", "-m", "add pr template")
+        self.git(work, "push", "-q", str(self.remote), "main")
+        self.start()
+        self.finish(summary="refactor(engine): merge helpers\n\nThey were duplicated.\n")
+        self.reviewed()
+        (_, _, body), = self.gh_calls
+        for heading in ("## Qué cambia", "## Por qué", "## Qué revisar", "## Cómo se probó"):
+            self.assertIn(heading, body)
+        self.assertIn("They were duplicated.", body)
+        self.assertNotIn("Closes BAN-", body)
 
     def test_an_agent_that_committed_itself_still_gets_its_work_pushed(self):
         self.start()

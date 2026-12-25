@@ -71,7 +71,9 @@ class Switch(Case):
         self.assertEqual(self.main("status", "--json"), 0, self.err)
         self.assertIs(json.loads(self.out)["conventions"], False)
         text = self.claimed_prompt()
-        self.assertTrue(text.endswith(agents.instructions()))  # the facts and the instructions, nothing after
+        before, sep, _ = text.partition("\n\n# Pull request format\n")
+        self.assertTrue(sep)
+        self.assertTrue(before.endswith(agents.instructions().rstrip()))  # facts, instructions, then PR format
         for words in ("# Fork conventions", UNATTENDED, "fork-owned folders", "inventory in `docs/fork.md`", "# Fork maintenance"):
             self.assertNotIn(words, text)
 
@@ -125,8 +127,10 @@ class Switch(Case):
         self.assertEqual(self.main("set-conventions", "on"), 0, self.err)
         self.assertEqual(agents.conventions(), BODY)
         text = self.claimed_prompt()
+        before, sep, _ = text.partition("\n\n# Pull request format\n")
+        self.assertTrue(sep)
         shipped = (ROOT / "prompts/fork-conflicts.md").read_text()
-        self.assertTrue(text.endswith(f"{shipped}\n# Fork conventions\n\n{UNATTENDED}\n\n{BODY}"), text[-400:])
+        self.assertTrue(before.endswith(f"{shipped}\n# Fork conventions\n\n{UNATTENDED}\n\n{BODY}".rstrip()), before[-400:])
         self.assertIn("fork-owned folders", text)
 
     def test_with_it_on_the_users_instructions_come_before_the_conventions(self):
@@ -135,7 +139,9 @@ class Switch(Case):
         override.write_text("Run make check\n")
         self.assertEqual(self.main("set-conventions", "on"), 0, self.err)
         text = self.claimed_prompt()
-        self.assertTrue(text.endswith(f"Run make check\n\n# Fork conventions\n\n{UNATTENDED}\n\n{BODY}"), text[-400:])
+        before, sep, _ = text.partition("\n\n# Pull request format\n")
+        self.assertTrue(sep)
+        self.assertTrue(before.endswith(f"Run make check\n\n# Fork conventions\n\n{UNATTENDED}\n\n{BODY}".rstrip()), before[-400:])
 
     def test_the_installed_copy_carries_the_skill_for_the_timers_runs(self):
         self.assertTrue(schedule.install_copy())

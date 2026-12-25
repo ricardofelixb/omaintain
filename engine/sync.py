@@ -663,6 +663,7 @@ class Job:
             files=files,
             local_checks=bool(self.settings["localChecks"]),
             template=self.repo_template(),
+            guide=pr_fmt.pr_skill(),
         )
         args = ["--head", BRANCH, "--base", self.base, "--title", TITLE, "--body", body] + (["--draft"] if draft else [])
         code, out = github.gh(self.fork.slug, "pr", "create", *args)

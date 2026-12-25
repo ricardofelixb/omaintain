@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 from engine import pr
+from support import ROOT  # noqa: F401
 
 
 BANX_TEMPLATE = """\
@@ -259,6 +260,88 @@ class TemplatesAndBodies(unittest.TestCase):
         self.assertIn(f"## Notas\nAlgo.\n- {pr.MERGE_NOTE}", appended)
         added = pr.ensure_merge_commit_note("## What\nSync.")
         self.assertTrue(added.endswith(f"## Notes\n\n{pr.MERGE_NOTE}"))
+
+    def test_long_scope_shortens_or_drops_scope_to_stay_valid_conventional_title(self):
+        long_scope = "app/features/organization-settings/components/configuration/notification-preferences"
+        title = pr.conventional_title("Merge notification helpers", kind="refactor", scope=long_scope)
+        self.assertLessEqual(len(title), pr.TITLE_MAX)
+        self.assertRegex(title, pr.CONVENTIONAL)
+        self.assertEqual(title, "refactor(notification-preferences): merge notification helpers")
+
+        pre_prefixed = pr.conventional_title(f"refactor({long_scope}): merge helpers")
+        self.assertLessEqual(len(pre_prefixed), pr.TITLE_MAX)
+        self.assertRegex(pre_prefixed, pr.CONVENTIONAL)
+        self.assertEqual(pre_prefixed, "refactor(notification-preferences): merge helpers")
+
+        single_huge = "a" * 80
+        dropped = pr.conventional_title("Trim dead code", kind="refactor", scope=single_huge)
+        self.assertLessEqual(len(dropped), pr.TITLE_MAX)
+        self.assertRegex(dropped, pr.CONVENTIONAL)
+        self.assertEqual(dropped, "refactor: trim dead code")
+
+    def test_what_to_check_heading_receives_conflicting_files_not_merge_summary(self):
+        template = "## What\n\n## Why\n\n## What to check\n\n## Verified\n\n## Notes\n"
+        body = pr.sync_body(
+            parent="up/app",
+            theirs="main",
+            base="main",
+            news=2,
+            subjects=["fix: one", "feat: two"],
+            draft=True,
+            files=["engine/sync.py"],
+            template=(".github/PULL_REQUEST_TEMPLATE.md", template),
+        )
+        _, _, after_check = body.partition("## What to check\n\n")
+        check_section = after_check.split("\n\n## ", 1)[0]
+        self.assertIn("`engine/sync.py`", check_section)
+        self.assertNotIn("Merges 2 new commits", check_section)
+
+    def test_sync_body_uses_installed_pr_descriptions_skill_template_when_no_repo_template(self):
+        guide = (
+            "# Custom guide\n\n"
+            "## Template\n\n"
+            "```markdown\n"
+            "## Summary\n\n"
+            "## Why\n\n"
+            "## Verified\n"
+            "```\n"
+        )
+        body = pr.sync_body(
+            parent="up/app",
+            theirs="main",
+            base="main",
+            news=1,
+            subjects=["feat: new thing"],
+            guide=guide,
+        )
+        self.assertIn("## Summary\n\nMerges 1 new commit", body)
+        self.assertNotIn("## What\n", body)
+        self.assertIn(pr.MERGE_MARKER, body.lower())
+
+    def test_format_upkeep_body_wraps_plain_prose_and_keeps_matching_layout(self):
+        structured = "## What\nMerged helpers.\n\n## Verified\nRan tests."
+        self.assertEqual(
+            pr.format_upkeep_body(structured, folder="engine", summary_line="refactor(engine): merge helpers"),
+            structured,
+        )
+        wrapped = pr.format_upkeep_body(
+            "They were copies.",
+            folder="engine",
+            summary_line="refactor(engine): merge helpers",
+        )
+        self.assertTrue(wrapped.startswith("## What\n\nThey were copies.\n"))
+        self.assertIn("## Why", wrapped)
+        self.assertIn("## What to check", wrapped)
+        self.assertIn("## Verified", wrapped)
+
+        banx_wrapped = pr.format_upkeep_body(
+            "## What\nWrong language.",
+            folder="engine",
+            summary_line="refactor(engine): merge helpers",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", BANX_TEMPLATE),
+        )
+        self.assertIn("## Qué cambia\n\n## What\nWrong language.", banx_wrapped)
+        self.assertIn("## Por qué", banx_wrapped)
 
 
 if __name__ == "__main__":

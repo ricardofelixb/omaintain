@@ -839,9 +839,13 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
         raise agents.Error(f"won't push {branch}: only {BRANCH}* branches are pushed")
     text = github.redact(pr.read_plain(named(slug, "summary.md"))).strip()
     title = title_of(text, folder)
-    description = pr.body_of(text)
-    if not description:
-        description = pr.fallback_upkeep_body(folder, text or title, template=repo_template(where, state.get("base") or "HEAD"))
+    description = pr.format_upkeep_body(
+        pr.body_of(text),
+        folder=folder,
+        summary_line=text or title,
+        template=repo_template(where, state.get("base") or "HEAD"),
+        guide=pr.pr_skill(),
+    )
     must(where, "push", "-q", github.remote_url(slug), f"HEAD:refs/heads/{branch}")  # plain: never forced, and to the repo's own URL
     tmp = tmp_dir(slug)
     os.makedirs(tmp, mode=0o700, exist_ok=True)

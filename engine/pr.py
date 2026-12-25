@@ -16,6 +16,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from engine import skills
 
 TITLE_MAX = 72
+MIN_SUBJECT = 12
 TEMPLATE_MAX = 8192
 SKILL_MAX = 8192
 BODY_MAX = 32768
@@ -35,12 +36,13 @@ SKILL_FOLDERS = (".agents/skills", ".claude/skills", ".gemini/config/skills")
 TEMPLATE_DIRS = (".github", "docs", "")
 
 SLOT_TERMS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
-    ("what", ("what", "summary", "description", "change", "que cambia", "resumen", "cambios")),
-    ("why", ("why", "motivation", "context", "reason", "por que", "motivo")),
-    ("check", ("check", "risk", "review", "que revisar", "riesgo")),
+    ("check", ("what to check", "check", "risk", "review", "que revisar", "riesgo")),
     ("verified", ("verif", "test", "como se probo", "pruebas")),
     ("notes", ("note", "rollout", "migration", "deploy", "nota")),
+    ("why", ("why", "motivation", "context", "reason", "por que", "motivo")),
+    ("what", ("what", "summary", "description", "change", "que cambia", "resumen", "cambios")),
 )
+FENCE = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 
 DEFAULT_LAYOUT = """\
 ## What
@@ -80,6 +82,25 @@ def scope_of(folder: str) -> str:
     return cleaned.strip("-/")
 
 
+def _fit_title(kind: str, scope: str, bang: str, subject: str) -> str:
+    """Keep a Conventional Commits title valid and within TITLE_MAX by shortening or dropping scope before subject."""
+    clean_scope = scope.strip().strip("()")
+    candidates: List[str] = []
+    for cand in (clean_scope, clean_scope.rsplit("/", 1)[-1] if "/" in clean_scope else "", ""):
+        if cand not in candidates and (cand or not candidates or candidates[-1] != ""):
+            candidates.append(cand)
+    if "" not in candidates:
+        candidates.append("")
+    chosen_prefix = f"{kind}{bang}: "
+    for cand in candidates:
+        prefix = f"{kind}({cand}){bang}: " if cand else f"{kind}{bang}: "
+        if len(prefix) + min(len(subject), MIN_SUBJECT) <= TITLE_MAX:
+            chosen_prefix = prefix
+            break
+    room = max(0, TITLE_MAX - len(chosen_prefix))
+    return chosen_prefix + subject[:room].rstrip()
+
+
 def conventional_title(raw: str, *, kind: str = "refactor", scope: str = "", fallback: str = "") -> str:
     """Return a Conventional Commits title capped at TITLE_MAX characters."""
     line = re.sub(r"^#+\s*", "", raw.partition("\n")[0].strip()).strip()
@@ -88,13 +109,12 @@ def conventional_title(raw: str, *, kind: str = "refactor", scope: str = "", fal
     match = CONVENTIONAL.match(line)
     if match:
         found_kind, found_scope, bang, subject = match.groups()
-        return f"{found_kind.lower()}{found_scope or ''}{bang}: {subject.strip()}"[:TITLE_MAX]
-    prefix = f"{kind}({scope}): " if scope else f"{kind}: "
+        return _fit_title(found_kind.lower(), found_scope or "", bang, subject.strip())
     if not line:
         line = "simplify code"
     elif len(line) >= 2 and line[0].isupper() and not line[1].isupper():
         line = line[0].lower() + line[1:]
-    return (prefix + line)[:TITLE_MAX]
+    return _fit_title(kind, scope, "", line)
 
 
 def body_of(text: str) -> str:
@@ -281,6 +301,44 @@ def _render_default(sections: Dict[str, str]) -> str:
     return "\n\n".join(parts)
 
 
+def _headings(text: str) -> List[str]:
+    found: List[str] = []
+    for line in COMMENT.sub("", text).splitlines():
+        match = HEADING.match(line)
+        if match:
+            found.append(_normalize_heading(match.group(2)))
+    return found
+
+
+def skill_template(guide: str) -> Optional[str]:
+    """Extract a markdown PR template from a `pr-descriptions` guide when it holds recognizable headings."""
+    if not guide.strip():
+        return None
+    section = re.search(r"^##\s+Template\s*$(.*?)(?=^##\s|\Z)", guide, re.IGNORECASE | re.MULTILINE | re.DOTALL)
+    candidates: List[str] = []
+    if section:
+        candidates.extend(match.group(1).strip() for match in FENCE.finditer(section.group(1)))
+    candidates.extend(match.group(1).strip() for match in FENCE.finditer(guide))
+    for block in candidates:
+        if any(_slot_for(name) for name in _headings(block)):
+            return block
+    return None
+
+
+def _render_with_layout(
+    sections: Dict[str, str],
+    *,
+    template: Optional[Tuple[str, str]] = None,
+    guide: str = "",
+) -> Optional[str]:
+    for layout in (template[1] if template is not None else None, skill_template(guide)):
+        if layout:
+            filled = fill_template(layout, sections)
+            if filled:
+                return filled
+    return None
+
+
 def sync_body(
     *,
     parent: str,
@@ -292,6 +350,7 @@ def sync_body(
     files: Sequence[str] = (),
     local_checks: bool = False,
     template: Optional[Tuple[str, str]] = None,
+    guide: str = "",
 ) -> str:
     """Build the initial structured body for a fork sync PR."""
     noun = "commit" if news == 1 else "commits"
@@ -333,15 +392,20 @@ def sync_body(
         "verified": verified,
         "notes": MERGE_NOTE,
     }
-    if template is not None:
-        filled = fill_template(template[1], sections)
-        if filled:
-            return ensure_merge_commit_note(filled)
+    filled = _render_with_layout(sections, template=template, guide=guide)
+    if filled:
+        return ensure_merge_commit_note(filled)
     return _render_default(sections)
 
 
-def fallback_upkeep_body(folder: str, summary_line: str, *, template: Optional[Tuple[str, str]] = None) -> str:
-    """Build a structured upkeep PR body when the agent wrote no description after line 1."""
+def fallback_upkeep_body(
+    folder: str,
+    summary_line: str,
+    *,
+    template: Optional[Tuple[str, str]] = None,
+    guide: str = "",
+) -> str:
+    """Build a structured upkeep PR body when the agent wrote no matching layout."""
     sections = {
         "what": summary_line.strip(),
         "why": f"Scheduled upkeep simplification starting from `{folder}`.",
@@ -349,8 +413,29 @@ def fallback_upkeep_body(folder: str, summary_line: str, *, template: Optional[T
         "verified": "See the run log for checks run during upkeep.",
         "notes": "",
     }
-    if template is not None:
-        filled = fill_template(template[1], sections)
-        if filled:
-            return filled
+    filled = _render_with_layout(sections, template=template, guide=guide)
+    if filled:
+        return filled
     return _render_default(sections)
+
+
+def format_upkeep_body(
+    description: str,
+    *,
+    folder: str,
+    summary_line: str,
+    template: Optional[Tuple[str, str]] = None,
+    guide: str = "",
+) -> str:
+    """Keep `description` when it matches the active PR layout; otherwise wrap it into that layout."""
+    cleaned = description.strip()
+    if cleaned:
+        extracted_skill = skill_template(guide) if template is None else None
+        active_layout = template[1] if template is not None else (extracted_skill or DEFAULT_LAYOUT)
+        expected = set(_headings(active_layout))
+        present = _headings(cleaned)
+        if expected & set(present):
+            return cleaned
+        if template is None and not extracted_skill and any(_slot_for(name) for name in present):
+            return cleaned
+    return fallback_upkeep_body(folder, cleaned or summary_line, template=template, guide=guide)
