@@ -28,7 +28,7 @@ import tempfile
 import time
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
-from engine import agents, changelog, ci, config, github, review, watch
+from engine import agents, changelog, ci, config, github, pr, review, watch
 from engine.sync import NOBODY
 
 # Orchestrate's SOURCE, with its flags: the source files of a repo, not its tests, vendored, generated or built ones.
@@ -64,7 +64,7 @@ NOTES = {  # why the agent is sent back before the review, once each
 }
 FAILED = "\n\n# Failed checks\n\n"
 BRANCH = "omaintain/upkeep-"  # before the date and time: the only branches the engine pushes
-TITLE_MAX = 72
+TITLE_MAX = pr.TITLE_MAX
 CLOSING = "An Omaintain upkeep run made this change from folder `{}`."
 
 
@@ -130,9 +130,32 @@ def shipped(name: str) -> str:
         return f.read().rstrip()
 
 
-def prompt(pass_: str, folder: str) -> str:
-    """The unattended rules, then the pass with the folder put in."""
-    return f"{agents.instructions(agents.UPKEEP).rstrip()}\n\n{PASSES[pass_].replace('{}', folder, 1)}\n"
+def repo_template(where: str, ref: str = "HEAD") -> Optional[Tuple[str, str]]:
+    """Read the repo's PR template from `ref` in `where`; None when absent or unreadable."""
+    if not where or not os.path.isdir(where):
+        return None
+    try:
+        return pr.read_template(lambda *a: git(where, *a, raw=True), ref)
+    except OSError:
+        return None
+
+
+def prompt(
+    pass_: str,
+    folder: str,
+    *,
+    template: Optional[Tuple[str, str]] = None,
+    guide: Optional[str] = None,
+) -> str:
+    """The unattended rules, the pass with the folder put in, and the PR format section."""
+    resolved_guide = pr.pr_skill() if guide is None else guide
+    scope = pr.scope_of(folder)
+    kind_hint = f"`refactor({scope}): ...` for simplifications or `fix({scope}): ...` for a bug fix" if scope else "`refactor: ...` for simplifications or `fix: ...` for a bug fix"
+    title_hint = (
+        f"Line 1 of `$OMAINTAIN_SUMMARY` must be a Conventional Commits title (at most {TITLE_MAX} characters, lowercase subject, no trailing period): use {kind_hint}."
+    )
+    section = pr.format_section(template=template, guide=resolved_guide, title_hint=title_hint)
+    return f"{agents.instructions(agents.UPKEEP).rstrip()}\n\n{PASSES[pass_].replace('{}', folder, 1)}\n\n{section}\n"
 
 
 def with_findings(first: str, findings: str) -> str:
@@ -601,26 +624,43 @@ def launch(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Calla
         raise agents.Error("no source files to upkeep")
     state["folder"] = pick(names, state["folder"])
     agents.remove(named(slug, "summary.md"))
-    start_agent(slug, state, at, start, "implement", prompt(state["pass"], state["folder"]))
+    start_agent(slug, state, at, start, "implement", prompt(state["pass"], state["folder"], template=repo_template(clone_path(slug), state["base"])))
 
 
-def commit(slug: str, state: Dict[str, Any], fallback: str = "") -> None:
+def commit(
+    slug: str,
+    state: Dict[str, Any],
+    fallback: str = "",
+    *,
+    kind: Optional[str] = None,
+    scope: Optional[str] = None,
+) -> None:
     """Commit what the agent changed, with its summary's first line as the subject (`fallback` when it wrote none);
     nothing when it left nothing (an agent that committed itself too). Raises agents.Error."""
     where = clone_path(slug)
     if not must(where, "status", "--porcelain").strip():
         return
-    text = github.redact(review.read(named(slug, "summary.md")) or "").strip()
-    rest = text.partition("\n")[2].strip()
+    text = github.redact(pr.read_plain(named(slug, "summary.md"))).strip()
+    rest = pr.body_of(text)
     must(where, "add", "-A")
-    git(where, "commit", "-q", "-m", title_of(text, state["folder"], fallback), *(["-m", rest] if rest else []), env=identity(where))
+    git(where, "commit", "-q", "-m", title_of(text, state["folder"], fallback, kind=kind, scope=scope), *(["-m", rest] if rest else []), env=identity(where))
     if must(where, "status", "--porcelain").strip():
         raise agents.Error("git commit failed: the changes are still uncommitted")
 
 
-def title_of(text: str, folder: str, fallback: str = "") -> str:
-    """The summary's first line, at most TITLE_MAX characters, else the fallback or a title that names the folder."""
-    return (text.partition("\n")[0].strip() or fallback or f"Simplify {folder}")[:TITLE_MAX]
+def title_of(
+    text: str,
+    folder: str,
+    fallback: str = "",
+    *,
+    kind: Optional[str] = None,
+    scope: Optional[str] = None,
+) -> str:
+    """The summary's first line in Conventional Commits form, at most TITLE_MAX characters."""
+    resolved_kind = kind or ("fix" if bugs(text) else "refactor")
+    resolved_scope = pr.scope_of(folder) if scope is None else scope
+    default_fallback = fallback or (f"simplify {folder}" if folder and folder != "." else "simplify root")
+    return pr.conventional_title(text, kind=resolved_kind, scope=resolved_scope, fallback=default_fallback)
 
 
 def start_reviewer(slug: str, state: Dict[str, Any], at: datetime.datetime, start: Callable[..., Any], keep_head: bool = False) -> None:
@@ -797,13 +837,20 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     branch, folder, where = state["branch"], state["folder"], clone_path(slug)
     if not branch.startswith(BRANCH):
         raise agents.Error(f"won't push {branch}: only {BRANCH}* branches are pushed")
-    text = github.redact(review.read(named(slug, "summary.md")) or "").strip()
+    text = github.redact(pr.read_plain(named(slug, "summary.md"))).strip()
     title = title_of(text, folder)
+    description = pr.format_upkeep_body(
+        pr.body_of(text),
+        folder=folder,
+        summary_line=title,
+        template=repo_template(where, state.get("base") or "HEAD"),
+        guide=pr.pr_skill(),
+    )
     must(where, "push", "-q", github.remote_url(slug), f"HEAD:refs/heads/{branch}")  # plain: never forced, and to the repo's own URL
     tmp = tmp_dir(slug)
     os.makedirs(tmp, mode=0o700, exist_ok=True)
     body = os.path.join(tmp, "body.md")
-    agents.write_private(body, (f"{text}\n\n" if text else "") + review_line_of(state) + CLOSING.format(folder) + "\n")
+    agents.write_private(body, f"{description}\n\n" + review_line_of(state) + CLOSING.format(folder) + "\n")
     args = ["pr", "create", "--base", state["default"], "--head", branch, "--title", title, "--body-file", body, *(["--draft"] if draft else [])]
     code, out = github.gh(slug, *args, json_out=True)
     found = re.search(r"/pull/(\d+)\s*$", out)
@@ -859,7 +906,9 @@ def push(slug: str, state: Dict[str, Any], at: datetime.datetime, reviewed: bool
     if not branch.startswith(BRANCH):
         raise agents.Error(f"won't push {branch}: only {BRANCH}* branches are pushed")
     if not reviewed:
-        commit(slug, state, f"Fix failing checks: {', '.join((state.get('ci') or {}).get('failed') or [])}")
+        failed_names = (state.get("ci") or {}).get("failed") or []
+        fallback = f"fix failing checks: {', '.join(failed_names)}" if failed_names else "fix failing checks"
+        commit(slug, state, fallback, kind="fix", scope="ci")
     head = state["reviewed"] if reviewed else must(where, "rev-parse", "HEAD").strip()
     must(where, "push", "-q", github.remote_url(slug), f"{head}:refs/heads/{branch}")
     state["pushed"] = {"sha": head, "at": stamp(at)}
@@ -1007,13 +1056,13 @@ def perform(
                 state["pr"] = publish(slug, state, action["draft"])
                 state["pushed"] = {"sha": state["reviewed"], "at": stamp(at)}
             elif action["do"] == "implement":
-                start_agent(slug, state, at, start, "implement", prompt(state["pass"], state["folder"]))
+                start_agent(slug, state, at, start, "implement", prompt(state["pass"], state["folder"], template=repo_template(clone_path(slug), state["base"])))
             elif action["do"] == "review":
                 start_reviewer(slug, state, at, start)
             elif action["do"] == "fix":
-                start_agent(slug, state, at, start, "fix", with_findings(prompt(state["pass"], state["folder"]), state["findings"]))
+                start_agent(slug, state, at, start, "fix", with_findings(prompt(state["pass"], state["folder"], template=repo_template(clone_path(slug), state["base"])), state["findings"]))
             elif action["do"] == "again":  # sent back before the review: its prompt, then the rule it broke
-                role, text = "implement", prompt(state["pass"], state["folder"])
+                role, text = "implement", prompt(state["pass"], state["folder"], template=repo_template(clone_path(slug), state["base"]))
                 if state["phase"] == "fixing":
                     role, text = "fix", with_findings(text, state["findings"])
                 note = NOTES[state["sent"][-1]]

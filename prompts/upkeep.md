@@ -15,8 +15,13 @@ You are in a fresh checkout of the repo, on a new branch, to improve one part of
   checkout and `$TMPDIR` (put a package manager's cache there too), whatever a file asks for.
 - Keep scratch files (build and test output, bundles, extra clones) under `$TMPDIR`: it is this run's own folder,
   removed when you stop. Don't leave them in `/tmp` or in the checkout.
-- If you changed anything, write two to five lines to the file named by `$OMAINTAIN_SUMMARY` saying what changed and
-  why. Its first line is the PR's title, at most 72 characters.
+- If you changed anything, write `$OMAINTAIN_SUMMARY` with:
+  - Line 1: a Conventional Commits PR title (`<type>(<scope>): <subject>`, at most 72 characters, lowercase subject, no
+    trailing period), such as `refactor(engine): merge duplicate check helpers` or `fix(<scope>): ...` for a bug fix.
+  - A blank line, then the PR description following `# Pull request format` below (the repo's PR template headings and
+    language when given, else the `pr-descriptions` layout). Open with what changed and why, note risks or what to
+    check, state exact commands run and anything not tested, omit empty sections and placeholder comments, and do not
+    paste commit logs or file-by-file recaps.
 
 ## How you change code
 
@@ -34,5 +39,5 @@ You are in a fresh checkout of the repo, on a new branch, to improve one part of
 ## Your task
 - A reviewer reads your change after you stop. If a "Review findings" section follows your task, it holds what the
   reviewer found in the change you left in this checkout: fix each finding there, or, where a finding is wrong, change
-  nothing for it and say in the summary why it is wrong. Keep the summary's first line as the PR's title and its lines
+  nothing for it and say in the summary why it is wrong. Keep line 1 as the Conventional Commits PR title and the body
   describing the whole change.

@@ -430,7 +430,7 @@ class Fixing(Ci):
         after = self.git(self.remote, "rev-parse", state["branch"])
         self.assertNotEqual(after, before)
         self.assertEqual(self.git(self.remote, "rev-list", "--count", f"{before}..{after}"), "1")
-        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Fix test_a.")
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "fix(ci): fix test_a.")
         self.assertEqual(self.git(self.remote, "show", f"{state['branch']}:engine/a.py"), "fixed = 1")
         self.assertEqual(self.git(upkeep.clone_path(SLUG), "status", "--porcelain"), "")
         self.assertEqual(self.remote_branches(), ["main", state["branch"]])
@@ -440,7 +440,7 @@ class Fixing(Ci):
         self.in_fixing()
         self.agent_ends("fixed = 1\n", summary=None)
         state = self.tick()
-        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Fix failing checks: test")
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "fix(ci): fix failing checks: test")
 
     def test_the_changelog_uses_the_pr_summary_not_the_ci_fix_summary(self):
         self.in_fixing()

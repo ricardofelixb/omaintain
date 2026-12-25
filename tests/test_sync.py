@@ -83,7 +83,10 @@ class FakeGh:
         if args[:2] == ("pr", "edit"):
             for pr in self.prs:
                 if pr["number"] == int(args[2]):
-                    pr["title"] = args[args.index("--title") + 1]
+                    if "--title" in args:
+                        pr["title"] = args[args.index("--title") + 1]
+                    if "--body-file" in args:
+                        pr["body"] = Path(args[args.index("--body-file") + 1]).read_text()
             return 0, ""
         if args[:2] == ("pr", "ready"):
             undo = "--undo" in args
@@ -286,6 +289,7 @@ class SyncCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "work"
             self.git("clone", "-q", "-b", branch, str(bare), str(work), cwd=Path(tmp))
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
             (work / name).write_text(text)
             self.git("add", name, cwd=work)
             self.git("commit", "-q", "-m", f"change {name}", cwd=work)
@@ -755,6 +759,29 @@ class Entry(SyncCase):
         before = self.refs()
         self.assertEqual(self.main("run", "--dry-run"), 0)
         self.assertEqual((self.refs(), self.creates()), (before, []))
+
+    def test_sync_pr_body_uses_default_layout_with_upstream_subjects(self):
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.commit_to(self.upstream, "b.txt", "2")
+        self.assertEqual(self.run_forks(), [])
+        body = self.gh.prs[0]["body"]
+        for heading in ("## What", "## Why", "## What to check", "## Verified", "## Notes"):
+            self.assertIn(heading, body)
+        self.assertIn("- change a.txt", body)
+        self.assertIn("- change b.txt", body)
+        self.assertIn("Clean merge with no conflicts.", body)
+        self.assertIn("merge commit (never squash or rebase)", body)
+
+    def test_sync_pr_body_uses_forks_pr_template_when_present(self):
+        self.commit_to(self.origin, ".github/PULL_REQUEST_TEMPLATE.md", "## Qué cambia\n\n## Por qué\n\nCloses BAN-\n\n## Notas\n")
+        self.commit_to(self.upstream, "a.txt", "1")
+        self.assertEqual(self.run_forks(), [])
+        body = self.gh.prs[0]["body"]
+        for heading in ("## Qué cambia", "## Por qué", "## Notas"):
+            self.assertIn(heading, body)
+        self.assertNotIn("Closes BAN-", body)
+        self.assertIn("- change a.txt", body)
+        self.assertIn("merge commit (never squash or rebase)", body)
 
 
 if __name__ == "__main__":

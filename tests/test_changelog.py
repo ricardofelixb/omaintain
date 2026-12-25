@@ -248,6 +248,18 @@ class Changelog(SyncCase):
         facts = agents.Facts("me/app", "main", "main", "abc", ["README"], "sync/upstream", 1, "/tmp/x")
         self.assertIn(agents.changelog_path("me/app", 1), agents.prompt(facts, "text"))
 
+    def test_landed_removes_pr_body_files_up_to_merged_pr(self):
+        old_body = Path(agents.pr_body_path("me/app", 2))
+        cur_body = Path(agents.pr_body_path("me/app", 3))
+        next_body = Path(agents.pr_body_path("me/app", 4))
+        cur_body.parent.mkdir(parents=True, exist_ok=True)
+        for path in (old_body, cur_body, next_body):
+            path.write_text("body")
+        changelog.landed("me/app", "up/app", 3, "url-3", ["first"], True, sync.spawn)
+        self.assertFalse(old_body.exists())
+        self.assertFalse(cur_body.exists())
+        self.assertTrue(next_body.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

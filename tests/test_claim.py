@@ -198,6 +198,11 @@ class Claim(ClaimCase):
         text = prompt.read_text()
         for fact in ("me/app", "README", theirs, "#1", str(checkout)):
             self.assertIn(fact, text)
+        self.assertEqual(kwargs["env"]["OMAINTAIN_PR_BODY"], agents.pr_body_path("me/app", 1))
+        self.assertIn(f"PR description: {agents.pr_body_path('me/app', 1)}", text)
+        self.assertIn("# Pull request format", text)
+        self.assertIn("Conflicting files:", self.gh.prs[0]["body"])
+        self.assertIn("- `README`", self.gh.prs[0]["body"])
         self.assertIn(agents.instructions(), text)
 
     def test_the_agent_checkout_is_not_one_of_the_run_clones_and_the_log_survives_the_next_run(self):
@@ -855,8 +860,10 @@ class ReviewClaim(ClaimCase):
 
     def test_a_loop_waiting_for_its_usage_limit_keeps_its_claim_when_upstream_moves(self):
         _, claim = self.claimed_run()
+        future = self.clock + datetime.timedelta(days=14)
+        month = agents.MONTHS[future.month - 1].capitalize()
         with (self.agent_dir() / "me-app.run.log").open("a") as out:
-            out.write("[assistant] Weekly limit reached ∙ resets Dec 31, 1pm (UTC)\n")
+            out.write(f"[assistant] Weekly limit reached ∙ resets {month} {future.day}, 1pm (UTC)\n")
         Path(self.loop()["run"]["done"]).write_text("1\n")
         self.assertTrue(self.run_forks())
         self.commit_to(self.upstream, "README", "a different conflict\n")
