@@ -530,7 +530,7 @@ class After(Remote):
         self.assertEqual(args[args.index("--head") + 1], branch)
         self.assertEqual(args[args.index("--base") + 1], "main")
         self.assertEqual(args[args.index("--title") + 1], expected_title)
-        self.assertTrue(body.startswith("## What\n\n" + SAYS))
+        self.assertTrue(body.startswith("## What\n\n" + expected_title))
         self.assertIn("An Omaintain upkeep run made this change from folder `.`", body)
         line = f"Reviewed by the custom command m1, high effort, in {state['launches']} rounds: clean."
         self.assertEqual(body.splitlines()[-3:-1], [line, ""])  # one line, before the closing
@@ -616,6 +616,23 @@ class After(Remote):
             self.assertIn(heading, body)
         self.assertIn("They were duplicated.", body)
         self.assertNotIn("Closes BAN-", body)
+
+    def test_publish_omitting_what_changed_uses_title_without_duplicating_headings(self):
+        work = self.base / "work"
+        tpl = work / ".github/PULL_REQUEST_TEMPLATE.md"
+        tpl.parent.mkdir(parents=True, exist_ok=True)
+        tpl.write_text("## What changed\n\n## Why\n\n## How you tested it\n")
+        self.git(work, "add", "-A")
+        self.git(work, "commit", "-q", "-m", "add ovis template")
+        self.git(work, "push", "-q", str(self.remote), "main")
+        self.start()
+        self.finish(summary="refactor(engine): trim helper\n\n## Why\nDead code.\n\n## How you tested it\nRan tests.\n")
+        self.reviewed()
+        (_, _, body), = self.gh_calls
+        _, _, after_what = body.partition("## What changed\n\n")
+        what_section = after_what.split("\n\n## ", 1)[0]
+        self.assertEqual(what_section, "refactor(engine): trim helper")
+        self.assertEqual(body.count("Dead code."), 1)
 
     def test_an_agent_that_committed_itself_still_gets_its_work_pushed(self):
         self.start()

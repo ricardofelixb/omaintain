@@ -401,6 +401,68 @@ class TemplatesAndBodies(unittest.TestCase):
         self.assertIn("## Summary", extracted)
         self.assertNotIn("## Wrong Example", extracted)
 
+    def test_reordering_ovis_preserves_preamble_screenshots_and_agent_notes(self):
+        body = (
+            "Closes #123\n\n"
+            "## Why\nDead code.\n\n"
+            "## What changed\nTrim helper.\n\n"
+            "## How you tested it\n- [x] `tools/check.sh all`\n\n"
+            "## Screenshots\n![before](a.png)\n\n"
+            "## Notes\nRollout note.\n"
+        )
+        remapped = pr.format_upkeep_body(
+            body,
+            folder="engine",
+            summary_line="refactor(engine): trim helper",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", OVIS_TEMPLATE),
+        )
+        self.assertLess(remapped.index("## What changed"), remapped.index("## Why"))
+        self.assertLess(remapped.index("## Why"), remapped.index("## How you tested it"))
+        self.assertLess(remapped.index("## How you tested it"), remapped.index("## Screenshots"))
+        self.assertIn("## Screenshots\n\n![before](a.png)", remapped)
+        self.assertIn("Closes #123", remapped)
+        self.assertIn("Rollout note.", remapped)
+        self.assertEqual(remapped.count("- [x] `tools/check.sh all`"), 1)
+        self.assertNotIn("- [ ] `tools/check.sh all`", remapped)
+
+    def test_missing_what_changed_uses_only_single_line_title_without_duplicating_sections(self):
+        partial = "## Why\nDead code.\n\n## How you tested it\nRan tests."
+        remapped = pr.format_upkeep_body(
+            partial,
+            folder="engine",
+            summary_line="refactor(engine): trim helper\n\n## Why\nDead code.",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", OVIS_TEMPLATE),
+        )
+        _, _, after_what = remapped.partition("## What changed\n\n")
+        what_section = after_what.split("\n\n## ", 1)[0]
+        self.assertEqual(what_section, "refactor(engine): trim helper")
+        self.assertEqual(remapped.count("Dead code."), 1)
+
+    def test_skill_template_handles_tilde_and_nested_four_backtick_fences(self):
+        tilde_guide = (
+            "## Template\n\n"
+            "~~~markdown\n"
+            "## Summary\n\n"
+            "## Verified\n"
+            "~~~\n"
+        )
+        self.assertIn("## Summary", pr.skill_template(tilde_guide) or "")
+
+        nested_guide = (
+            "## Template\n\n"
+            "````markdown\n"
+            "## Summary\n\n"
+            "```sh\n"
+            "pytest\n"
+            "```\n\n"
+            "## Verified\n"
+            "````\n"
+        )
+        extracted = pr.skill_template(nested_guide) or ""
+        self.assertIn("## Summary", extracted)
+        self.assertIn("## Verified", extracted)
+        self.assertIn("pytest", extracted)
+
 
 if __name__ == "__main__":
     unittest.main()

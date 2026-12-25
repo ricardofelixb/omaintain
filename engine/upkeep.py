@@ -842,7 +842,7 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     description = pr.format_upkeep_body(
         pr.body_of(text),
         folder=folder,
-        summary_line=text or title,
+        summary_line=title,
         template=repo_template(where, state.get("base") or "HEAD"),
         guide=pr.pr_skill(),
     )
