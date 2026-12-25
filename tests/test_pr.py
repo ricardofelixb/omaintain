@@ -549,6 +549,53 @@ class TemplatesAndBodies(unittest.TestCase):
         self.assertNotIn("## What", reordered)
         self.assertNotIn("## Notes", reordered)
 
+    def test_localized_skill_prefers_matching_vorlage_block_over_earlier_slot_example(self):
+        guide = (
+            "# Leitfaden\n\n"
+            "## Beispiel\n\n"
+            "```markdown\n"
+            "## Tests\n"
+            "pytest\n"
+            "```\n\n"
+            "## Vorlage\n\n"
+            "```markdown\n"
+            "## Zusammenfassung\n\n"
+            "## Hintergrund\n\n"
+            "## Prüfungen\n"
+            "```\n"
+        )
+        body = (
+            "## Zusammenfassung\n\nEntfernt doppelten Hilfscode.\n\n"
+            "## Hintergrund\n\nZwei Kopien derselben Funktion.\n\n"
+            "## Prüfungen\n\n`pytest` bestanden."
+        )
+        self.assertEqual(
+            pr.format_upkeep_body(
+                body,
+                folder="engine",
+                summary_line="refactor(engine): trim helper",
+                guide=guide,
+            ),
+            body,
+        )
+
+        out_of_order = (
+            "## Prüfungen\n\n`pytest` bestanden.\n\n"
+            "## Zusammenfassung\n\nEntfernt doppelten Hilfscode.\n\n"
+            "## Hintergrund\n\nZwei Kopien derselben Funktion.\n"
+        )
+        reordered = pr.format_upkeep_body(
+            out_of_order,
+            folder="engine",
+            summary_line="refactor(engine): trim helper",
+            guide=guide,
+        )
+        self.assertLess(reordered.index("## Zusammenfassung"), reordered.index("## Hintergrund"))
+        self.assertLess(reordered.index("## Hintergrund"), reordered.index("## Prüfungen"))
+        self.assertIn("`pytest` bestanden.", reordered)
+        self.assertNotIn("## Tests", reordered)
+        self.assertNotIn("## Notes", reordered)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -345,6 +345,24 @@ def _is_subsequence(needles: Sequence[str], haystack: Sequence[str]) -> bool:
     return all(needle in it for needle in needles)
 
 
+def _pick_skill_block(blocks: Sequence[str], match_headings: Sequence[str]) -> Optional[str]:
+    wanted = set(match_headings)
+    if wanted:
+        best_block: Optional[str] = None
+        best_score = 0
+        for block in blocks:
+            score = sum(1 for name in set(_headings(block)) if name in wanted)
+            if score > best_score:
+                best_score = score
+                best_block = block
+        if best_block is not None:
+            return best_block
+    for block in blocks:
+        if any(_slot_for(name) for name in _headings(block)):
+            return block
+    return None
+
+
 def skill_template(guide: str, *, match_headings: Sequence[str] = ()) -> Optional[str]:
     """Extract a markdown PR template from a `pr-descriptions` guide, preferring fenced blocks under `## Template`."""
     if not guide.strip():
@@ -373,12 +391,10 @@ def skill_template(guide: str, *, match_headings: Sequence[str] = ()) -> Optiona
         match = HEADING.match(line)
         if match and len(match.group(1)) == 2:
             in_template_section = _normalize_heading(match.group(2)) == "template"
-    wanted = set(match_headings)
-    for block in template_blocks + other_blocks:
-        block_headings = _headings(block)
-        if any(_slot_for(name) for name in block_headings) or (wanted and any(name in wanted for name in block_headings)):
-            return block
-    return None
+    picked = _pick_skill_block(template_blocks, match_headings)
+    if picked is not None:
+        return picked
+    return _pick_skill_block(other_blocks, match_headings)
 
 
 def _render_with_layout(
