@@ -81,9 +81,11 @@ class Rotation(unittest.TestCase):
 
     def test_the_prompt_is_the_unattended_rules_then_the_pass_for_the_folder(self):
         rules = (ROOT / "prompts" / "upkeep.md").read_text()
-        told = upkeep.prompt("simplify", "engine")
+        told = upkeep.prompt("simplify", "engine", guide="")
         self.assertTrue(told.startswith(rules.rstrip()))
-        self.assertTrue(told.rstrip().endswith(upkeep.PASSES["simplify"].replace("{}", "engine")))
+        self.assertIn(upkeep.PASSES["simplify"].replace("{}", "engine"), told)
+        self.assertIn("# Pull request format", told)
+        self.assertIn("refactor(engine):", told)
         for rule in ("Nobody", "$OMAINTAIN_SUMMARY", "$TMPDIR", "72 characters", "no commit"):
             self.assertIn(rule.lower(), rules.lower())
 
@@ -519,15 +521,16 @@ class After(Remote):
         self.assertEqual((state["phase"], state["pr"]), ("draft", {"number": 12, "url": f"https://github.com/{SLUG}/pull/12"}))
         branch = state["branch"]
         self.assertEqual(self.remote_branches(), ["main", branch])
-        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", branch), SAYS[:72])
+        expected_title = upkeep.title_of(SAYS, ".")
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", branch), expected_title)
         self.assertEqual(self.git(self.remote, "diff", "--name-only", f"main..{branch}").split(), ["engine/a.py", "engine/new.py"])
         (slug, args, body), = self.gh_calls
         self.assertEqual((slug, args[:2]), (SLUG, ("pr", "create")))
         self.assertIn("--draft", args)
         self.assertEqual(args[args.index("--head") + 1], branch)
         self.assertEqual(args[args.index("--base") + 1], "main")
-        self.assertEqual(args[args.index("--title") + 1], SAYS[:72])
-        self.assertTrue(body.startswith(SAYS))
+        self.assertEqual(args[args.index("--title") + 1], expected_title)
+        self.assertTrue(body.startswith("## What\n\n" + SAYS))
         self.assertIn("An Omaintain upkeep run made this change from folder `.`", body)
         line = f"Reviewed by the custom command m1, high effort, in {state['launches']} rounds: clean."
         self.assertEqual(body.splitlines()[-3:-1], [line, ""])  # one line, before the closing
@@ -543,8 +546,10 @@ class After(Remote):
         state = self.reviewed()
         self.assertEqual(state["phase"], "checks")  # ready, and waiting for its checks
         self.assertNotIn("--draft", self.gh_calls[0][1])
-        self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "Merge two helpers")
-        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Merge two helpers")
+        self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "refactor: merge two helpers")
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "refactor: merge two helpers")
+        self.assertNotIn("Merge two helpers", self.gh_calls[0][2])
+        self.assertTrue(self.gh_calls[0][2].startswith("They were copies.\n\n"))
 
     def test_a_long_first_line_is_cut_to_72_characters_and_no_summary_names_the_folder(self):
         self.start()
@@ -555,8 +560,45 @@ class After(Remote):
         self.start()
         self.finish(summary=None)
         state = self.reviewed()
-        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "Simplify .")
-        self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "Simplify .")
+        self.assertEqual(self.git(self.remote, "log", "-1", "--format=%s", state["branch"]), "refactor: simplify root")
+        self.assertEqual(self.gh_calls[0][1][self.gh_calls[0][1].index("--title") + 1], "refactor: simplify root")
+        self.assertIn("## What\n\nrefactor: simplify root", self.gh_calls[0][2])
+
+    def test_prompt_uses_repo_pr_template_when_present_else_skill_else_default(self):
+        work = self.base / "work"
+        tpl = work / ".github/PULL_REQUEST_TEMPLATE.md"
+        tpl.parent.mkdir(parents=True, exist_ok=True)
+        tpl.write_text("## Qué cambia\n\n<!-- comment -->\n")
+        self.git(work, "add", "-A")
+        self.git(work, "commit", "-q", "-m", "add pr template")
+        self.git(work, "push", "-q", str(self.remote), "main")
+        self.tend()
+        argv, _ = self.starts[0]
+        prompt_text = Path(argv[-1].split("__ofm_prompt_0=")[1].split("; ")[0].strip("'")).read_text()
+        self.assertIn(".github/PULL_REQUEST_TEMPLATE.md", prompt_text)
+        self.assertIn("## Qué cambia", prompt_text)
+
+        skill = self.base / ".agents/skills/pr-descriptions/SKILL.md"
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text("---\nname: pr-descriptions\n---\n\n# Global PR Guide\n")
+        with_skill = upkeep.prompt("simplify", "engine", template=None)
+        self.assertIn("# Global PR Guide", with_skill)
+
+        skill.unlink()
+        with_default = upkeep.prompt("simplify", "engine", template=None)
+        self.assertIn("## What to check", with_default)
+
+    def test_publish_separates_conventional_title_from_body_and_falls_back_when_single_line(self):
+        self.start()
+        summary = "refactor(engine): merge duplicate helpers\n\n## What\nMerged two copies.\n\n## Verified\nRan unittest.\n"
+        self.finish(summary=summary)
+        state = self.reviewed()
+        (_, args, body), = self.gh_calls
+        self.assertEqual(args[args.index("--title") + 1], "refactor(engine): merge duplicate helpers")
+        self.assertNotIn("refactor(engine): merge duplicate helpers", body)
+        self.assertTrue(body.startswith("## What\nMerged two copies.\n\n## Verified\nRan unittest.\n\n"))
+        self.assertIn("An Omaintain upkeep run made this change from folder `.`", body)
+        self.assertEqual(state["pr"]["number"], 12)
 
     def test_an_agent_that_committed_itself_still_gets_its_work_pushed(self):
         self.start()
@@ -575,7 +617,7 @@ class After(Remote):
         self.git(clone, "commit", "-q", "-m", "test: the last folder", "--", "tests/t.py")
         self.finish(summary="Fix the pick\n\nBUG(last-folder): the last folder was skipped\n")
         self.assertEqual(self.advance()["phase"], "reviewing")
-        self.assertEqual(self.git(clone, "log", "--format=%s", "main..HEAD").splitlines(), ["Fix the pick", "test: the last folder"])
+        self.assertEqual(self.git(clone, "log", "--format=%s", "main..HEAD").splitlines(), ["fix: fix the pick", "test: the last folder"])
         self.assertIn("# The agent's self-audit\n\nChecked the diff.", (Path(upkeep.tmp_dir(SLUG)) / "prompt.md").read_text())
 
     def test_a_fix_round_that_rewords_its_bug_line_goes_to_review_and_one_with_a_new_bug_goes_back(self):

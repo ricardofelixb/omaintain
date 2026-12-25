@@ -232,7 +232,7 @@ class Loop(Remote):
         # the change under review is committed: the diff has it and the tree is clean
         self.assertEqual(self.git(clone, "status", "--porcelain"), "")
         self.assertEqual(self.git(clone, "diff", "--name-only", f"{state['base']}..HEAD").split(), ["engine/a.py"])
-        self.assertEqual(self.git(clone, "log", "-1", "--format=%s"), SAYS[:72])
+        self.assertEqual(self.git(clone, "log", "-1", "--format=%s"), upkeep.title_of(SAYS, "."))
 
     def test_the_log_has_a_long_verdict_whole_and_the_state_its_capped_findings(self):
         self.start()

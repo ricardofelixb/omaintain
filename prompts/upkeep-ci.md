@@ -20,4 +20,4 @@ below.
   failure is not caused by this change and nothing in the repo can fix it (a flaky test, a service that is down),
   change nothing and say so in the summary: the engine runs the failed jobs again.
 - If you changed anything, write one to three lines to the file named by `$OMAINTAIN_SUMMARY` saying what you fixed.
-  Its first line is the commit's subject, at most 72 characters.
+  Its first line is a Conventional Commits subject (`fix(ci): ...` or `fix(<scope>): ...`), at most 72 characters.
