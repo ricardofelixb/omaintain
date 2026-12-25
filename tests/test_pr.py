@@ -463,6 +463,58 @@ class TemplatesAndBodies(unittest.TestCase):
         self.assertIn("## Verified", extracted)
         self.assertIn("pytest", extracted)
 
+    def test_remapping_ovis_preserves_what_to_check_guidance_in_notes(self):
+        body = (
+            "## Why\nDead code.\n\n"
+            "## What changed\nTrim helper.\n\n"
+            "## What to check\nReview rollback on a shared checkout.\n\n"
+            "## How you tested it\nRan unit tests.\n"
+        )
+        remapped = pr.format_upkeep_body(
+            body,
+            folder="engine",
+            summary_line="refactor(engine): trim helper",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", OVIS_TEMPLATE),
+        )
+        self.assertLess(remapped.index("## What changed"), remapped.index("## Why"))
+        self.assertLess(remapped.index("## Why"), remapped.index("## How you tested it"))
+        self.assertIn("## Notes", remapped)
+        self.assertIn("Review rollback on a shared checkout.", remapped)
+
+    def test_inline_triple_backtick_code_span_is_not_treated_as_code_fence(self):
+        description = (
+            "## What changed\n\n"
+            "``` `foo` ``` is normalized.\n\n"
+            "## Why\n\n"
+            "Avoid parsing inline code spans as fences.\n\n"
+            "## How you tested it\n\n"
+            "Ran unit tests."
+        )
+        formatted = pr.format_upkeep_body(
+            description,
+            folder="engine",
+            summary_line="fix(pr): handle inline code spans",
+            template=(".github/PULL_REQUEST_TEMPLATE.md", OVIS_TEMPLATE),
+        )
+        self.assertEqual(formatted, description)
+        self.assertEqual(formatted.count("## Why"), 1)
+        self.assertEqual(formatted.count("## How you tested it"), 1)
+
+        guide = (
+            "# Guide\n\n"
+            "Inline span:\n"
+            "``` `foo` ```\n\n"
+            "## Template\n\n"
+            "```markdown\n"
+            "## Summary\n\n"
+            "## Why\n\n"
+            "## Verified\n"
+            "```\n"
+        )
+        extracted = pr.skill_template(guide) or ""
+        self.assertIn("## Summary", extracted)
+        self.assertIn("## Verified", extracted)
+
 
 if __name__ == "__main__":
     unittest.main()

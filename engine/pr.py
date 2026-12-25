@@ -225,19 +225,26 @@ def _slot_for(heading_text: str) -> Optional[str]:
     return None
 
 
-FENCE_OPEN = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+NOTES_GENERIC = frozenset({"note", "notes", "nota", "notas"})
 
 
 def _open_fence(line: str) -> Optional[Tuple[str, int]]:
     match = FENCE_OPEN.match(line)
     if not match:
         return None
-    token = match.group(1)
+    token, info = match.groups()
+    if token[0] == "`" and "`" in info:
+        return None
     return token[0], len(token)
 
 
 def _closes_fence(line: str, fence: Tuple[str, int]) -> bool:
-    return re.match(rf"^\s{{0,3}}{re.escape(fence[0])}{{{fence[1]},}}\s*$", line) is not None
+    return re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{fence[1]},}}[ \t]*$", line) is not None
+
+
+def _demote_heading(heading_line: str) -> str:
+    return re.sub(r"^#{1,2}\s+", "### ", heading_line)
 
 
 def fill_template(
@@ -260,7 +267,7 @@ def fill_template(
         if not value:
             continue
         parts: List[str] = []
-        if exact_value is None and slot == "verified" and not any(CHECKBOX.match(line) for line in value.splitlines()):
+        if slot == "verified" and not any(CHECKBOX.match(line) for line in value.splitlines()):
             boxes = [line.rstrip() for line in body_text.splitlines() if CHECKBOX.match(line)]
             if boxes:
                 parts.append("\n".join(boxes))
@@ -467,6 +474,19 @@ def fallback_upkeep_body(
     return _render_default(sections)
 
 
+def _active_layout(
+    template: Optional[Tuple[str, str]] = None,
+    guide: str = "",
+) -> Tuple[str, bool]:
+    """Pick the active PR layout text and whether it came from an explicit repo template or skill."""
+    if template is not None and any(_slot_for(h) for h in _headings(template[1])):
+        return template[1], True
+    extracted = skill_template(guide)
+    if extracted is not None:
+        return extracted, True
+    return DEFAULT_LAYOUT, False
+
+
 def format_upkeep_body(
     description: str,
     *,
@@ -480,11 +500,10 @@ def format_upkeep_body(
     cleaned = description.strip()
     if not cleaned:
         return fallback_upkeep_body(folder, fallback_line, template=template, guide=guide)
-    extracted_skill = skill_template(guide) if template is None else None
-    active_layout = template[1] if template is not None else (extracted_skill or DEFAULT_LAYOUT)
+    active_layout, explicit = _active_layout(template, guide)
     layout_headings = _headings(active_layout)
     present = _headings(cleaned)
-    core_slots = ("what", "why", "verified") if (template is not None or extracted_skill is not None) else ("what", "verified")
+    core_slots = ("what", "why", "verified") if explicit else ("what", "verified")
     required = [h for h in layout_headings if _slot_for(h) in core_slots]
     if present and _is_subsequence(present, layout_headings) and all(h in present for h in required):
         return cleaned
@@ -497,38 +516,39 @@ def format_upkeep_body(
         "notes": "",
     }
     preamble, parsed_sections = _parse_sections(cleaned)
-    exact: Dict[str, List[str]] = {}
+    template_headings = set(layout_headings)
+    slot_targets: Dict[str, str] = {}
+    for heading_name in layout_headings:
+        slot = _slot_for(heading_name)
+        if slot and slot not in slot_targets:
+            slot_targets[slot] = heading_name
+
+    placed: Dict[str, List[str]] = {}
     unplaced: List[str] = [preamble] if preamble else []
-    has_notes_heading = any(_slot_for(h) == "notes" for h in layout_headings)
     if not parsed_sections:
         mapped["what"] = cleaned
         unplaced = []
     else:
-        template_headings = set(layout_headings)
-        collected: Dict[str, List[str]] = {}
         for h_line, norm, body_text in parsed_sections:
             if not body_text:
                 continue
             slot = _slot_for(norm)
-            if norm in template_headings and slot is None:
-                exact.setdefault(norm, []).append(body_text)
-            elif slot:
-                collected.setdefault(slot, []).append(body_text)
+            if norm in template_headings:
+                placed.setdefault(norm, []).append(body_text)
+            elif slot and slot in slot_targets:
+                placed.setdefault(slot_targets[slot], []).append(body_text)
+            elif slot == "notes" and norm in NOTES_GENERIC:
+                unplaced.append(body_text)
             else:
-                unplaced.append(f"{h_line}\n\n{body_text}")
-        for slot, parts in collected.items():
-            mapped[slot] = "\n\n".join(parts)
-    by_heading = {k: "\n\n".join(v) for k, v in exact.items()}
-    if unplaced and has_notes_heading:
-        mapped["notes"] = "\n\n".join([mapped["notes"], *unplaced]) if mapped["notes"] else "\n\n".join(unplaced)
+                unplaced.append(f"{_demote_heading(h_line)}\n\n{body_text}")
+
+    notes_target = slot_targets.get("notes")
+    if unplaced and notes_target is not None:
+        placed.setdefault(notes_target, []).extend(unplaced)
         unplaced = []
-    rendered = _render_with_layout(mapped, template=template, guide=guide, by_heading=by_heading) or _render_default(mapped)
-    trailing: List[str] = []
-    if not has_notes_heading:
-        if mapped["notes"].strip():
-            trailing.append(mapped["notes"].strip())
-        if unplaced:
-            trailing.extend(unplaced)
-    if trailing:
-        rendered = f"{rendered}\n\n## Notes\n\n" + "\n\n".join(trailing)
+
+    by_heading = {k: "\n\n".join(v) for k, v in placed.items()}
+    rendered = fill_template(active_layout, mapped, by_heading=by_heading) or _render_default(mapped)
+    if unplaced:
+        rendered = f"{rendered}\n\n## Notes\n\n" + "\n\n".join(unplaced)
     return rendered
