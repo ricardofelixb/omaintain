@@ -789,9 +789,10 @@ def conventions() -> str:
     return skills.body() if config.conventions() else ""
 
 
-def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False) -> str:
+def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False, pr_format: str = "") -> str:
     """What the agent is told: the facts of this conflict, then the instructions, then the fork conventions when the
-    user turned them on. With `review`, a second agent reviews the merge, and the PR is left a draft for the engine."""
+    user turned them on, then the PR format section when given. With `review`, a second agent reviews the merge, and
+    the PR is left a draft for the engine."""
     pr = f"its draft PR is #{facts.pr}" if facts.pr else "its draft PR is the one open from it"
     shown = ", ".join(map(printable, facts.files))
     lines = [
@@ -804,6 +805,7 @@ def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False)
         f"- Checkout: {facts.checkout} (remotes `origin`, the fork, and `upstream`).",
         MERGE_REPORT,
         f"- Changelog: {changelog_path(facts.slug, facts.pr)}, the file to write what upstream changed to.",
+        f"- PR description: {pr_body_path(facts.slug, facts.pr)}, the file to write the updated PR description to.",
     ]
     if facts.lacks_base:
         lines.append(f"- The branch lacks the newest commits of the fork's `{facts.base}`: also merge `origin/{facts.base}` into it, before upstream.")
@@ -812,6 +814,8 @@ def prompt(facts: Facts, text: str, conventions: str = "", review: bool = False)
     told = "\n".join(lines) + "\n\n" + text
     if conventions:
         told = f"{told.rstrip()}\n\n# Fork conventions\n\n{UNATTENDED}\n\n{conventions}"
+    if pr_format:
+        told = f"{told.rstrip()}\n\n{pr_format.rstrip()}"
     return told
 
 
@@ -851,6 +855,11 @@ def changelog_dir(slug: str) -> str:
 def changelog_path(slug: str, number: Optional[int] = None) -> str:
     """The conflict agent's summary for this PR, not the next one it might already be working on."""
     return os.path.join(changelog_dir(slug), f"conflict-{number}.md" if number else "conflict.md")
+
+
+def pr_body_path(slug: str, number: Optional[int] = None) -> str:
+    """The conflict agent's PR description for this PR, not the next one it might already be working on."""
+    return os.path.join(changelog_dir(slug), f"pr-body-{number}.md" if number else "pr-body.md")
 
 
 def checkout_path(slug: str) -> str:

@@ -14,7 +14,7 @@ import subprocess
 import time
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Tuple
 
-from engine import agents, config, github
+from engine import agents, config, github, pr as pr_fmt
 
 BRANCH = "sync/upstream"
 # the subjects of the commits that hand the branch to an agent: for upstream's conflicts, and for the failing checks of
@@ -610,7 +610,11 @@ def launch(slug: str, state: Dict[str, Any], preset: agents.Preset, cmd: str, wh
     for stale in (done, audit_file(slug)) if role == "resolver" else (done,):  # each resolver run writes its own audit
         with contextlib.suppress(FileNotFoundError):
             os.unlink(stale)
-    env = {**environment(state), **({"OMAINTAIN_AUDIT": audit_file(slug)} if role == "resolver" else {})}
+    env = {
+        **environment(state),
+        **({"OMAINTAIN_AUDIT": audit_file(slug)} if role == "resolver" else {}),
+        **({"OMAINTAIN_PR_BODY": agents.pr_body_path(slug, state["facts"].get("pr"))} if role == "resolver" and not state["facts"].get("checks") else {}),
+    }
     unit = re.sub(r"[^A-Za-z0-9_.-]", "-", f"{config.NAME}-{slug.replace('/', '-')}-{role}-{round_}-{time.time_ns()}")
     head = agents.heading(f"{role} round {round_}", preset)
     found = agents.start(
@@ -738,19 +742,27 @@ def is_draft(slug: str, pr: int) -> bool:
     return listed is not None and listed.get(int(pr), True)
 
 
-def add_review_line(slug: str, pr: int, line: str) -> bool:
-    """Put `line` at the end of the sync PR's body, in place of an earlier one; whether it took."""
-    code, out = github.gh(slug, "pr", "view", str(pr), "--json", "body", json_out=True)  # JSON: its strip keeps the body's own blanks
-    try:
-        body = str(json.loads(out)["body"]) if code == 0 else None
-    except (ValueError, KeyError, TypeError):
-        body = None
+def add_review_line(slug: str, pr: int, line: str, *, use_written: bool = True) -> bool:
+    """Put `line` at the end of the sync PR's body, in place of an earlier one; whether it took. Uses the conflict
+    agent's PR description file when `use_written` is true and it is non-empty."""
+    written_path = agents.pr_body_path(slug, pr)
+    written = github.redact(pr_fmt.read_plain(written_path)).strip() if use_written else ""
+    if written:
+        body: Optional[str] = pr_fmt.ensure_merge_commit_note(written)
+    else:
+        code, out = github.gh(slug, "pr", "view", str(pr), "--json", "body", json_out=True)  # JSON: its strip keeps the body's own blanks
+        try:
+            body = str(json.loads(out)["body"]) if code == 0 else None
+        except (ValueError, KeyError, TypeError):
+            body = None
     if body is None:
         return False
     path = agents.named(slug, ".body.md")
     agents.write_private(path, with_review_line(body, line))
     code = github.gh(slug, "pr", "edit", str(pr), "--body-file", path)[0]
     agents.remove(path)  # the body is the PR's, not a file to leave behind
+    if written and code == 0:
+        agents.remove(written_path)  # later CI-fix reviews read the live PR body instead of overwriting it
     return code == 0
 
 
@@ -788,7 +800,9 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
                 say(f"{slug}: review: clean")
         elif action["do"] == "review-line" and pr:
             who = state.get("reviewer")  # none for a loop saved before it was kept and cleared its run: no line, not a guess
-            state["lined"] = not who or add_review_line(slug, pr, review_line(who, state.get("launches", state["round"])))
+            state["lined"] = not who or add_review_line(
+                slug, pr, review_line(who, state.get("launches", state["round"])), use_written=not state["facts"].get("checks")
+            )
             if not state["lined"]:
                 say(f"{slug}: adding the review line to sync PR #{pr} failed")
         elif action["do"] == "draft-pr" and pr:

@@ -112,7 +112,7 @@ def landed(
         if messages and not agent_pr:
             os.makedirs(os.path.dirname(summary_path(slug, number)), mode=0o700, exist_ok=True)
         for name in os.listdir(folder):
-            match = re.fullmatch(r"conflict-(\d+)\.md", name)
+            match = re.fullmatch(r"(?:conflict|pr-body)-(\d+)\.md", name)
             if match and int(match[1]) <= number:
                 agents.remove(os.path.join(folder, name))
     if agent_pr:

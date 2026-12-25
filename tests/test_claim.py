@@ -198,6 +198,11 @@ class Claim(ClaimCase):
         text = prompt.read_text()
         for fact in ("me/app", "README", theirs, "#1", str(checkout)):
             self.assertIn(fact, text)
+        self.assertEqual(kwargs["env"]["OMAINTAIN_PR_BODY"], agents.pr_body_path("me/app", 1))
+        self.assertIn(f"PR description: {agents.pr_body_path('me/app', 1)}", text)
+        self.assertIn("# Pull request format", text)
+        self.assertIn("Conflicting files:", self.gh.prs[0]["body"])
+        self.assertIn("- `README`", self.gh.prs[0]["body"])
         self.assertIn(agents.instructions(), text)
 
     def test_the_agent_checkout_is_not_one_of_the_run_clones_and_the_log_survives_the_next_run(self):

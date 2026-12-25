@@ -34,10 +34,10 @@ import socket
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, changelog, checks, ci, config, copies, github, review, runner, schedule, seen, tags, watch
+from engine import agents, changelog, checks, ci, config, copies, github, pr as pr_fmt, review, runner, schedule, seen, tags, watch
 from engine.ci import GRACE, Failed, Run  # noqa: F401  (GRACE: the fork tests read sync.GRACE)
 
 REPORT_VERSION = 1
@@ -367,7 +367,7 @@ class Job:
             raise Failed(f"push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}")
         self.note(claim, now())
         self.log(f"claimed {BRANCH} for an agent: conflicts in {shown}")
-        self.open_pr(news, draft=True)
+        self.open_pr(news, draft=True, files=files)
         self.start_agent(preset, claim, theirs, files, not self.is_ancestor(f"origin/{self.base}", parent), reviewed)
         self.request_serviced = True  # the agent took the request; upstream is not synced yet
 
@@ -497,8 +497,10 @@ class Job:
                     if fixing:
                         raise OSError("not a conflict")  # the conflict agent's changelog stays as it wrote it
                     path = agents.changelog_path(slug, number)
+                    body_path = agents.pr_body_path(slug, number)
                     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
                     agents.write_private(path, "")
+                    agents.write_private(body_path, "")
                 except OSError as error:
                     if not fixing:
                         self.log(f"couldn't prepare the conflict changelog: {error}")
@@ -508,10 +510,22 @@ class Job:
                 if fixing:
                     told = agents.ci_prompt(facts, *fixing, agents.conventions(), review=reviewed)
                 else:
-                    told = agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed)
+                    template = self.repo_template()
+                    pr_format = pr_fmt.format_section(
+                        template=template,
+                        guide=pr_fmt.pr_skill(),
+                        extra=(
+                            "Include each conflict and how it was resolved, any fork change upstream replaced with its "
+                            "upstream commit, the checks you ran and their results, and keep the note to merge by hand "
+                            "with a merge commit (never squash or rebase)."
+                        ),
+                    )
+                    told = agents.prompt(facts, agents.instructions(), agents.conventions(), review=reviewed, pr_format=pr_format)
                 with open(prompt_path, "w") as f:
                     f.write(review.resolver_prompt(slug, told, loop) if loop is not None else told)
                 env = {name: value for name, value in {**os.environ, **self.identity}.items() if name != "CI"}  # as a person runs
+                if not fixing:
+                    env["OMAINTAIN_PR_BODY"] = agents.pr_body_path(slug, number)
                 if loop is None:
                     unit = f"{config.NAME}-{slug.replace('/', '-')}-resolver-{time.time_ns()}"
                     tmp, done = agents.tmp_dir(slug), agents.named(slug, ".done")
@@ -621,19 +635,35 @@ class Job:
             self.must("push", "-q", f"--force-with-lease={ref}:{tip}", "origin", f":{ref}")
         return "removed"
 
-    def open_pr(self, news: int, draft: bool = False) -> None:
+    def repo_template(self) -> Optional[Tuple[str, str]]:
+        """Read the fork's PR template from origin/<base>; None when absent or unreadable."""
+        try:
+            return pr_fmt.read_template(lambda *a: self.git(*a, raw=True), f"origin/{self.base}")
+        except OSError:
+            return None
+
+    def upstream_subjects(self) -> List[str]:
+        """Commit subjects upstream brings relative to origin/<base>, newest first, capped at 50."""
+        code, out = self.git("log", "--no-merges", "--format=%s", "-n", "50", f"origin/{self.base}..upstream/{self.theirs}")
+        return [line.strip() for line in out.splitlines() if line.strip()] if code == 0 else []
+
+    def open_pr(self, news: int, draft: bool = False, files: Sequence[str] = ()) -> None:
         if self.prs():
             return  # another machine opened it first
         self.squashed()
         if self.dry:
             return self.log(f'would open PR "{TITLE}" into {self.base}')
-        body = (
-            f"Merges the {news} new commits of upstream's {self.theirs} into {self.base}. "
-            "omaintain merges this PR once its checks pass."
+        body = pr_fmt.sync_body(
+            parent=self.fork.parent,
+            theirs=self.theirs,
+            base=self.base,
+            news=news,
+            subjects=self.upstream_subjects(),
+            draft=draft,
+            files=files,
+            local_checks=bool(self.settings["localChecks"]),
+            template=self.repo_template(),
         )
-        body += " If you merge it by hand, use a merge commit (never squash or rebase): it keeps upstream's history linked."
-        if draft:
-            body += " They conflict with the fork's own changes: an agent resolves them and pushes its merge onto this branch."
         args = ["--head", BRANCH, "--base", self.base, "--title", TITLE, "--body", body] + (["--draft"] if draft else [])
         code, out = github.gh(self.fork.slug, "pr", "create", *args)
         if code == 0:
@@ -703,9 +733,22 @@ class Job:
         return made is None or now().timestamp() - made < CLAIM_WAIT
 
     def ready(self, number: int) -> None:
-        """A draft that has waited out its agent: ready, so that its checks run."""
+        """A draft that has waited out its agent: publish any PR description it wrote, then ready it so checks run."""
         if self.dry:
             return self.log(f"would mark sync PR #{number} ready")
+        written_path = agents.pr_body_path(self.fork.slug, number)
+        written = github.redact(pr_fmt.read_plain(written_path)).strip()
+        if written:
+            tmp_body = agents.named(self.fork.slug, ".body.md")
+            try:
+                agents.write_private(tmp_body, pr_fmt.ensure_merge_commit_note(written) + "\n")
+                edit_code, _ = github.gh(self.fork.slug, "pr", "edit", str(number), "--body-file", tmp_body)
+                if edit_code == 0:
+                    agents.remove(written_path)
+            except OSError:
+                pass
+            finally:
+                agents.remove(tmp_body)
         code, out = github.gh(self.fork.slug, "pr", "ready", str(number))
         if code:
             raise Failed(f"marking sync PR #{number} ready failed (exit {code}): {github.last(out)}")

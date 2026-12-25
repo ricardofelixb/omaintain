@@ -379,6 +379,45 @@ class ReviewLine(unittest.TestCase):
         self.assertEqual(review.who_from_label("Claude Code (default model, default effort)"), {"name": "Claude Code", "model": "", "effort": ""})
         self.assertIsNone(review.who_from_label(""))
 
+    def test_add_review_line_uses_written_pr_body_redacts_ignores_symlink_and_skips_ci_fix(self):
+        edited, viewed = [], []
+
+        def gh(slug, *args, json_out=False):
+            if args[:2] == ("pr", "view"):
+                viewed.append(args)
+                return 0, json.dumps({"body": "Existing PR body."})
+            if args[:2] == ("pr", "edit"):
+                edited.append(Path(args[args.index("--body-file") + 1]).read_text())
+            return 0, ""
+
+        body_path = Path(agents.pr_body_path("me/app", 1))
+        body_path.parent.mkdir(parents=True, exist_ok=True)
+        body_path.write_text("## What\nMerged upstream with token ghp_" + "a" * 30 + "\n")
+        with mock.patch.object(github, "gh", gh):
+            self.assertTrue(review.add_review_line("me/app", 1, "Reviewed by Codex, in 1 round: clean."))
+        self.assertEqual(viewed, [])
+        self.assertFalse(body_path.exists())
+        self.assertNotIn("ghp_", edited[0])
+        self.assertIn("merge commit (never squash or rebase)", edited[0])
+        self.assertTrue(edited[0].endswith("Reviewed by Codex, in 1 round: clean.\n"))
+
+        # CI-fix review rounds ignore pr-body-<n>.md and read the live PR body.
+        body_path.write_text("## Should not overwrite\n")
+        with mock.patch.object(github, "gh", gh):
+            self.assertTrue(review.add_review_line("me/app", 1, "L", use_written=False))
+        self.assertEqual(len(viewed), 1)
+        self.assertTrue(edited[1].startswith("Existing PR body."))
+        body_path.unlink()
+
+        # Symlink at pr-body-<n>.md is refused.
+        real = body_path.parent / "secret.md"
+        real.write_text("secret content")
+        os.symlink(real, body_path)
+        with mock.patch.object(github, "gh", gh):
+            self.assertTrue(review.add_review_line("me/app", 1, "L"))
+        self.assertEqual(len(viewed), 2)
+        self.assertNotIn("secret content", edited[2])
+
     def test_a_loop_that_needs_you_adds_nothing(self):
         state = {**review.begin(CLAIM, FACTS), "phase": "reviewing", "round": 1, "launches": 1, "reviewed": PUSH1, "reviewer": {"name": "Codex"}}
         _, actions = review.step(state, seen(head=OTHER, verdict="VERDICT: clean"), T0)
