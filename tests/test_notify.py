@@ -106,6 +106,7 @@ class Delivery(unittest.TestCase):
         self.send()
         self.assertEqual(self.commands, [])
         self.ledger.unlink()
+        self.ledger.with_name("notified.lock").unlink()
         self.ledger.parent.rmdir()
         self.ledger.parent.write_text("not a directory")
         self.send()

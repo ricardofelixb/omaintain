@@ -185,6 +185,14 @@ def settings() -> Dict[str, bool]:
     return {name: held[name] if isinstance(held.get(name), bool) else default for name, default in SETTINGS.items()}
 
 
+def alma() -> Dict[str, str]:
+    """Optional destinations for notices: an Alma thread ID or the bot whose DM thread to use."""
+    held = load().get("alma")
+    if not isinstance(held, dict):
+        return {}
+    return {key: held[key].strip() for key in ("threadId", "bot") if isinstance(held.get(key), str) and held[key].strip()}
+
+
 def schedule() -> Dict[str, Any]:
     """When all forks sync: every `day` or `week`, on which `weekday` of a week, at which `hour`; the default for
     one the config lacks or holds wrong."""
