@@ -21,6 +21,11 @@ class Hermetic(unittest.TestCase):
         self.assertEqual(found.stdout.strip(), str(STAND_INS / "systemd-run"))  # what a program a test starts finds
         self.assertNotIn("INVOCATION_ID", os.environ)
 
+    def test_alma_is_the_stand_in_even_in_a_child_process(self):
+        self.assertEqual(shutil.which("alma"), str(STAND_INS / "alma"))
+        done = subprocess.run(["alma", "bot", "show", "maintainer"], capture_output=True, check=False)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (127, b"", b""))
+
     def test_every_test_file_loads_the_stand_in(self):
         for path in sorted(Path(__file__).parent.glob("test_*.py")):
             self.assertRegex(path.read_text(), r"(?m)^from (support|test_sync) import ", path.name)
