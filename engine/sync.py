@@ -933,12 +933,9 @@ class Job:
             if not found:
                 return
             number, head, when = int(found["number"]), found["headRefOid"], found["mergedAt"]
-            pr = PR(number, head, found.get("title") or TITLE, found["url"])
             if not changelog.newer(slug, number, when):
-                saved = changelog.shown(slug) or {}
-                if saved.get("pr") == number:  # retry a notice that didn't take the first time
-                    self.notify_merged(pr, saved.get("lines") or saved.get("titles") or [])
                 return
+            pr = PR(number, head, found.get("title") or TITLE, found["url"])
             merged = found["mergeCommit"]["oid"]
             if not SHA.fullmatch(head) or not SHA.fullmatch(merged) or not self.rev(merged):
                 return  # the fetch preceded the merge; the next run will have it

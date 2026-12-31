@@ -18,7 +18,7 @@ KEPT = 500
 def alma(*args: str) -> str:
     path = shutil.which("alma")
     command = [path] if path else [agents.login_shell(), "-lc", 'exec alma "$@"', "alma"]
-    return subprocess.run([*command, *args], capture_output=True, text=True, timeout=TIMEOUT, check=True).stdout
+    return subprocess.run([*command, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT, check=True).stdout
 
 
 @functools.lru_cache(maxsize=16)
