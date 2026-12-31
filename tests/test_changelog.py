@@ -189,18 +189,19 @@ class Changelog(SyncCase):
             self.assertIn(f"[PR #{n}](https://github.com/me/app/pull/{n})", args[3])
 
     @mock.patch("engine.notify.thread_id", return_value="dm")
-    @mock.patch("engine.notify.alma", side_effect=subprocess.CalledProcessError(1, "alma"))
-    def test_discovery_can_retry_a_notice_that_failed_during_the_merge(self, alma, _thread):
-        head = self.open_sync_pr()
-        self.merge_pr(head)
-        alma.assert_called_once()
-        alma.side_effect, alma.return_value = None, ""
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_discovery_ignores_a_historical_merge_with_an_empty_notice_ledger(self, alma, _thread):
+        self.open_sync_pr()
+        self.assertEqual(self.gh.merge(("pr", "merge", "1", "--delete-branch"))[0], 0)
+        changelog.landed("me/app", "up/app", 1, "https://github.com/me/app/pull/1", ["change a.txt"], True, sync.spawn,
+                         merged_at=self.gh.merged[-1])
+        ledger = Path(config.state_dir()) / "notified.json"
+        agents.write_private(str(ledger), "{}\n")
         for _ in range(2):
             self.assertEqual(self.run_forks(), [])
             self.finish_lookup()
-        self.assertEqual(alma.call_count, 2)
-        self.assertIn("change a.txt", alma.call_args.args[3])
-        self.assertIn("[PR #1](https://github.com/me/app/pull/1)", alma.call_args.args[3])
+        alma.assert_not_called()
+        self.assertEqual(json.loads(ledger.read_text()), {})
 
     def test_a_manual_merge_replaces_the_previous_changelog_once(self):
         head = self.open_sync_pr()

@@ -74,6 +74,13 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.commands[1][:-1], [*prefix, "thread", "notify", "dm-odd; $(exit 1)"])
         self.assertIn('Some "quotes"; $(exit 1)', self.commands[1][-1])
 
+    def test_direct_and_login_shell_commands_do_not_inherit_stdin(self):
+        self.send("direct")
+        self.which.return_value = None
+        with mock.patch.dict(os.environ, {"OMAINTAIN_ALMA_BOT": "shell-bot"}):
+            self.send("shell")
+        self.assertEqual([call.kwargs.get("stdin") for call in self.run.call_args_list], [subprocess.DEVNULL] * 4)
+
     def test_bot_lookup_errors_leave_nothing_sent_or_recorded(self):
         with mock.patch.dict(os.environ, {"OMAINTAIN_ALMA_BOT": "failing-bot"}):
             for error in (FileNotFoundError(), subprocess.TimeoutExpired("alma", 15), subprocess.CalledProcessError(127, "alma")):
