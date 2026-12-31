@@ -18,6 +18,8 @@ from support import ROOT
 
 class Delivery(unittest.TestCase):
     def setUp(self):
+        notify.bot_thread.cache_clear()
+        self.addCleanup(notify.bot_thread.cache_clear)
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ, {
             "XDG_CONFIG_HOME": str(base / "config"), "XDG_STATE_HOME": str(base / "state"),
