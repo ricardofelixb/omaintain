@@ -825,6 +825,24 @@ class ReviewClaim(ClaimCase):
         self.assertEqual((loop["phase"], loop["round"], loop["reviewed"], len(self.spawned)), ("reviewing", 2, head, 4))
         self.assertIn("1. The banner is upstream's now, in u123.", (self.agent_dir() / "me-app.review.prompt.md").read_text())
 
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_a_new_conflict_draft_and_a_stalled_review_each_notify_once(self, alma, _thread):
+        head = self.reviewing()
+        self.pushed_a_while_ago(head)
+        self.clock = FAR
+        self.assertEqual(self.run_forks(dry=True), [])
+        needs = "me/app: the review of the agent's merge needs you: the reviewer gave no verdict"
+        self.assertEqual(self.run_forks(), [needs])
+        self.assertEqual(self.run_forks(), [needs])
+        draft, stopped = [call.args[3] for call in alma.call_args_list]
+        self.assertIn("me/app: Fork sync draft opened", draft)
+        self.assertIn("README", draft)
+        self.assertIn("me/app: Fork review needs you", stopped)
+        self.assertIn("the reviewer gave no verdict", stopped)
+        for message in (draft, stopped):
+            self.assertTrue(message.endswith("[PR #1](https://github.com/me/app/pull/1)"))
+
     def test_a_review_on_draft_is_not_readied_at_any_age_and_no_verdict_needs_the_user_once(self):
         head = self.reviewing()
         self.pushed_a_while_ago(head)

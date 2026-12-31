@@ -515,6 +515,25 @@ class Sync(SyncCase):
         self.commit_to(self.upstream, "README", "their line\n")
         self.assertEqual(self.run_forks(dry=True), ["me/app: upstream sync conflicts in README: no agent is installed to resolve them"])
 
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_conflict_notice_ignores_dry_runs_and_repeats_only_for_a_new_upstream_head(self, alma, _thread):
+        config.set_setting("agent", False)
+        self.commit_to(self.origin, "README", "the fork's line\n")
+        self.commit_to(self.upstream, "README", "their line\n")
+        self.run_forks(dry=True)
+        alma.assert_not_called()
+        self.run_forks()
+        self.run_forks()
+        alma.assert_called_once()
+        message = alma.call_args.args[3]
+        self.assertIn("me/app: Fork sync needs you", message)
+        self.assertIn("conflicts in README: resolve them by hand (agent off)", message)
+        self.assertNotIn("[PR #", message)
+        self.commit_to(self.upstream, "README", "another upstream line\n")
+        self.run_forks()
+        self.assertEqual(alma.call_count, 2)
+
     def test_a_fork_that_raises_is_a_warning_and_the_others_go_on(self):
         config.set_enabled("me/a-bad", True)
         self.listing.append(repo_entry("me/a-bad", "up/bad"))

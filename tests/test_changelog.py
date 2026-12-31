@@ -165,6 +165,29 @@ class Changelog(SyncCase):
         self.assertEqual(changelog.shown("me/app")["lines"], ["Upstream made a.txt say 1."])
         self.assertFalse(written.exists())
 
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_immediate_and_discovered_merges_send_one_notice_per_pr(self, alma, _thread):
+        head = self.open_sync_pr()
+        self.merge_pr(head)
+        self.assertEqual(self.run_forks(), [])
+        self.finish_lookup()
+        self.assertEqual(alma.call_count, 1)
+        self.clock += datetime.timedelta(days=1)
+        self.commit_to(self.upstream, "feature.txt", "2")
+        self.assertEqual(self.run_forks(now=True), [])
+        self.assertEqual(self.gh.merge(("pr", "merge", "2", "--delete-branch"))[0], 0)
+        for _ in range(2):
+            self.assertEqual(self.run_forks(), [])
+            self.finish_lookup()
+        self.assertEqual(alma.call_count, 2)
+        for n, filename in ((1, "a.txt"), (2, "feature.txt")):
+            args = alma.call_args_list[n - 1].args
+            self.assertEqual(args[:3], ("thread", "notify", "dm"))
+            self.assertIn(f"me/app: Fork sync merged\n\n{sync.TITLE}", args[3])
+            self.assertIn(f"change {filename}", args[3])
+            self.assertIn(f"[PR #{n}](https://github.com/me/app/pull/{n})", args[3])
+
     def test_a_manual_merge_replaces_the_previous_changelog_once(self):
         head = self.open_sync_pr()
         with mock.patch.object(agents, "installed", return_value=[]):
