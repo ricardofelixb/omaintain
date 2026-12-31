@@ -157,6 +157,18 @@ class Prompts(unittest.TestCase):
         for name in ("upkeep.md", "upkeep-review.md", "upkeep-ci.md", "review.md", "fork-conflicts.md", "fork-ci.md"):
             self.assertIn("dependencies from its lockfile", (ROOT / "prompts" / name).read_text(), name)  # installing them is no reach outside
 
+    def test_shared_simplifications_require_checking_external_callers_and_tests(self):
+        for name, heading, rule in (
+            ("upkeep.md", "How you change code", r"grep .*external callers.*test coverage.*skip"),
+            ("upkeep-review.md", "What to check", r"flag .*shared symbol or helper.*untested external callers"),
+        ):
+            with self.subTest(prompt=name):
+                section = (ROOT / "prompts" / name).read_text().split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+                words = " ".join(section.lower().split())
+                self.assertRegex(words, rule)
+                self.assertIn("signature and behavior", words)
+                self.assertRegex(words, r"untouched or (?:adds?|added) test coverage")
+
     def test_the_agent_prompt_holds_the_rule_for_review_findings(self):
         told = (ROOT / "prompts" / "upkeep.md").read_text().lower()
         self.assertIn("review findings", told)
