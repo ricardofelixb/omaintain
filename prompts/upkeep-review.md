@@ -22,7 +22,8 @@ branch.
 Read the change with the `git diff <base>..HEAD` command named below, and judge it on these six points only:
 
 1. Behavior: the change keeps the code's behavior. A changed result, default, error, order, timing or public name is a
-   finding, unless the summary has a `BUG(name):` line naming it as a bug fix.
+   finding, unless the summary has a `BUG(name):` line naming it as a bug fix. Flag simplifications of a shared symbol
+   or helper with untested external callers unless it left the signature and behavior untouched or added test coverage.
 2. Size: the code did not grow (a labeled bug fix and its test aside). More lines after the change than before, with
    no reason, is a finding.
 3. Focus: every edit is inside the one or two spots the agent chose or the code they connect to (what they import,

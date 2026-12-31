@@ -489,10 +489,14 @@ class Run(Remote):
         state = upkeep.load(SLUG)
         self.assertEqual((state["phase"], state["reason"], self.starts), ("needs-you", "no source files to upkeep", []))
 
-    def test_no_agent_installed_needs_you(self):
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_no_agent_installed_needs_you(self, alma, _thread):
         config.set_upkeep_agent({})
         self.tend()
+        self.tend(T0 + datetime.timedelta(hours=1))
         self.assertEqual((upkeep.load(SLUG)["phase"], upkeep.load(SLUG)["reason"]), ("needs-you", "no agent is installed"))
+        alma.assert_called_once_with("thread", "notify", "dm", f"{SLUG}: Upkeep needs you\n\nno agent is installed")
 
 
 class After(Remote):
@@ -1120,6 +1124,29 @@ class Status(Remote):
         self.assertEqual((resumed["phase"], resumed["reviewed"], resumed["branch"]), ("reviewing", stopped["base"], stopped["branch"]))
         self.assertIn("engine/new.py", self.git(upkeep.clone_path(SLUG), "status", "--porcelain"))
         self.assertIn("no stopped upkeep run", self.err.getvalue())
+
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_failed_retry_launch_notifies_once_for_the_same_run_and_reason(self, alma, _thread):
+        self.tend()
+        self.finish(code=1)
+        stopped = upkeep.advance(SLUG, self.say, clock=lambda: T0)
+        self.assertEqual(stopped["phase"], "needs-you")
+        with mock.patch.object(upkeep, "start_reviewer", side_effect=agents.Error("can't start the reviewer")):
+            for _ in range(2):
+                with self.assertRaisesRegex(agents.Error, "can't start the reviewer"):
+                    upkeep.manage_stop(SLUG, False, self.say, clock=lambda: T0)
+        self.assertEqual(alma.call_count, 2)  # one agent failure and one failed reviewer launch
+        self.assertEqual(alma.call_args.args, ("thread", "notify", "dm", f"{SLUG}: Upkeep needs you\n\ncan't start the reviewer"))
+
+    def test_dry_run_does_not_step_upkeep_or_notify(self):
+        self.tend()
+        self.finish(code=1)
+        entry = self.entry()
+        with mock.patch("engine.notify.alma") as alma, redirect_stdout(self.out):
+            self.assertEqual(entry.main(["--here", "run", "--dry-run"]), 0)
+        self.assertEqual(upkeep.load(SLUG)["phase"], "implementing")
+        alma.assert_not_called()
 
     def test_a_retry_forgets_the_rules_a_stopped_run_was_sent_back_for(self):
         self.tend()

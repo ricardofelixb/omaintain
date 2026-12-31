@@ -221,6 +221,27 @@ class Phase(Ci):
         self.assertIn("base branch policy prohibits the merge", Path(state["log"]).read_text())
         self.assertEqual((self.calls("pr", "close"), os.path.isdir(upkeep.clone_path(SLUG))), ([], True))
 
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_a_merge_error_with_a_merged_pr_sends_a_merge_notice_not_a_stall(self, alma, _thread):
+        self.in_checks()
+        self.verdict, self.merge_answer = "passed", (1, "already merged")
+        gh = self.gh
+
+        def merged_during_request(slug, *args, **kwargs):
+            if args[:2] == ("pr", "merge"):
+                self.pr_state = "MERGED"
+            return gh(slug, *args, **kwargs)
+
+        with mock.patch.object(github, "gh", merged_during_request):
+            self.assertEqual(self.tick()["phase"], "merged")
+            self.assertEqual(self.tick()["phase"], "merged")
+        alma.assert_called_once()
+        text = alma.call_args.args[3]
+        self.assertIn(f"{SLUG}: Upkeep merged", text)
+        self.assertIn(SAYS, text)
+        self.assertTrue(text.endswith(f"[PR #12](https://github.com/{SLUG}/pull/12)"))
+
     def test_a_merge_refused_because_the_head_moved_is_judged_again_next_run(self):
         self.in_checks()
         self.verdict, self.merge_answer, self.after_merge = "passed", (1, "head branch was modified"), "e" * 40
@@ -229,14 +250,52 @@ class Phase(Ci):
         self.pr_head, self.after_merge, self.merge_answer = None, None, (0, "")
         self.assertEqual(self.tick()["phase"], "merged")
 
-    def test_a_draft_ends_the_loop_when_it_opens_and_its_checks_are_never_judged(self):
+    def in_draft(self):
         config.set_upkeep_merge(SLUG, False)
         self.tend()
         self.agent_ends()
         self.tick()
         self.review_ends("VERDICT: clean\n")
-        state = self.tick()
+        return self.tick()
+
+    def test_a_draft_ends_the_loop_when_it_opens_and_its_checks_are_never_judged(self):
+        state = self.in_draft()
         self.assertEqual((state["phase"], os.path.lexists(upkeep.clone_path(SLUG)), self.judged), ("draft", False, []))
+
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_draft_then_manually_merged_notices_keep_the_saved_summary(self, alma, _thread):
+        draft = self.in_draft()
+        self.pr_state = "MERGED"
+        for _ in range(2):
+            self.assertEqual(upkeep.waits(SLUG, draft, self.say), "")
+        opened, landed = [call.args[3] for call in alma.call_args_list]
+        self.assertIn(f"{SLUG}: Upkeep draft opened", opened)
+        self.assertIn(f"{SLUG}: Upkeep merged", landed)
+        for message in (opened, landed):
+            self.assertIn(SAYS, message)
+            self.assertIn(upkeep.title_of(SAYS, "."), message)
+            self.assertTrue(message.endswith(f"[PR #12](https://github.com/{SLUG}/pull/12)"))
+
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_checks_need_you_once_then_a_successful_merge_is_reported_once(self, alma, _thread):
+        self.in_checks()
+        self.verdict, self.required = "missing", {"ci"}
+        for _ in range(2):
+            upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "checks"})
+            self.assertEqual(self.tick()["phase"], "needs-you")
+        upkeep.save(SLUG, {**upkeep.load(SLUG), "phase": "checks"})
+        self.verdict = "passed"
+        self.assertEqual(self.tick()["phase"], "merged")
+        self.assertEqual(self.tick()["phase"], "merged")
+        waiting, landed = [call.args[3] for call in alma.call_args_list]
+        self.assertIn(f"{SLUG}: Upkeep needs you", waiting)
+        self.assertIn("required checks didn't all run", waiting)
+        self.assertIn(f"{SLUG}: Upkeep merged", landed)
+        self.assertIn(SAYS, landed)
+        for message in (waiting, landed):
+            self.assertTrue(message.endswith(f"[PR #12](https://github.com/{SLUG}/pull/12)"))
 
     def test_a_github_read_that_fails_waits_for_the_next_run_with_a_short_reason(self):
         self.in_checks()

@@ -112,13 +112,19 @@ class Merge(SyncCase):
         self.assertEqual((self.merges(), len(self.gh.prs)), ([], 1))
         self.assertIn("me/app: sync PR #1 waits for its checks", self.said)
 
-    def test_a_sync_pr_with_a_failed_check_stays_open_and_is_a_warning_naming_it(self):
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_a_sync_pr_with_a_failed_check_stays_open_and_is_a_warning_naming_it(self, alma, _thread):
         config.set_setting("agent", False)  # with the agent on, it takes failing checks: see test_sync_ci
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI", "completed failure test", "completed cancelled lint"]
         self.assertEqual(self.run_forks(), ["me/app: sync PR #1 checks failed: test, lint"])
         self.assertEqual((self.merges(), len(self.gh.prs)), ([], 1))
         self.assertIn("WARN me/app: sync PR #1 checks failed: test, lint", self.said)
+        self.run_forks()
+        alma.assert_called_once()
+        self.assertIn("checks failed: test, lint (agent off)", alma.call_args.args[3])
+        self.assertTrue(alma.call_args.args[3].endswith("[PR #1](https://github.com/me/app/pull/1)"))
 
     def test_no_check_runs_means_none_only_once_the_commit_is_old_enough(self):
         head = self.open_sync_pr()
@@ -156,7 +162,9 @@ class Merge(SyncCase):
             self.assertEqual(self.run_forks(), [])
         self.assertEqual(self.gh.prs, [])
 
-    def test_a_merge_gh_refuses_while_the_pr_is_still_open_is_a_warning(self):
+    @mock.patch("engine.notify.thread_id", return_value="dm")
+    @mock.patch("engine.notify.alma", return_value="")
+    def test_a_merge_gh_refuses_while_the_pr_is_still_open_is_a_warning(self, alma, _thread):
         head = self.open_sync_pr()
         self.gh.runs[head] = ["completed success CI"]
         real = self.gh.__call__
@@ -165,8 +173,11 @@ class Merge(SyncCase):
             return (1, "Pull request is not mergeable") if args[:2] == ("pr", "merge") else real(slug, *args, **kw)
 
         with mock.patch.object(github, "gh", refusing):
-            warnings = self.run_forks()
-        self.assertEqual(warnings, ["me/app: merge of sync PR #1 failed (exit 1): Pull request is not mergeable"])
+            for _ in range(2):
+                self.assertEqual(self.run_forks(), ["me/app: merge of sync PR #1 failed (exit 1): Pull request is not mergeable"])
+        alma.assert_called_once()
+        self.assertIn("Pull request is not mergeable", alma.call_args.args[3])
+        self.assertIn("[PR #1](https://github.com/me/app/pull/1)", alma.call_args.args[3])
 
     def test_a_head_pushed_after_its_checks_were_read_is_not_merged(self):
         head = self.open_sync_pr()

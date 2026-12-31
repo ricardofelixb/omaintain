@@ -28,7 +28,7 @@ import tempfile
 import time
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
-from engine import agents, changelog, ci, config, github, pr, review, watch
+from engine import agents, changelog, ci, config, github, notify, pr, review, watch
 from engine.sync import NOBODY
 
 # Orchestrate's SOURCE, with its flags: the source files of a repo, not its tests, vendored, generated or built ones.
@@ -426,18 +426,35 @@ def changelog_of(slug: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def notify_pr(slug: str, event: str, label: str, pr: Dict[str, Any], title: str, lines: List[str]) -> None:
+    number = pr["number"]
+    detail = "; ".join([title, *(line for line in lines[:3] if line != title)])
+    notify.send(f"upkeep:{event}:{slug}:{number}", slug, label, detail, number=number, url=pr.get("url") or "")
+
+
+def notify_stall(slug: str, state: Dict[str, Any]) -> None:
+    if state["phase"] != "needs-you":
+        return
+    pr = state.get("pr") or {}
+    identity = state.get("started") or state.get("branch") or state.get("at", "")
+    reason = state["reason"]
+    notify.send(f"upkeep:needs-you:{slug}:{identity}:{reason}", slug, "Upkeep needs you", reason,
+                number=pr.get("number"), url=pr.get("url") or "")
+
+
 def record_merge(slug: str, state: Dict[str, Any], found: Dict[str, str], at: datetime.datetime) -> None:
     """Save the PR's summary before releasing the run. The record is best effort."""
+    pr = state["pr"]
+    number = pr["number"]
+    url = pr.get("url") or f"https://github.com/{slug}/pull/{number}"
+    lines = state.get("pr_summary")
+    if lines is None:  # a run published before summaries were saved with the PR
+        lines = [github.redact(line) for line in changelog.lines_of(named(slug, "summary.md"))]
+    title = github.redact(found.get("title") or state.get("pr_title") or title_of("", state.get("folder", "")))[:changelog.LINE]
+    record = {"pr": number, "url": url, "mergedAt": found.get("mergedAt") or stamp(at), "lines": lines or [title]}
     with contextlib.suppress(OSError):
-        pr = state["pr"]
-        number = pr["number"]
-        url = pr.get("url") or f"https://github.com/{slug}/pull/{number}"
-        lines = state.get("pr_summary")
-        if lines is None:  # a run published before summaries were saved with the PR
-            lines = [github.redact(line) for line in changelog.lines_of(named(slug, "summary.md"))]
-        title = github.redact(found.get("title") or title_of("", state.get("folder", "")))[:changelog.LINE]
-        record = {"pr": number, "url": url, "mergedAt": found.get("mergedAt") or stamp(at), "lines": lines or [title]}
         agents.write_private(changelog_path(slug), json.dumps(record, indent=2) + "\n")
+    notify_pr(slug, "merged", "Upkeep merged", pr, title, lines)
 
 
 def describe(slug: str) -> str:
@@ -784,6 +801,7 @@ def tend(
                         warn(f"upkeep {slug}: {state['reason']}")
                         state["run"] = None
                     save(slug, state)
+                    notify_stall(slug, state)
                     break
     except (config.ConfigError, OSError) as error:
         warn(f"upkeep: {error}")
@@ -857,7 +875,11 @@ def publish(slug: str, state: Dict[str, Any], draft: bool) -> Dict[str, Any]:
     if code or not found:
         raise agents.Error(f"gh pr create failed (exit {code}): {whole(out)}")
     state["pr_summary"] = changelog.plain_lines(text)  # release and CI fixes can both remove the original summary
-    return {"number": int(found.group(1)), "url": out.strip().splitlines()[-1]}
+    state["pr_title"] = title
+    opened = {"number": int(found.group(1)), "url": out.strip().splitlines()[-1]}
+    if draft:
+        notify_pr(slug, "draft", "Upkeep draft opened", opened, title, state["pr_summary"])
+    return opened
 
 
 def pr_view(slug: str, number: int) -> Dict[str, str]:
@@ -1151,6 +1173,7 @@ def manage_stop(
                     agents.remove(tmp_dir(slug))
                 save(slug, state)
                 if state["phase"] == "needs-you":
+                    notify_stall(slug, state)
                     raise agents.Error(state["reason"])
         if dismiss:
             save(slug, state)
@@ -1223,6 +1246,7 @@ def advance(
         if state["phase"] in RELEASED:
             release(slug)
         save(slug, state)
+        notify_stall(slug, state)
         watched(slug, state, say)
         warned = state["phase"] == "needs-you" or (state["phase"] == "checks" and state["reason"])
         said = told(state)

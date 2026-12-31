@@ -26,6 +26,8 @@ You are in a fresh checkout of the repo, on a new branch, to improve one part of
 ## How you change code
 
 - Make the smallest complete change, and reuse the repo's existing helpers rather than writing new ones.
+- Before simplifying a shared symbol or helper, grep for external callers and look for test coverage of those calls.
+  Skip spots with untested external callers unless you leave the signature and behavior untouched or add test coverage.
 - For a bug fix, first write a test that fails without the fix and commit it alone, before any other commit (`git add`
   and `git commit` of the test files only), then make the fix. Add one summary line per bug, `BUG(name): what was
   wrong`, with a short name of your own; keep a bug's name when you reword its line, give another bug a new one. A bug
