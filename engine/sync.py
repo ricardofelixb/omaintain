@@ -37,7 +37,7 @@ import time
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 from urllib.parse import quote
 
-from engine import agents, changelog, checks, ci, config, copies, github, pr as pr_fmt, review, runner, schedule, seen, tags, watch
+from engine import agents, changelog, checks, ci, config, copies, github, notify, pr as pr_fmt, review, runner, schedule, seen, tags, watch
 from engine.ci import GRACE, Failed, Run  # noqa: F401  (GRACE: the fork tests read sync.GRACE)
 
 REPORT_VERSION = 1
@@ -136,6 +136,23 @@ class Job:
 
     def warn(self, line: str) -> None:
         self.warn_line(f"{self.fork.slug}: {line}")
+
+    def notify_stall(self, reason: str, detail: str, head: str, pr: Optional[PR] = None) -> None:
+        if self.dry:
+            return
+        slug = self.fork.slug
+        if pr is None:  # a conflict can precede the first PR or stall one that's already open
+            try:
+                pr = next(iter(self.prs()), None)
+            except Failed:
+                pass
+        number = pr.number if pr else None
+        notify.send(f"fork:needs-you:{slug}:{number or BRANCH}:{head}:{reason}", slug, "Fork sync needs you", detail,
+                    number=number, url=pr.url if pr else "")
+
+    def stalled(self, reason: str, detail: str, head: str, pr: Optional[PR] = None) -> None:
+        self.warn(detail)
+        self.notify_stall(reason, detail, head, pr)
 
     def git(self, *args: str, stdout_only: bool = False, raw: bool = False) -> Tuple[int, str]:
         return github.run("git", *github.GIT_AUTH, "-C", self.work, *args, env=self.identity, json_out=stdout_only, raw=raw)
@@ -323,18 +340,19 @@ class Job:
             elif self.loop_said:
                 pass  # the review loop's warning says why
             else:
-                self.warn(f"upstream sync conflicts in {shown}: the agent didn't resolve them{pr}")
+                self.stalled("conflicts-exhausted", f"upstream sync conflicts in {shown}: the agent didn't resolve them{pr}",
+                             theirs, listed[0])
             return
         if not self.settings["agent"]:
-            return self.warn(f"upstream sync conflicts in {shown}: resolve them by hand (agent off)")
+            return self.stalled("conflicts-agent-off", f"upstream sync conflicts in {shown}: resolve them by hand (agent off)", theirs)
         if held:
             return self.log(f"upstream sync conflicts in {shown} wait for the next sync")
         try:
             preset = agents.chosen()
         except agents.Error as error:
-            return self.warn(str(error))
+            return self.stalled("conflicts-agent-unavailable", str(error), theirs)
         if not preset:
-            return self.warn(f"upstream sync conflicts in {shown}: no agent is installed to resolve them")
+            return self.stalled("conflicts-agent-unavailable", f"upstream sync conflicts in {shown}: no agent is installed to resolve them", theirs)
         if self.dry:
             return self.log(f"conflicts in {shown}: would claim {BRANCH} and start an agent")
         with review.agent_slot() as free:
@@ -351,10 +369,9 @@ class Job:
                     continue
                 code, out = github.gh(self.fork.slug, "pr", "ready", "--undo", str(pr.number))
                 if code:
-                    return self.warn(
+                    return self.stalled("claim-draft-refused",
                         f"upstream sync conflicts in {shown} wait: sync PR #{pr.number} didn't go back to draft for "
-                        f"its review (exit {code}): {github.last(out)}"
-                    )
+                        f"its review (exit {code}): {github.last(out)}", theirs, pr)
                 self.log(f"put sync PR #{pr.number} back to draft: an agent resolves its conflicts, then a review")
         host = f"omaintain on {socket.gethostname()}" + (f"\n{REVIEW_ON}" if reviewed else "")
         claim = self.must("commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", f"{CLAIM}{theirs}", "-m", host)
@@ -364,7 +381,9 @@ class Job:
             other = self.claimed(self.rev(f"origin/{BRANCH}"))
             if other and other[0] == theirs:
                 return self.log("another machine claimed the upstream sync conflicts")
-            raise Failed(f"push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}")
+            detail = f"push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}"
+            self.notify_stall("conflict-claim-push", detail, theirs)
+            raise Failed(detail)
         self.note(claim, now())
         self.log(f"claimed {BRANCH} for an agent: conflicts in {shown}")
         self.open_pr(news, draft=True, files=files)
@@ -669,7 +688,14 @@ class Job:
         code, out = github.gh(self.fork.slug, "pr", "create", *args)
         if code == 0:
             urls = [line for line in out.splitlines() if line.startswith("https://")]
-            self.log(f"opened PR {urls[0] if urls else ''}".rstrip())
+            url = urls[0] if urls else ""
+            self.log(f"opened PR {url}".rstrip())
+            found = re.search(r"/pull/(\d+)$", url) if draft else None
+            if found:
+                slug, number = self.fork.slug, int(found[1])
+                conflicts = ", ".join(agents.printable(name) for name in files[:5])
+                detail = f"{TITLE} — conflicts in {conflicts}" if conflicts else TITLE
+                notify.send(f"fork:draft:{slug}:{number}", slug, "Fork sync draft opened", detail, number=number, url=url)
         elif not self.prs():  # else another machine opened it first
             raise Failed(f"gh pr create failed (exit {code}): {github.last(out)}")
 
@@ -763,9 +789,10 @@ class Job:
             self.fix_checks(pr, failed)
         elif state == "missing":
             if self.required():
-                self.warn(f"sync PR #{number}: its required checks didn't all run")
+                self.stalled("missing-required-checks", f"sync PR #{number}: its required checks didn't all run", pr.head, pr)
             else:  # Actions is off on the fork, as GitHub leaves it on a new one, or no workflow runs on PRs
-                self.warn(f"sync PR #{number}: no checks ran, though it has workflows: {missing_fix(self.fork.slug)}")
+                detail = f"sync PR #{number}: no checks ran, though it has workflows: {missing_fix(self.fork.slug)}"
+                self.stalled("missing-checks", detail, pr.head, pr)
         elif state == "pending":
             self.waiting = number
             self.log(f"sync PR #{number} waits for its checks")
@@ -790,25 +817,28 @@ class Job:
             if still and still[0].head != pr.head:
                 self.log(f"sync PR #{number} moved on while its checks were read; the next run reads the new ones")
             elif still:
-                raise Failed(f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}")
+                detail = f"merge of sync PR #{number} failed (exit {code}): {github.last(out)}"
+                self.notify_stall("merge-refused", detail, pr.head, pr)
+                raise Failed(detail)
 
     def fix_checks(self, pr: PR, failed: List[str]) -> None:
         """The sync PR's checks failed: an agent fixes them, on a claim commit of its own on top of the PR's head. One
         agent per head, CI_TRIES per PR: past that, and with the agent off, they are the user's."""
         shown = f"sync PR #{pr.number} checks failed: {', '.join(failed)}"
         if not self.settings["agent"]:
-            return self.warn(shown)
+            self.warn(shown)
+            return self.notify_stall("checks-agent-off", f"{shown} (agent off)", pr.head, pr)
         tried = self.ci_claims(pr.head)
         if self.claimed(pr.head, CLAIM_CI) or pr.head in tried:  # its agent pushed nothing that passes
-            return self.warn(f"{shown}: the agent didn't fix them")
+            return self.stalled("checks-exhausted", f"{shown}: the agent didn't fix them", pr.head, pr)
         if len(tried) >= CI_TRIES:
-            return self.warn(f"{shown}: {len(tried)} agents didn't fix them")
+            return self.stalled("checks-exhausted", f"{shown}: {len(tried)} agents didn't fix them", pr.head, pr)
         try:
             preset = agents.chosen()
         except agents.Error as error:
-            return self.warn(f"{shown}: {error}")
+            return self.stalled("checks-agent-unavailable", f"{shown}: {error}", pr.head, pr)
         if not preset:
-            return self.warn(f"{shown}: no agent is installed to fix them")
+            return self.stalled("checks-agent-unavailable", f"{shown}: no agent is installed to fix them", pr.head, pr)
         if self.dry:
             return self.log(f"{shown}: would claim {BRANCH} and start an agent")
         with review.agent_slot() as free:
@@ -833,7 +863,8 @@ class Job:
         if drafted:
             code, out = github.gh(slug, "pr", "ready", "--undo", str(pr.number))
             if code:
-                return self.warn(f"{shown}: the PR didn't go back to draft for its review (exit {code}): {github.last(out)}")
+                detail = f"{shown}: the PR didn't go back to draft for its review (exit {code}): {github.last(out)}"
+                return self.stalled("claim-draft-refused", detail, pr.head, pr)
             self.log(f"put sync PR #{pr.number} back to draft: an agent fixes its checks, then a review")
         host = f"omaintain on {socket.gethostname()}" + (f"\n{REVIEW_ON}" if reviewed else "")
         claim = self.must("commit-tree", f"{pr.head}^{{tree}}", "-p", pr.head, "-m", f"{CLAIM_CI}{pr.head}", "-m", host)
@@ -842,7 +873,8 @@ class Job:
             self.git("fetch", "-q", "origin", f"+refs/heads/{BRANCH}:refs/remotes/origin/{BRANCH}")
             if self.rev(f"origin/{BRANCH}") != pr.head:
                 return self.log(f"sync PR #{pr.number} moved on while its checks were read; the next run reads the new ones")
-            self.warn(f"{shown}: push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}")
+            detail = f"{shown}: push of the claim on {BRANCH} failed (exit {code}): {github.last(out)}"
+            self.stalled("check-claim-push", detail, pr.head, pr)
             if drafted:  # nothing claimed it: it stays as the user left it, ready, not waiting on a review
                 code, out = github.gh(slug, "pr", "ready", str(pr.number))
                 if code:
@@ -867,7 +899,7 @@ class Job:
 
     def last_merged(self) -> Optional[Dict[str, Any]]:
         """The sync PR merged last, as GitHub lists it; None when there is none or the list can't be read."""
-        fields = "number,headRefOid,isCrossRepository,url,mergedAt,mergeCommit"
+        fields = "number,headRefOid,isCrossRepository,url,mergedAt,mergeCommit,title"
         code, out = github.gh(
             self.fork.slug, "pr", "list", "--state", "merged", "--base", self.base, "--head", BRANCH, "--json", fields,
             json_out=True,
@@ -886,10 +918,10 @@ class Job:
             if not merged or not SHA.fullmatch(merged) or not self.rev(merged):
                 return
             if len(self.must("show", "-s", "--format=%P", merged).split()) == 1:
-                self.warn(
+                self.stalled("squashed-sync",
                     f"sync PR #{found['number']} was squashed or rebased, which dropped the link to upstream's history: "
-                    "merge the next sync PR with a merge commit"
-                )
+                    "merge the next sync PR with a merge commit", merged,
+                    PR(int(found["number"]), merged, found.get("title") or TITLE, found["url"]))
         except (Failed, ValueError, KeyError, TypeError, AttributeError) as error:
             self.log(f"couldn't read the last merged sync PR: {error}")
 
@@ -901,7 +933,11 @@ class Job:
             if not found:
                 return
             number, head, when = int(found["number"]), found["headRefOid"], found["mergedAt"]
+            pr = PR(number, head, found.get("title") or TITLE, found["url"])
             if not changelog.newer(slug, number, when):
+                saved = changelog.shown(slug) or {}
+                if saved.get("pr") == number:  # retry a notice that didn't take the first time
+                    self.notify_merged(pr, saved.get("lines") or saved.get("titles") or [])
                 return
             merged = found["mergeCommit"]["oid"]
             if not SHA.fullmatch(head) or not SHA.fullmatch(merged) or not self.rev(merged):
@@ -910,21 +946,33 @@ class Job:
                 self.must("fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head")
             parents = self.must("show", "-s", "--format=%P", merged).split()
             base = parents[0] if len(parents) > 1 and head in parents[1:] else self.must("merge-base", head, merged)
-            self.changelog(PR(number, head, TITLE, found["url"]), base=base, merged_at=when)
+            self.changelog(pr, base=base, merged_at=when)
         except (Failed, ValueError, KeyError, TypeError, AttributeError) as error:
             self.log(f"couldn't read the last merged sync PR: {error}")
 
+    def notify_merged(self, pr: PR, highlights: Sequence[str]) -> None:
+        if not self.dry:
+            slug = self.fork.slug
+            detail = " — ".join([pr.title or TITLE, "; ".join(highlights[:3])]).removesuffix(" — ")
+            notify.send(f"fork:merged:{slug}:{pr.number}", slug, "Fork sync merged", detail, number=pr.number, url=pr.url)
+
     def changelog(self, pr: PR, *, base: str = "", merged_at: str = "") -> None:
         """What the merged PR brought in from upstream, for the fork's page; it never fails the sync."""
+        highlights: List[str] = []
         try:
             base = base or f"origin/{self.base}"
             upstream = f"upstream/{self.theirs}" if self.theirs else ""
             revisions, messages = changelog.commits(self.git, base, pr.head, upstream)
+            highlights = [message.splitlines()[0] for message in messages[:3]]
             agent_pr = self.claimed_since(pr.head, base, (CLAIM,)) is not None  # a conflict agent wrote its changelog
+            if agent_pr:
+                highlights = changelog.lines_of(agents.changelog_path(self.fork.slug, pr.number)) or highlights
             self.log(changelog.landed(self.fork.slug, self.fork.parent, pr.number, pr.url, messages, agent_pr, spawn,
                                       merged_at=merged_at or now().isoformat(), revisions=revisions))
         except Exception as error:  # noqa: BLE001 - whatever goes wrong, the merge stands
             self.log(f"no changelog for PR #{pr.number}: {error}")
+        finally:
+            self.notify_merged(pr, highlights)
 
     def current(self, pr: PR) -> bool:
         """Whether the PR's head has the default branch's newest commits, as GitHub has them now: the fork's own

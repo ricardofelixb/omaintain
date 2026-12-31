@@ -14,7 +14,7 @@ import subprocess
 import time
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Tuple
 
-from engine import agents, config, github, pr as pr_fmt
+from engine import agents, config, github, notify, pr as pr_fmt
 
 BRANCH = "sync/upstream"
 # the subjects of the commits that hand the branch to an agent: for upstream's conflicts, and for the failing checks of
@@ -817,8 +817,11 @@ def perform(slug: str, state: Dict[str, Any], actions: List[Dict[str, Any]], say
             if code:
                 state[action["key"]] = False  # the next step says it again
                 say(f"{slug}: commenting on sync PR #{pr} failed (exit {code}): {github.last(out)}")
-    if any(action.get("key") == "told" for action in actions) and state.get("told"):
-        say(f"{slug}: review: needs you ({words(state)})")
+    if state["phase"] == "needs-you":
+        detail = words(state)
+        notify.send(f"fork:review:needs-you:{slug}:{state['claim']}:{state['reason']}", slug, "Fork review needs you", detail, number=pr)
+        if state.get("told") and any(action.get("key") == "told" for action in actions):
+            say(f"{slug}: review: needs you ({detail})")
     return state
 
 
